@@ -1,0 +1,704 @@
+//! Shapes and glyphs, pixel for pixel what shaders/shape.frag and shaders/glyph.frag do.
+//! The shaders' formulas run only where something changes from pixel to pixel in a hard way: corners,
+//! soft edges, gradients. The rest of a shape is filled row by row.
+
+use super::lanes::*;
+use crate::{render::{Clip, LayerData}, scene::*};
+
+pub use crate::render::{Scissor as Area, cut, empty};
+pub fn within(a: Area, b: Area) -> bool {
+    a[0] >= b[0] && a[1] >= b[1] && a[2] <= b[2] && a[3] <= b[3]
+}
+
+/// Pixels to draw into: premultiplied BGRA, as the desktop takes them. Threads write different parts.
+#[derive(Clone, Copy)]
+pub struct Surface {
+    pub px: *mut u32,
+    pub stride: usize,
+    /// Which screen pixel comes first.
+    pub x: i32,
+    pub y: i32,
+}
+unsafe impl Send for Surface {}
+unsafe impl Sync for Surface {}
+
+impl Surface {
+    /// Callers stay inside the surface and on their own tile.
+    #[inline(always)]
+    pub fn at(&self, x: i32, y: i32) -> *mut u32 {
+        unsafe { self.px.offset((y - self.y) as isize * self.stride as isize + (x - self.x) as isize) }
+    }
+    #[inline(always)]
+    #[allow(clippy::mut_from_ref)]
+    pub fn row(&self, x0: i32, x1: i32, y: i32) -> &mut [u32] {
+        unsafe { std::slice::from_raw_parts_mut(self.at(x0, y), (x1 - x0).max(0) as usize) }
+    }
+}
+
+/// Premultiplied colour of eight pixels, 0 to 1.
+pub type Px = [F; 4];
+
+#[inline(always)]
+pub fn load(p: &[u32; N]) -> Px {
+    let ch = |shift: u32| {
+        let mut o = [0.0; N];
+        for i in 0..N {
+            o[i] = (p[i] >> shift & 255) as i32 as f32;
+        }
+        F(o)
+    };
+    [ch(16), ch(8), ch(0), ch(24)]
+}
+/// Colours from 0 to 255.
+#[inline(always)]
+pub fn store(p: &mut [u32; N], c: Px) {
+    let q = c.map(|v| v + 0.5);
+    for i in 0..N {
+        let [r, g, b, a] = [q[0].0[i], q[1].0[i], q[2].0[i], q[3].0[i]].map(|v| unsafe { v.to_int_unchecked::<i32>() } as u32);
+        p[i] = a << 24 | r << 16 | g << 8 | b;
+    }
+}
+/// Puts `c` over eight pixels. `cover` is how much of what was there disappears.
+#[inline(always)]
+pub fn blend(p: &mut [u32; N], c: Px, cover: F) {
+    let d = load(p);
+    let keep = F::new(1.0) - cover.clamp(0.0, 1.0);
+    // Noise can lift a colour over its alpha.
+    store(p, std::array::from_fn(|i| (c[i].clamp(0.0, 1.0) * 255.0 + d[i] * keep).min(F::new(255.0))));
+}
+/// Runs `f` on a row in groups of eight; the last group works on a copy.
+#[inline(always)]
+pub fn eights(row: &mut [u32], x0: i32, mut f: impl FnMut(&mut [u32; N], i32)) {
+    let (whole, rest) = row.as_chunks_mut::<N>();
+    for (i, p) in whole.iter_mut().enumerate() {
+        f(p, x0 + (i * N) as i32);
+    }
+    if !rest.is_empty() {
+        let mut t = [0; N];
+        t[..rest.len()].copy_from_slice(rest);
+        f(&mut t, x0 + (whole.len() * N) as i32);
+        rest.copy_from_slice(&t[..rest.len()]);
+    }
+}
+
+pub fn unpack(c: u32) -> [f32; 4] {
+    [c & 255, c >> 8 & 255, c >> 16 & 255, c >> 24].map(|v| v as f32 / 255.0)
+}
+#[inline(always)]
+fn to_bgra(c: [f32; 4]) -> u32 {
+    let [r, g, b, a] = c.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u32);
+    a << 24 | r << 16 | g << 8 | b
+}
+
+/// A run of pixels that all get the same colour.
+#[inline(always)]
+fn flat_span(row: &mut [u32], c: [f32; 4]) {
+    if c[3] >= 0.9999 {
+        row.fill(to_bgra(c));
+    } else if c[3] > 0.0 {
+        let s = c.map(|v| F::new(v.clamp(0.0, 1.0) * 255.0));
+        let keep = F::new(1.0 - c[3]);
+        eights(row, 0, |p, _| {
+            let d = load(p);
+            store(p, std::array::from_fn(|i| s[i] + d[i] * keep));
+        });
+    }
+}
+
+// ---- shaders/common.glsl ----
+
+/// Distance to a box with smooth corners.
+#[inline(always)]
+fn corner(px: F, py: F, radii: [f32; 4]) -> F {
+    if radii[0] == radii[1] && radii[0] == radii[2] && radii[0] == radii[3] {
+        return F::new(radii[0]);
+    }
+    let (right, down) = (px.gt(0.0), py.gt(0.0));
+    right.pick(down.pick(F::new(radii[2]), F::new(radii[1])), down.pick(F::new(radii[3]), F::new(radii[0])))
+}
+#[inline(always)]
+pub fn distance(px: F, py: F, half: [f32; 2], radii: [f32; 4], smoothing: f32) -> F {
+    smooth_distance(px, py, half, corner(px, py, radii), smoothing)
+}
+#[inline(always)]
+fn smooth_distance(px: F, py: F, half: [f32; 2], r: F, smoothing: f32) -> F {
+    let (ax, ay, zero) = (px.abs() - half[0], py.abs() - half[1], F::new(0.0));
+    let round = |r: F| {
+        let (qx, qy) = (ax + r, ay + r);
+        qx.max(qy).min(zero) + qx.max(zero).hypot(qy.max(zero)) - r
+    };
+    if smoothing <= 0.0 {
+        return round(r);
+    }
+    let n = 2.0 + 2.0 * smoothing;
+    let sharp = r.le(0.0);
+    let big = (r * (1.0 + 0.45 * smoothing)).min(F::new(half[0].min(half[1])));
+    let (qx, qy) = (ax + big, ay + big);
+    let straight = qx.le(0.0).or(qy.le(0.0));
+    let mut d = qx.max(qy) - big;
+    if !straight.or(sharp).all() {
+        let tiny = F::new(1e-6);
+        let safe = big.max(tiny);
+        let (ux, uy) = ((qx / safe).max(tiny), (qy / safe).max(tiny));
+        let (xn, yn) = (ux.pow(n), uy.pow(n));
+        let sum = xn + yn;
+        let l = sum.pow(1.0 / n);
+        // (u / l) ^ (n - 1), put together from the powers there already are.
+        let k = l / sum;
+        let (gx, gy) = (xn / ux * k, yn / uy * k);
+        d = straight.pick(d, (l - 1.0) * safe / gx.hypot(gy));
+    }
+    if sharp.any() { sharp.pick(round(r), d) } else { d }
+}
+
+#[inline(always)]
+pub fn clip_cover(c: &Clip, fx: F, fy: F) -> F {
+    let half = [(c.rect[2] - c.rect[0]) * 0.5, (c.rect[3] - c.rect[1]) * 0.5];
+    let (px, py, [cos, sin]) = (fx - c.rect[0] - half[0], fy - c.rect[1] - half[1], c.turn);
+    let d = distance(px * cos + py * sin, py * cos - px * sin, half, [c.radius; 4], c.smoothing);
+    (F::new(0.5) - d).clamp(0.0, 1.0)
+}
+
+#[inline(always)]
+fn erf(x: F) -> F {
+    let a = x.abs();
+    let v = F::new(1.0) + (F::new(0.278393) + (F::new(0.230389) + a * a * 0.078108) * a) * a;
+    let v = v * v;
+    let s = x.sign();
+    s - s / (v * v)
+}
+#[inline(always)]
+pub fn shadow_cover(px: F, py: F, half: [f32; 2], corner: F, blur: f32) -> F {
+    if half[0].min(half[1]) <= 0.0 {
+        return F::new(0.0); // the spread took everything away
+    }
+    let s = (blur * 0.5).max(0.4);
+    let corner = corner.min(F::new(half[0].min(half[1])));
+    let edge = |v: f32| F::new(v).max(py - half[1]).min(py + half[1]);
+    let (lo, hi) = (edge(-3.0 * s), edge(3.0 * s));
+    let step = (hi - lo) * 0.25;
+    let mut y = lo + step * 0.5;
+    let mut v = F::new(0.0);
+    let k = 0.70710678 / s;
+    for _ in 0..4 {
+        let d = (F::new(half[1]) - corner - (py - y).abs()).min(F::new(0.0));
+        let c = (corner * corner - d * d).max(F::new(0.0)).sqrt() + (F::new(half[0]) - corner);
+        let row = (erf((px + c) * k) - erf((px - c) * k)) * 0.5;
+        v = v + row * (y * y * (-0.5 / (s * s) * std::f32::consts::LOG2_E)).exp2() * step;
+        y = y + step;
+    }
+    v * (0.39894228 / s)
+}
+/// The radius of a shadow that is `by` bigger than its box. Sharp corners stay sharp, as on the web.
+#[inline(always)]
+pub fn spread(r: F, by: f32) -> F {
+    r.gt(0.0).pick((r + by).max(F::new(0.0)), F::new(0.0))
+}
+/// The same for a box with smooth corners. Small blurs follow the shape itself; for larger ones it is enough that
+/// the corner cuts off as much as a round one would.
+#[inline(always)]
+pub fn shadow_smooth(px: F, py: F, half: [f32; 2], r: F, smoothing: f32, blur: f32) -> F {
+    if smoothing <= 0.0 {
+        return shadow_cover(px, py, half, r, blur);
+    }
+    let zero = F::new(0.0);
+    let s = (blur * 0.5).max(0.4);
+    let r = r.max(zero);
+    let sharp = (F::new(2.0) - F::new(8.0 * s) / r.max(F::new(1e-3))).clamp(0.0, 1.0);
+    let round = (r * (1.0 + 0.45 * smoothing)).min(F::new(half[0].min(half[1]))) * ((1.0 - (-0.5 / (1.0 + smoothing)).exp2()) * 3.4142136);
+    let soft = if sharp.lt(F::new(1.0)).any() { shadow_cover(px, py, half, round, blur) } else { zero };
+    if !sharp.gt(0.0).any() {
+        return soft;
+    }
+    let d = smooth_distance(px, py, half, r, smoothing);
+    soft.mix(F::new(0.5) - erf(d * (0.70710678 / s)) * 0.5, sharp)
+}
+
+// ---- shaders/shape.frag ----
+
+fn to_lin(c: f32) -> f32 {
+    if c < 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+fn oklab(c: [f32; 4]) -> [f32; 4] {
+    let [r, g, b] = [c[0], c[1], c[2]].map(to_lin);
+    let l = [
+        0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b,
+        0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b,
+        0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b,
+    ].map(f32::cbrt);
+    [
+        0.2104542553 * l[0] + 0.7936177850 * l[1] - 0.0040720468 * l[2],
+        1.9779984951 * l[0] - 2.4285922050 * l[1] + 0.4505937099 * l[2],
+        0.0259040371 * l[0] + 0.7827717662 * l[1] - 0.8086757660 * l[2],
+        c[3],
+    ]
+}
+#[inline(always)]
+fn from_oklab(l: F, a: F, b: F) -> [F; 3] {
+    let k = [l + a * 0.3963377774 + b * 0.2158037573, l - a * 0.1055613458 - b * 0.0638541728, l - a * 0.0894841775 - b * 1.2914855480];
+    let [x, y, z] = k.map(|v| v * v * v);
+    [
+        x * 4.0767416621 - y * 3.3077115913 + z * 0.2309699292,
+        x * -1.2684380046 + y * 2.6097574011 - z * 0.3413193965,
+        x * -0.0041960863 - y * 0.7034186147 + z * 1.7076147010,
+    ]
+    .map(|v| v.gt(0.0031308).pick(v.max(F::new(1e-9)).pow(1.0 / 2.4) * 1.055 - 0.055, v * 12.92))
+}
+#[inline(always)]
+fn atan2(y: F, x: F) -> F {
+    use std::f32::consts::*;
+    let (ax, ay) = (x.abs(), y.abs());
+    let steep = ax.lt(ay);
+    let t = steep.pick(ax, ay) / steep.pick(ay, ax).max(F::new(1e-20));
+    // Around tan(22.5 degrees), where the series converges quickly.
+    let far = t.gt(0.41421356);
+    let u = far.pick((t - 1.0) / (t + 1.0), t);
+    let s = u * u;
+    let p = u + u * s * (F::new(-0.333_329_5) + s * (F::new(0.199_777_1) + s * (F::new(-0.138_776_86) + s * 0.080_537_45)));
+    let p = far.pick(p + FRAC_PI_4, p);
+    let p = steep.pick(F::new(FRAC_PI_2) - p, p);
+    let p = x.lt(F::new(0.0)).pick(F::new(PI) - p, p);
+    p * y.sign()
+}
+/// Half a step of noise hides banding in dark gradients.
+#[inline(always)]
+pub fn noise(fx: F, fy: F) -> F {
+    (((fx * 0.06711056 + fy * 0.00583715).fract() * 52.9829189).fract() - 0.5) * (1.0 / 255.0)
+}
+
+/// How far along the edge a corner starts to bend, in a box whose shorter side is `side`.
+pub fn reach(r: f32, smoothing: f32, side: f32) -> f32 {
+    if smoothing > 0.0 { (r * (1.0 + 0.45 * smoothing)).min(side / 2.0) } else { r }
+}
+
+/// A gradient in a box, with its colours converted once.
+pub struct Ramp {
+    kind: u32,
+    geo: [f32; 4],
+    size: [f32; 2],
+    lab: [[f32; 4]; 4],
+    stops: [f32; 4],
+}
+
+impl Ramp {
+    pub fn new(kind: u32, colors: &[u32; 4], stops: u32, geo: [f32; 4], size: [f32; 2]) -> Ramp {
+        let lab = if (1..=3).contains(&kind) { colors.map(|c| oklab(unpack(c))) } else { [[0.0; 4]; 4] };
+        Ramp { kind, geo, size, lab, stops: unpack(stops) }
+    }
+    /// `x` and `y` count from the top left of the box, `fx` and `fy` from that of the window.
+    #[inline(always)]
+    pub fn at(&self, x: F, y: F, fx: F, fy: F) -> Px {
+        let (g, [w, h]) = (&self.geo, self.size);
+        let t = match self.kind {
+            1 => self.along(x, y),
+            2 => ((x / w - g[0]) / g[2]).hypot((y / h - g[1]) / g[3]),
+            _ => (atan2(x - g[0] * w, (y - g[1] * h) * -1.0) * (1.0 / std::f32::consts::TAU) - g[2]).fract(),
+        };
+        self.color(t, noise(fx, fy))
+    }
+    /// How far along a linear gradient a point is.
+    #[inline(always)]
+    fn along(&self, x: F, y: F) -> F {
+        let (g, [w, h]) = (&self.geo, self.size);
+        let a = [g[0] * w, g[1] * h];
+        let d = [g[2] * w - a[0], g[3] * h - a[1]];
+        ((x - a[0]) * d[0] + (y - a[1]) * d[1]) * (1.0 / (d[0] * d[0] + d[1] * d[1]))
+    }
+    #[inline(always)]
+    fn color(&self, t: F, noise: F) -> Px {
+        let t = t.clamp(0.0, 1.0);
+        let (one, two) = (t.lt(F::new(self.stops[1])), t.lt(F::new(self.stops[2])));
+        let pick = |v: [f32; 3]| one.pick(F::new(v[0]), two.pick(F::new(v[1]), F::new(v[2])));
+        let st = &self.stops;
+        let from = pick([st[0], st[1], st[2]]);
+        let len = pick([st[1] - st[0], st[2] - st[1], st[3] - st[2]].map(|v: f32| v.max(1e-4)));
+        let k = ((t - from) / len).clamp(0.0, 1.0);
+        let ch = |c: usize| pick([self.lab[0][c], self.lab[1][c], self.lab[2][c]]).mix(pick([self.lab[1][c], self.lab[2][c], self.lab[3][c]]), k);
+        let [r, g, b] = from_oklab(ch(0), ch(1), ch(2));
+        [r + noise, g + noise, b + noise, ch(3)]
+    }
+}
+
+/// A shape on its way to the screen, with everything worked out that is the same for all pixels.
+pub struct ShapeOp {
+    s: Shape,
+    layer: LayerData,
+    /// Screen to layer.
+    inv: [f32; 4],
+    px: f32,
+    half: [f32; 2],
+    mid: [f32; 2],
+    ramp: Ramp,
+    /// Has whole pixels as edges and is not scaled or turned: most of it can be filled in rows.
+    exact: bool,
+    shadow: bool,
+    /// How far corners reach along the top and the bottom edge: left, right.
+    corners: [[f32; 2]; 2],
+}
+
+impl ShapeOp {
+    /// None if nothing of it can be visible. Also returns the pixels it can touch, and those it hides completely.
+    pub fn new(s: &Shape, l: &LayerData) -> Option<(ShapeOp, Area, Area)> {
+        let [x, y, w, h] = s.rect;
+        let shadow = s.shadow_color >> 24 != 0;
+        let clear = s.border_width <= 0.0 && s.colors.iter().all(|c| c >> 24 == 0);
+        if clear && !shadow || l.opacity <= 0.0 {
+            return None;
+        }
+        let det = l.m[0] * l.m[3] - l.m[1] * l.m[2];
+        if det.abs() < 1e-12 {
+            return None;
+        }
+        // With numbers beyond that the sums below would not come out whole.
+        let whole = |v: f32| v == v.round() && v.abs() < 4e6;
+        let flat = l.m == [1.0, 0.0, 0.0, 1.0];
+        let exact = flat && [x + l.t[0], y + l.t[1], w, h].into_iter().all(whole);
+        let e = if exact { 0.0 } else { 1.0 };
+        let mut q = [x - e, y - e, x + w + e, y + h + e];
+        if shadow {
+            let e = crate::scene::shadow_reach(&s.shadow);
+            q = [q[0].min(x + s.shadow[0] - e), q[1].min(y + s.shadow[1] - e), q[2].max(x + w + s.shadow[0] + e), q[3].max(y + h + s.shadow[1] + e)];
+        }
+        let reach = s.radii.map(|r| reach(r, s.smoothing, w.min(h)));
+        let op = ShapeOp {
+            s: *s, layer: *l, inv: [l.m[3] / det, -l.m[1] / det, -l.m[2] / det, l.m[0] / det], px: l.m[0].hypot(l.m[1]), half: [w / 2.0, h / 2.0],
+            mid: [x + w / 2.0, y + h / 2.0], ramp: Ramp::new(s.fill_kind, &s.colors, s.stops, s.geo, [w, h]), exact, shadow, corners: [[reach[0], reach[1]], [reach[3], reach[2]]],
+        };
+        let see_through = s.colors[..if s.fill_kind == 0 { 1 } else { 4 }].iter().any(|c| c >> 24 != 255);
+        let mut hides = [0; 4];
+        if exact && !see_through && s.fill_kind < 4 && l.opacity >= 0.999 && l.clip.radius <= 0.0 {
+            // The biggest box that leaves out the corners.
+            let c = reach.iter().fold(0.0f32, |a, b| a.max(*b)).ceil() as i32;
+            let r = [x + l.t[0], y + l.t[1], x + w + l.t[0], y + h + l.t[1]].map(|v| v as i32);
+            hides = if w > h { [r[0].saturating_add(c), r[1], r[2].saturating_sub(c), r[3]] } else { [r[0], r[1].saturating_add(c), r[2], r[3].saturating_sub(c)] };
+        }
+        Some((op, on_screen(l, q), hides))
+    }
+
+    /// The whole shader for eight pixels from `x0` in row `y`.
+    #[inline(always)]
+    fn shade(&self, p: &mut [u32; N], x0: i32, y: i32, clipped: bool) {
+        let s = &self.s;
+        let l = &self.layer;
+        let (fx, fy) = (F::ramp(x0 as f32 + 0.5), F::new(y as f32 + 0.5));
+        let (sx, sy) = (fx - l.t[0], fy - l.t[1]);
+        let (x, y) = if self.exact { (sx, sy) } else { (sx * self.inv[0] + sy * self.inv[2], sx * self.inv[1] + sy * self.inv[3]) };
+        let (px, py) = (x - self.mid[0], y - self.mid[1]);
+        let d = distance(px, py, self.half, s.radii, s.smoothing) * self.px;
+        let c = (F::new(0.5) - d).clamp(0.0, 1.0);
+        let zero = F::new(0.0);
+        let mut o = [zero; 4];
+        if self.shadow && c.lt(F::new(1.0)).any() {
+            let k = unpack(s.shadow_color);
+            let h = [self.half[0] + s.shadow[3], self.half[1] + s.shadow[3]];
+            let a = shadow_smooth(px - s.shadow[0], py - s.shadow[1], h, spread(corner(px, py, s.radii), s.shadow[3]), s.smoothing, s.shadow[2]) * k[3];
+            o = [a * k[0], a * k[1], a * k[2], a];
+        }
+        if s.fill_kind == 4 {
+            // An inner shadow: what a box with a hole, moved and blurred, would let through.
+            let h = [(self.half[0] - s.geo[3]).max(0.0), (self.half[1] - s.geo[3]).max(0.0)];
+            let hole = shadow_smooth(px - s.geo[0], py - s.geo[1], h, (corner(px, py, s.radii) - s.geo[3]).max(zero), s.smoothing, s.geo[2]);
+            let k = unpack(s.colors[0]);
+            let a = (F::new(1.0) - hole) * c * k[3];
+            o = [a * k[0], a * k[1], a * k[2], a];
+        } else if c.gt(0.0).any() {
+            let f = if s.fill_kind == 0 { unpack(s.colors[0]).map(F::new) } else { self.ramp.at(x - s.rect[0], y - s.rect[1], fx, fy) };
+            let mut f = [f[0] * f[3], f[1] * f[3], f[2] * f[3], f[3]];
+            if s.border_width > 0.0 {
+                let b = (d + s.border_width * self.px + 0.5).clamp(0.0, 1.0);
+                let (b0, b1) = (unpack(s.border[0]), unpack(s.border[1]));
+                let k = ((y - s.rect[1]) / s.rect[3]).clamp(0.0, 1.0);
+                let bc: Px = std::array::from_fn(|i| F::new(b0[i]).mix(F::new(b1[i]), k));
+                let a = bc[3] * b;
+                let under = F::new(1.0) - a;
+                f = [bc[0] * a + f[0] * under, bc[1] * a + f[1] * under, bc[2] * a + f[2] * under, a + f[3] * under];
+            }
+            let under = (F::new(1.0) - c) * (F::new(1.0) - f[3] * c);
+            o = std::array::from_fn(|i| f[i] * c + o[i] * under);
+        }
+        let mut k = F::new(l.opacity);
+        if clipped {
+            k = k * clip_cover(&l.clip, fx, fy);
+        }
+        if !self.exact {
+            // Only what the rectangle the GPU draws covers.
+            let e = 1.0;
+            k = inside(px, self.half[0] + e, py, self.half[1] + e, k, self.shadow);
+        }
+        let o = o.map(|v| v * k);
+        blend(p, o, o[3]);
+    }
+
+    #[inline(always)]
+    pub fn draw(&self, to: &Surface, a: Area) {
+        let clipped = clips(&self.layer.clip, a);
+        let s = &self.s;
+        if !self.exact || clipped || s.fill_kind > 1 {
+            let hole = if s.fill_kind == 4 { self.unshaded() } else { [0; 4] };
+            for y in a[1]..a[3] {
+                if y >= hole[1] && y < hole[3] {
+                    eights(to.row(a[0], hole[0].clamp(a[0], a[2]), y), a[0], |p, x| self.shade(p, x, y, clipped));
+                    let x = hole[2].clamp(a[0], a[2]);
+                    eights(to.row(x, a[2], y), x, |p, x| self.shade(p, x, y, clipped));
+                    continue;
+                }
+                eights(to.row(a[0], a[2], y), a[0], |p, x| self.shade(p, x, y, clipped));
+            }
+            return;
+        }
+        let l = &self.layer;
+        let [x, y, w, h] = [s.rect[0] + l.t[0], s.rect[1] + l.t[1], s.rect[2], s.rect[3]];
+        let (left, right, top, bottom) = (x as i32, (x + w) as i32, y as i32, (y + h) as i32);
+        for row in a[1]..a[3] {
+            // Between `from` and `to_` only the fill can change from pixel to pixel.
+            let (mut start, mut end) = (a[0], a[2]);
+            let (from, to_);
+            let mut color = [0.0; 4];
+            let mut gradient = None;
+            if row >= top && row < bottom {
+                let (down, up) = (row as f32 + 0.5 - y, (y + h) - (row as f32 + 0.5));
+                let mut inset = [0.0f32; 2];
+                for (dist, c) in [(down, self.corners[0]), (up, self.corners[1])] {
+                    if dist < c[0].max(c[1]) {
+                        inset = [inset[0].max(c[0]), inset[1].max(c[1])];
+                    }
+                }
+                let bw = if s.border_width > 0.0 { s.border_width + 1.0 } else { 0.0 };
+                (from, to_) = (left + inset[0].max(bw).ceil() as i32, right - inset[1].max(bw).ceil() as i32);
+                if !self.shadow {
+                    (start, end) = (start.max(left), end.min(right));
+                }
+                let b = if bw > 0.0 { (s.border_width + 0.5 - down.min(up)).clamp(0.0, 1.0) } else { 0.0 };
+                let mut edge = [0.0; 4];
+                if b > 0.0 {
+                    let (b0, b1, k) = (unpack(s.border[0]), unpack(s.border[1]), (down / h).clamp(0.0, 1.0));
+                    let c: [f32; 4] = std::array::from_fn(|i| b0[i] + (b1[i] - b0[i]) * k);
+                    let a = c[3] * b;
+                    edge = [c[0] * a, c[1] * a, c[2] * a, a];
+                }
+                if s.fill_kind == 0 {
+                    let f = unpack(s.colors[0]);
+                    let under = f[3] * (1.0 - edge[3]);
+                    color = [edge[0] + f[0] * under, edge[1] + f[1] * under, edge[2] + f[2] * under, edge[3] + under];
+                } else {
+                    gradient = Some(edge);
+                }
+            } else {
+                // Only the shadow reaches here; away from its ends it is the same all along the row.
+                let (hx, hy) = (self.half[0] + s.shadow[3], self.half[1] + s.shadow[3]);
+                let round = spread(F::new(s.radii.iter().fold(0.0f32, |a, r| a.max(*r))), s.shadow[3]).0[0] * (1.0 + 0.45 * s.smoothing);
+                let reach = hx - round.min(hx.min(hy)) - 3.6 * (s.shadow[2] * 0.5).max(0.4);
+                let mid = x + w / 2.0 + s.shadow[0];
+                (from, to_) = ((mid - reach).ceil() as i32, (mid + reach).floor() as i32);
+                if from < to_ {
+                    let k = unpack(s.shadow_color);
+                    let v = shadow_cover(F::new(0.0), F::new(row as f32 + 0.5 - (y + h / 2.0) - s.shadow[1]), [hx, hy], F::new(round), s.shadow[2]).0[0] * k[3];
+                    color = [k[0] * v, k[1] * v, k[2] * v, v];
+                }
+            }
+            if start >= end {
+                continue;
+            }
+            let (from, to_) = if from < to_ { (from.clamp(start, end), to_.clamp(start, end)) } else { (end, end) };
+            eights(to.row(start, from, row), start, |p, x| self.shade(p, x, row, false));
+            let color = color.map(|v| v * l.opacity);
+            match gradient {
+                None => flat_span(to.row(from, to_, row), color),
+                Some(edge) => self.gradient_span(to.row(from, to_, row), from, row, edge),
+            }
+            eights(to.row(to_, end, row), to_, |p, x| self.shade(p, x, row, false));
+        }
+    }
+
+    /// Where an inner shadow has no effect any more.
+    fn unshaded(&self) -> Area {
+        let (s, l) = (&self.s, &self.layer);
+        if l.m != [1.0, 0.0, 0.0, 1.0] {
+            return [0; 4];
+        }
+        let e = s.geo[3] + s.radii.iter().fold(0.0f32, |a, r| a.max(*r)) * (1.0 + 0.45 * s.smoothing) + 3.6 * (s.geo[2] * 0.5).max(0.4);
+        let (x, y) = (s.rect[0] + l.t[0] + s.geo[0], s.rect[1] + l.t[1] + s.geo[1]);
+        let a = [(x + e).ceil() as i32, (y + e).ceil() as i32, (x + s.rect[2] - e).floor() as i32, (y + s.rect[3] - e).floor() as i32];
+        if empty(a) { [0; 4] } else { a }
+    }
+
+    /// The inside of a linear gradient, under a border that is the same along the row.
+    #[inline(always)]
+    fn gradient_span(&self, row: &mut [u32], x0: i32, y: i32, edge: [f32; 4]) {
+        let s = &self.s;
+        let l = &self.layer;
+        let fy = F::new(y as f32 + 0.5);
+        let level = s.geo[0] == s.geo[2]; // straight down: one colour per row
+        let one = self.gradient_at(x0, fy);
+        let o = l.opacity;
+        let under = F::new(1.0 - edge[3]);
+        eights(row, x0, |p, x| {
+            let n = noise(F::ramp(x as f32 + 0.5), fy);
+            let g = if level { one } else { self.gradient_at(x, fy) };
+            let c: Px = [(g[0] + n) * g[3], (g[1] + n) * g[3], (g[2] + n) * g[3], g[3]];
+            let c: Px = std::array::from_fn(|i| (c[i] * under + edge[i]) * o);
+            blend(p, c, c[3]);
+        });
+    }
+    #[inline(always)]
+    fn gradient_at(&self, x: i32, fy: F) -> Px {
+        let (s, l) = (&self.s, &self.layer);
+        let t = self.ramp.along(F::ramp(x as f32 + 0.5) - (l.t[0] + s.rect[0]), fy - (l.t[1] + s.rect[1]));
+        self.ramp.color(t, F::new(0.0))
+    }
+}
+
+#[inline(always)]
+fn inside(x: F, w: f32, y: F, h: f32, k: F, all: bool) -> F {
+    if all { k } else { x.abs().le(w).and(y.abs().le(h)).pick(k, F::new(0.0)) }
+}
+
+/// The screen pixels whose centre can be inside a rectangle (x0 y0 x1 y1) of a layer.
+pub fn on_screen(l: &LayerData, q: [f32; 4]) -> Area {
+    let at = |x: f32, y: f32| (l.m[0] * x + l.m[2] * y + l.t[0], l.m[1] * x + l.m[3] * y + l.t[1]);
+    let p = [at(q[0], q[1]), at(q[2], q[1]), at(q[0], q[3]), at(q[2], q[3])];
+    let b = p.iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, p| [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)]);
+    [(b[0] - 0.5).ceil() as i32, (b[1] - 0.5).ceil() as i32, (b[2] - 0.5).ceil() as i32, (b[3] - 0.5).ceil() as i32]
+}
+
+/// Whether a rounded clip cuts anything off in `a`.
+#[inline(always)]
+pub fn clips(clip: &Clip, a: Area) -> bool {
+    if clip.radius <= 0.0 {
+        return false;
+    }
+    let (c, [x0, y0, x1, y1]) = (clip.rect, a.map(|v| v as f32));
+    let r = reach(clip.radius, clip.smoothing, (c[2] - c[0]).min(c[3] - c[1]));
+    if clip.turn != [1.0, 0.0] {
+        // All four corners well inside means everything is.
+        let (mx, my, [cos, sin]) = ((c[0] + c[2]) * 0.5, (c[1] + c[3]) * 0.5, clip.turn);
+        let (w, h) = ((c[2] - c[0]) * 0.5 - r - 1.0, (c[3] - c[1]) * 0.5 - r - 1.0);
+        return ![(x0, y0), (x1, y0), (x0, y1), (x1, y1)].iter().map(|p| (p.0 - mx, p.1 - my)).all(|(x, y)| (x * cos + y * sin).abs() <= w && (y * cos - x * sin).abs() <= h);
+    }
+    let whole = c.iter().all(|v| *v == v.round());
+    let e = if whole { 0.0 } else { 1.0 };
+    let straight = x0 >= c[0] + e && x1 <= c[2] - e && y0 >= c[1] + e && y1 <= c[3] - e;
+    let clear = x0 >= c[0] + r && x1 <= c[2] - r || y0 >= c[1] + r && y1 <= c[3] - r;
+    !(straight && clear)
+}
+
+// ---- shaders/glyph.frag ----
+
+pub struct Atlas {
+    pub px: Vec<u32>, // RGBA
+}
+
+/// The pixels a glyph can touch.
+pub fn glyph_area(g: &Glyph, l: &LayerData) -> Area {
+    let (w, h) = ((g.atlas[1] & 0xFFFF) as f32, (g.atlas[1] >> 16) as f32);
+    on_screen(l, [g.pos[0], g.pos[1], g.pos[0] + w, g.pos[1] + h])
+}
+
+/// A little more than the box, for soft edges.
+pub fn quad_area(q: &ShaderQuad, l: &LayerData) -> Area {
+    let [x, y, w, h] = q.rect;
+    on_screen(l, [x - 1.0, y - 1.0, x + w + 1.0, y + h + 1.0])
+}
+
+/// GPUs mix neighbouring texels in steps of 1/256.
+#[inline(always)]
+pub fn weight(k: f32) -> f32 {
+    (k * 256.0 + 0.5).floor() * (1.0 / 256.0)
+}
+
+#[inline(always)]
+fn over(p: &mut u32, c: [f32; 4], cover: [f32; 4]) {
+    let d = [*p >> 16 & 255, *p >> 8 & 255, *p & 255, *p >> 24];
+    let mut o = [0.0f32; 4];
+    for i in 0..4 {
+        o[i] = c[i] * 255.0 + d[i] as i32 as f32 * (1.0 - cover[i]) + 0.5;
+    }
+    let [r, g, b, a] = o.map(|v| unsafe { v.to_int_unchecked::<i32>() } as u32);
+    *p = a << 24 | r << 16 | g << 8 | b;
+}
+
+#[inline(always)]
+pub fn draw_glyph(g: &Glyph, l: &LayerData, atlas: &Atlas, to: &Surface, a: Area) {
+    let size = ATLAS_SIZE as usize;
+    let (u, v) = ((g.atlas[0] & 0xFFFF) as i32, (g.atlas[0] >> 16) as i32);
+    let clipped = clips(&l.clip, a);
+    let c = unpack(g.color);
+    let flat = l.m == [1.0, 0.0, 0.0, 1.0];
+    let at = [g.pos[0] + l.t[0], g.pos[1] + l.t[1]];
+    let whole = flat && at == at.map(f32::round);
+    let lcd = l.lcd > 0.5;
+    let k = l.opacity;
+    let light = match g.flags {
+        2 => [0.0; 3],
+        _ if lcd => [c[0], c[1], c[2]],
+        _ => [c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114; 3],
+    };
+    let rounded = |x: i32, y: i32| if clipped { clip_cover(&l.clip, F::new(x as f32 + 0.5), F::new(y as f32 + 0.5)).0[0] } else { 1.0 };
+    let put = |p: &mut u32, t: [f32; 4], m: [f32; 3], o: f32| {
+        if g.flags == 1 {
+            let a = t[3] * o * c[3];
+            over(p, [t[0] * a, t[1] * a, t[2] * a, a], [a; 4]);
+        } else {
+            // Light text is lifted, as in glyph.frag.
+            let m: [f32; 3] = std::array::from_fn(|i| (m[i] + m[i] * (1.0 - m[i]) * light[i] * (0.55 - 0.36 * m[i])) * c[3] * o);
+            let a = m[0].max(m[1]).max(m[2]);
+            over(p, [c[0] * m[0], c[1] * m[1], c[2] * m[2], a], [m[0], m[1], m[2], a]);
+        }
+    };
+    if whole {
+        let (gx, gy) = (at[0] as i32, at[1] as i32);
+        for y in a[1]..a[3] {
+            let from = (v + y - gy) as usize * size + (u + a[0] - gx) as usize;
+            let row = to.row(a[0], a[2], y);
+            let texels = &atlas.px[from..from + row.len()];
+            for (i, (p, t)) in row.iter_mut().zip(texels).enumerate() {
+                if *t == 0 {
+                    continue;
+                }
+                let o = k * rounded(a[0] + i as i32, y);
+                let b = [*t & 255, *t >> 8 & 255, *t >> 16 & 255];
+                if g.flags == 1 {
+                    put(p, unpack(*t), [0.0; 3], o);
+                } else {
+                    let m = if lcd { b.map(|v| v as f32 / 255.0) } else { [(b[0] + b[1] + b[2]) as f32 / 765.0; 3] };
+                    put(p, [0.0; 4], m, o);
+                }
+            }
+        }
+        return;
+    }
+    let det = l.m[0] * l.m[3] - l.m[1] * l.m[2];
+    if det.abs() < 1e-12 {
+        return;
+    }
+    let (w, h) = ((g.atlas[1] & 0xFFFF) as f32, (g.atlas[1] >> 16) as f32);
+    for y in a[1]..a[3] {
+        for (i, p) in to.row(a[0], a[2], y).iter_mut().enumerate() {
+            let (sx, sy) = ((a[0] + i as i32) as f32 + 0.5 - l.t[0], y as f32 + 0.5 - l.t[1]);
+            let (gx, gy) = ((sx * l.m[3] - sy * l.m[2]) / det - g.pos[0], (sy * l.m[0] - sx * l.m[1]) / det - g.pos[1]);
+            if gx < 0.0 || gy < 0.0 || gx >= w || gy >= h {
+                continue;
+            }
+            // Between four texels, as the GPU's sampler does.
+            let (tx, ty) = (gx + u as f32 - 0.5, gy + v as f32 - 0.5);
+            let (ix, iy) = (tx.floor(), ty.floor());
+            let (kx, ky) = (weight(tx - ix), weight(ty - iy));
+            let texel = |dx: i32, dy: i32| {
+                let (x, y) = ((ix as i32 + dx).clamp(0, size as i32 - 1) as usize, (iy as i32 + dy).clamp(0, size as i32 - 1) as usize);
+                let t = atlas.px[y * size + x];
+                [t & 255, t >> 8 & 255, t >> 16 & 255, t >> 24].map(|v| v as f32)
+            };
+            let (t00, t10, t01, t11) = (texel(0, 0), texel(1, 0), texel(0, 1), texel(1, 1));
+            let t: [f32; 4] = std::array::from_fn(|i| {
+                let (top, low) = (t00[i] + (t10[i] - t00[i]) * kx, t01[i] + (t11[i] - t01[i]) * kx);
+                top + (low - top) * ky
+            });
+            if t == [0.0; 4] {
+                continue;
+            }
+            let t = t.map(|v| v / 255.0);
+            let m = if lcd { [t[0], t[1], t[2]] } else { [(t[0] + t[1] + t[2]) / 3.0; 3] };
+            put(p, t, m, k * rounded(a[0] + i as i32, y));
+        }
+    }
+}

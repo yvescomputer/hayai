@@ -1,0 +1,50 @@
+<!doctype html><meta charset=utf8><title>Electron</title>
+<!-- The screens of examples/bench_scenes.rs, written the way the platform's own guides say is fastest: built once,
+     changed by writing single text nodes and styles in requestAnimationFrame, size containment, springs as CSS
+     transitions of `transform` with a linear() easing, which run on the compositor thread. -->
+<style>
+@font-face{font-family:IV;src:url(../../assets/InterVariable.ttf);font-weight:100 900}
+*{box-sizing:border-box;margin:0}body{font:500 14px/1.4 IV;background:#0D0E11;color:#F3F4F6;height:100vh;overflow:hidden;user-select:none}
+.line{display:flex;gap:1px;margin-bottom:1px;contain:strict}.c{flex:none;display:flex;align-items:center;justify-content:center;border-radius:3px;contain:strict}
+#b{width:200px;height:40px;border-radius:10px;background:#E9546B;display:flex;align-items:center;justify-content:center;margin:10px 10px 10px}
+.l{display:flex;gap:2px;margin:0 0 2px 10px}.k{width:48px;height:25px;border-radius:4px;padding:2px 3px;contain:strict;white-space:nowrap}
+.k b{display:block;font-size:7px;font-weight:600}.k i{display:block;font:400 6px/1.4 IV;color:#B9BDC7}.k u{display:block;width:20px;height:2px;border-radius:1px;background:#5BD6A2}
+.s{position:absolute;left:0;top:0;width:90px;height:60px;border-radius:16px;box-shadow:0 6px 18px #0006;display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:650;will-change:transform}
+.q{position:absolute;left:24px;right:24px;height:132px;border-radius:18px;padding:12px;display:flex;align-items:center;gap:18px;background:linear-gradient(#20232B,#17191F);box-shadow:0 8px 24px #00000073}
+.q img{width:176px;height:108px;border-radius:12px;object-fit:cover;flex:none}.q .x{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px}.q p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:400;color:#9AA0AC}
+.q h3{font-size:17px;font-weight:650}.q s{text-decoration:none;display:inline-block;font:560 12px/1.4 IV;padding:3px 10px;border-radius:11px;margin-right:8px}
+.q button{all:unset;width:108px;height:38px;border-radius:12px;font-weight:620;text-align:center;flex:none;background:linear-gradient(#FF8F6E,#E9546B);box-shadow:0 6px 16px #E9546B59}
+</style><body><script src=../prose.js></script><script src=apps.js></script><script>
+const q=new URLSearchParams(location.search),scene=q.get('scene'),share=+q.get('share')||20;
+const heat=v=>{const k=v%1000;return'#'+(0x16202C+(Math.floor(k/8)<<16)+(Math.floor(k/12)<<8)).toString(16).padStart(6,'0')};
+function dash(cols,rows,font){const w=2560/cols-1,h=1440/rows-1,v=[],e=[],t=[];document.body.style.fontSize=font+'px';
+ for(let r=0;r<rows;r++){const l=document.createElement('div');l.className='line';l.style.height=h+'px';
+  for(let c=0;c<cols;c++){const i=r*cols+c,d=document.createElement('div'),x=document.createTextNode(i*7919%1000);d.className='c';d.style.cssText=`width:${w}px;height:${h}px;background:${heat(i*7919%1000)}`;d.append(x);l.append(d);v.push(i*7919%1000);e.push(d);t.push(x)}
+  document.body.append(l)}
+ let f=0;const step=Math.max(1,Math.floor(100/share));
+ const tick=()=>{f++;for(let i=f%step;i<v.length;i+=step){v[i]=(v[i]*31+7)%1000;t[i].data=v[i];e[i].style.background=heat(v[i])}requestAnimationFrame(tick)};requestAnimationFrame(tick)}
+function open(){document.body.innerHTML='<div id=b>Open and close</div>';let view=null;
+ b.onclick=()=>{if(view){view.remove();view=null;return}
+  let s='';for(let r=0;r<50;r++){s+='<div class=l>';for(let c=0;c<50;c++){const i=r*50+c;s+=`<div class=k style="background:${heat(i*37)}"><b>Item ${i}</b><i>$${i*7%900}.${String(i%100).padStart(2,'0')}</i><u></u></div>`}s+='</div>'}
+  view=document.createElement('div');view.innerHTML=s;document.body.append(view)}}
+function springs(){const w=2*Math.PI/.38,z=.62,wd=w*Math.sqrt(1-z*z),D=.9,p=[];for(let i=0;i<=60;i++){const t=i/60*D;p.push((1-Math.exp(-z*w*t)*(Math.cos(wd*t)+z*w/wd*Math.sin(wd*t))).toFixed(4))}
+ const all=[];let round=0;const at=i=>{const h=Math.imul(i*7919+round,2654435761)>>>8;return`translate(${h%2400}px,${Math.floor(h/2400)%1300}px)`};
+ for(let i=0;i<200;i++){const d=document.createElement('div');d.className='s';d.textContent=i;d.style.cssText=`background:linear-gradient(135deg,#FF8A6B,#${(0x4C6FE8+i*200).toString(16)});transition:transform ${D}s linear(${p})`;all.push(d)}
+ document.body.append(...all);setInterval(()=>{round++;all.forEach((d,i)=>d.style.transform=at(i))},350)}
+// Windowing with the usual overscan of half a screen, as in index.html.
+function rich(){const N=10000,H=148,P=24,T=[['Mountains','#5BD6A2'],['Evening','#F2B661'],['Long read','#7DB8FF'],['New','#F27A7A']],l=document.createElement('div'),n=document.createElement('div'),live=new Map();
+ l.style.cssText='position:absolute;inset:0;overflow-y:auto';n.style.cssText=`position:relative;height:${N*H+2*P}px`;l.append(n);document.body.append(l);
+ const make=i=>{const e=document.createElement('div'),t=k=>{const[a,c]=T[(i+k)%4];return`<s style="color:${c};background:${c}24">${a}</s>`};e.className='q';e.style.top=P+i*H+'px';
+  e.innerHTML=`<img src="../../examples/media/${i%2?'lake.webp':'dusk.jpg'}"><div class=x><h3>Story ${i+1} from the lake</h3><p>Light over the water, a cold wind from the hills, and nobody there but us and two very patient herons.</p><div>${t(0)}${t(1)}${t(2)}</div></div><button>Read</button>`;return e};
+ const update=()=>{const y=l.scrollTop-P,h=l.clientHeight,O=h/2,a=Math.max(0,Math.floor((y-O)/H)),b=Math.min(N-1,Math.floor((y+h+O)/H));
+  for(const[i,e]of live)if(i<a||i>b){e.remove();live.delete(i)}const f=document.createDocumentFragment();for(let i=a;i<=b;i++)if(!live.has(i)){const e=make(i);live.set(i,e);f.append(e)}n.append(f)};
+ l.addEventListener('scroll',update,{passive:true});update()}
+// Only the lines on screen exist, as in web code editors; a key changes one of them.
+function type(){const N=50000,H=24,v=Array.from({length:N},(_,i)=>i+' The quick brown fox jumps over the lazy dog while nobody is looking at it.'),l=document.createElement('div'),n=document.createElement('div'),live=new Map();
+ l.style.cssText='position:absolute;inset:0;overflow-y:auto;font:400 14px/24px IV';n.style.cssText=`position:relative;height:${N*H}px`;l.append(n);document.body.append(l);
+ const update=()=>{const a=Math.max(0,Math.floor(l.scrollTop/H)-20),b=Math.min(N-1,Math.ceil((l.scrollTop+l.clientHeight)/H)+20);
+  for(const[i,e]of live)if(i<a||i>b){e.remove();live.delete(i)}for(let i=a;i<=b;i++)if(!live.has(i)){const e=document.createElement('div');e.style.cssText=`position:absolute;left:0;right:0;height:${H}px;top:${i*H}px;white-space:pre;contain:strict`;e.textContent=v[i];live.set(i,e);n.append(e)}};
+ l.addEventListener('scroll',update,{passive:true});update();
+ addEventListener('keydown',e=>{if(e.key.length==1){v[18]=v[18].slice(0,10)+e.key+v[18].slice(10);live.get(18)?.firstChild.replaceData(0,1e9,v[18])}})}
+({type,rich,chat,table,graph,page,dash5:()=>dash(100,50,9),dash20:()=>dash(200,100,6),open,springs})[scene]();
+</script>

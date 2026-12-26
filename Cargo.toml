@@ -1,0 +1,116 @@
+[package]
+name = "hayai"
+version = "0.1.0"
+edition = "2024"
+description = "A from-scratch UI framework that is blatantly fast"
+publish = false
+
+[workspace]
+members = ["apps/*"]
+# With targets and locks of their own.
+exclude = ["bench", "tools"]
+
+[features]
+default = ["a11y", "shaders", "images", "svg"]
+## Custom shaders in WGSL.
+shaders = ["dep:naga"]
+## Reading png, jpeg and webp.
+images = ["dep:png", "dep:zune-jpeg", "dep:image-webp"]
+## Showing svg files as pictures. Icons do not need it.
+svg = ["dep:resvg"]
+# Live reload, inspector and profiler. `hayai dev` turns it on; release builds must not.
+dev = ["images"]
+# Talks to screen readers and other assistive technology.
+a11y = ["dep:accesskit", "dep:accesskit_macos", "dep:accesskit_windows"]
+
+[dependencies]
+bytemuck = { version = "1.25", features = ["derive"] }
+font-types = "0.12"
+harfrust = "0.16"
+image-webp = { version = "0.2.4", optional = true }
+naga = { version = "31", default-features = false, features = ["wgsl-in"], optional = true }
+png = { version = "0.18", optional = true }
+resvg = { version = "0.50", default-features = false, optional = true }
+rustc-hash = "2"
+yazi = "0.2"
+zeno = "0.3"
+zune-jpeg = { version = "0.5", default-features = false, features = ["std", "x86", "neon", "scaled"], optional = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+ash = { version = "0.38", default-features = false, features = ["loaded", "std"] }
+naga = { version = "31", default-features = false, features = ["spv-out"], optional = true }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+naga = { version = "31", default-features = false, features = ["msl-out"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+accesskit = { version = "0.24", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+accesskit_windows = { version = "0.34", optional = true }
+fontdb = { version = "0.24", default-features = false, features = ["std", "fs", "memmap"] }
+windows-sys = { version = "0.61", features = [
+    "Wdk_System_SystemServices",
+    "Wdk_Graphics_Direct3D",
+    "Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_DataExchange",
+    "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Time",
+    "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_Pointer",
+    "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+accesskit_macos = { version = "0.26", optional = true }
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std", "block2", "libc", "objc2-core-foundation", "objc2-quartz-core", "NSAccessibility", "NSAnimation", "NSAppearance", "NSApplication", "NSBitmapImageRep", "NSButton", "NSButtonCell", "NSCell", "NSColor",
+    "NSColorSpace", "NSControl", "NSCursor", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSEvent", "NSGlassEffectView", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSLayoutConstraint", "NSMenu",
+    "NSMenuItem", "NSOpenPanel", "NSPanel", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSScreen", "NSSlider",
+    "NSSwitch", "NSTextInputClient", "NSTextInputContext", "NSTouch", "NSTrackingArea", "NSView", "NSVisualEffectView", "NSWindow", "NSWorkspace",
+] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFRunLoop", "CFDate"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColorSpace"] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std", "NSArray", "NSAttributedString", "NSBundle", "NSCoder", "NSData", "NSDate", "NSDictionary", "NSError", "NSGeometry", "NSNotification", "NSObject",
+    "NSRange", "NSRunLoop", "NSSet", "NSString", "NSThread", "NSURL", "NSUserDefaults", "NSValue", "objc2-core-foundation",
+] }
+objc2-metal = { version = "0.3", default-features = false, features = [
+    "std", "objc2-core-foundation", "MTLAllocation", "MTLBlitCommandEncoder", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLDevice",
+    "MTLDrawable", "MTLLibrary", "MTLPixelFormat", "MTLRenderCommandEncoder", "MTLRenderPass", "MTLRenderPipeline", "MTLResource", "MTLTexture", "MTLTypes",
+] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = [
+    "std", "objc2-core-foundation", "objc2-core-graphics", "objc2-metal", "CADisplayLink", "CAFrameRateRange", "CALayer", "CAMetalLayer", "CATransaction", "CATransform3D",
+] }
+
+[dev-dependencies]
+accesskit = "0.24"
+accesskit_consumer = "0.38"
+
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+[profile.release-dbg]
+inherits = "release"
+strip = false
+debug = 1
+# For trying things out: nearly as fast to run, much faster to build.
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+strip = false

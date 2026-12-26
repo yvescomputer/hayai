@@ -1,0 +1,42 @@
+<!doctype html><meta charset=utf8><title>Electron</title>
+<style>
+@font-face{font-family:IV;src:url(../../assets/InterVariable.ttf);font-weight:100 900}
+*{box-sizing:border-box;margin:0}body{font:400 14px/1.4 IV;background:#0D0E11;color:#F3F4F6;display:flex;height:100vh;overflow:hidden;user-select:none}
+#side{width:236px;padding:18px 14px;background:#121317;display:flex;flex-direction:column;gap:4px}
+.brand{height:44px;display:flex;align-items:center;gap:10px;padding:0 10px;font-size:17px;font-weight:680;margin-bottom:14px}
+.logo{width:22px;height:22px;border-radius:7px;background:conic-gradient(from 36deg,#FFC46B,#FF6B6B 40%,#E9546B 70%,#FFC46B)}
+.nav{height:38px;padding:0 12px;border-radius:11px;display:flex;align-items:center;font-weight:540;color:#8E939E}.nav:hover{background:#ffffff0f}.nav.on{background:#ffffff17;color:#F3F4F6}
+.btn{margin-top:auto;height:40px;border-radius:13px;display:flex;align-items:center;justify-content:center;font-weight:620;color:#fff;background:linear-gradient(#FF8F6E,#E9546B);border:1px solid #ffffff33;box-shadow:0 6px 18px #e9546b59;transition:transform .25s}.btn:hover{transform:scale(1.05)}
+#main{flex:1;position:relative}#list{position:absolute;inset:0;overflow-y:auto}#inner{position:relative}
+.r{position:absolute;left:24px;right:24px;height:64px;display:flex;align-items:center;gap:14px;padding:0 14px;border-radius:14px}.r:hover{background:#ffffff0d}
+.av{width:40px;height:40px;border-radius:20px;display:flex;align-items:center;justify-content:center;font-weight:650;color:#fff}
+.t{flex:1;min-width:0}.n{font-size:15px;font-weight:560}.s{font-size:13px;font-weight:420;color:#8E939E}
+.p{padding:3px 10px;border-radius:11px;font-size:12px;font-weight:560}.m{width:120px;text-align:right;font-size:15px;font-weight:560;font-variant-numeric:tabular-nums}
+.glass{position:absolute;backdrop-filter:blur(18px) saturate(1.5);background:#1b1d2373;box-shadow:0 10px 36px #00000073,inset 0 0 0 1px #ffffff22}
+#head{left:20px;right:20px;top:16px;height:72px;padding:0 22px;border-radius:24px;display:flex;align-items:center;justify-content:space-between}
+#head b{font-size:20px;font-weight:680;display:block}#head span{font-size:13px;color:#B9BDC7}
+#pill{left:50%;transform:translateX(-50%);bottom:24px;height:52px;padding:0 22px;border-radius:26px;display:flex;align-items:center;font-weight:580}
+.spin{width:26px;height:26px;border-radius:13px;background:conic-gradient(#FF8F6E00,#FF8F6E);animation:s 1.4s linear infinite}@keyframes s{to{transform:rotate(360deg)}}
+</style>
+<div id=side><div class=brand><div class=logo></div>Hayai</div><div class="nav on">All payments</div><div class=nav>This month</div><div class=nav>Flagged</div><div class=nav>Drafts</div><div class=btn id=freeze>Freeze app 1 s</div></div>
+<div id=main><div id=list><div id=inner></div></div><div id=head class=glass><div><b>Payments</b><span>100,000 rows</span></div></div><div id=pill class=glass>Scroll as hard as you like</div></div>
+<script>
+const F="Mika Noah Aiko Lena Omar Yuna Elif Hugo Sora Ines Kai Nora Ravi Zoe Theo Mei".split(" "),L="Tanaka Keller Moreau Silva Novak Haddad Lindqvist Okafor Rossi Weber Sato Dubois Costa Meyer Ito Brandt".split(" "),
+K=["Card payment","Bank transfer","Subscription","Refund","Payout","Invoice"],S=[["Paid","#5BD6A2"],["Pending","#F2B661"],["Failed","#F27A7A"]],
+T=[["#FF8A6B","#E2476B"],["#FFC46B","#F07B3F"],["#6BE3C1","#2C9FB5"],["#7DB8FF","#4C6FE8"],["#F59BC4","#C9508F"],["#B7E36B","#4FA85B"]];
+const N=100000,H=64,P=104,list=document.getElementById('list'),inner=document.getElementById('inner');
+if(!location.search.includes('still')){const s=document.createElement('div');s.className='spin';head.append(s)}
+inner.style.height=N*H+2*P+'px';
+const hash=i=>{let h=Math.imul(i+1,2654435761)>>>0;h=Math.imul(h^(h>>>15),2246822519)>>>0;return(h^(h>>>13))>>>0};
+const live=new Map();
+function row(i){const h=hash(i),f=F[h%16],l=L[(h>>>4)%16],[st,c]=S[[0,0,0,1,0,2][(h>>>8)%6]],[a,b]=T[(h>>>12)%6],m=h%900000;
+ const e=document.createElement('div');e.className='r';e.style.top=P+i*H+'px';
+ e.innerHTML=`<div class=av style="background:linear-gradient(135deg,${a},${b})">${f[0]}${l[0]}</div><div class=t><div class=n>${f} ${l}</div><div class=s>${K[(h>>>16)%6]} #${i+1}</div></div><div class=p style="color:${c};background:${c}24">${st}</div><div class=m>$${Math.floor(m/100).toLocaleString('en')}.${String(m%100).padStart(2,'0')}</div>`;
+ return e}
+// Plain windowing with the usual overscan: only rows near the viewport exist.
+function update(){const y=list.scrollTop-P,vh=list.clientHeight,O=vh/2,a=Math.max(0,Math.floor((y-O)/H)),b=Math.min(N-1,Math.floor((y+vh+O)/H));
+ for(const[i,e]of live)if(i<a||i>b){e.remove();live.delete(i)}
+ const f=document.createDocumentFragment();for(let i=a;i<=b;i++)if(!live.has(i)){const e=row(i);live.set(i,e);f.append(e)}inner.append(f)}
+list.addEventListener('scroll',update,{passive:true});addEventListener('resize',update);update();
+freeze.onclick=()=>{const t=performance.now();while(performance.now()-t<1000);};
+</script>

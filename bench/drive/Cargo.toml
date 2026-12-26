@@ -1,0 +1,11 @@
+[package]
+name = "drive"
+version = "0.1.0"
+edition = "2024"
+publish = false
+[workspace]
+[dependencies]
+libc = "0.2"
+wayland-client = "0.31"
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }

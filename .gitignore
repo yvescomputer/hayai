@@ -1,0 +1,6 @@
+/target
+/bench/*/target
+/bench/electron/node_modules
+/bench/out
+/bench/win/check/Cargo.lock
+/tools/*/target

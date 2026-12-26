@@ -1,0 +1,319 @@
+#!/bin/bash
+# Checks the Linux platform from outside: typing, clipboard, input method, dragging, popups, windows, desktop services.
+# usage: bench/platform.sh [part...]     With PLATFORM_ON=hyprland in Hyprland instead of Sway. Runs in a private desktop with a private message bus. Needs
+#   cargo build --profile fast --example platform; (cd bench/drive && cargo build --release)
+cd "$(dirname "$(realpath "$0")")/.."
+if [ -z "$PLATFORM_INSIDE" ]; then
+  T=$(mktemp -d /tmp/hayai-platform.XXXX); trap 'rm -rf $T' EXIT
+  mkdir -p $T/bin $T/home/.local/state/omarchy/current/theme
+  printf 'mode = "dark"\naccent = "#C4A1FF"\nbackground = "#19142A"\nforeground = "#E9E1FF"\nlighter_background = "#2A2340"\n' > $T/home/.local/state/omarchy/current/theme/colors.toml
+  # Nothing may reach the real desktop: a bus without services, and a browser that only takes notes.
+  printf '#!/bin/sh\necho "$1 ${XDG_ACTIVATION_TOKEN:+token}" >> %s/opened\n' $T > $T/bin/xdg-open; chmod +x $T/bin/xdg-open
+  printf '<busconfig><type>session</type><listen>unix:path=%s/bus</listen><auth>EXTERNAL</auth><policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>' $T > $T/bus.conf
+  export PLATFORM_INSIDE=$T PATH=$T/bin:$PATH REAL_HOME=$HOME HOME=$T/home DBUS_SESSION_BUS_ADDRESS=unix:path=$T/bus XCURSOR_PATH=${XCURSOR_PATH:-/usr/share/icons}
+  unset XDG_STATE_HOME XDG_ACTIVATION_TOKEN
+  dbus-daemon --config-file=$T/bus.conf --nofork & B=$!
+  if [ "$PLATFORM_ON" = hyprland ]; then HYPR_BUS=$DBUS_SESSION_BUS_ADDRESS bench/desk.sh bench/hypr.sh "$0" "$@"; else bench/desk.sh "$0" "$@"; fi; R=$?
+  kill $B; wait $B 2>/dev/null; exit $R
+fi
+T=$PLATFORM_INSIDE; L=$T/log; OUT=bench/out; mkdir -p $OUT; FAILED=0
+APP=${PLATFORM_APP:-target/fast/examples/platform}
+# The pause: with the player gone there is no keyboard, and what it typed last would go with it.
+drive() { bench/drive/target/release/drive "$@" "sleep 40"; }
+# Should it crash, the user's desktop need not tell.
+app() { exec prlimit --core=1 "$APP" "$@"; }
+start() { : > $L; app "$@" >> $L 2>&1 & P=$!; W=$(wait_window); put $W 100 100 760 520; sleep .25; }
+# A window that just came may not listen yet, and the mouse has to move before the desktop says where it is now.
+put() { drive "at 5 5"; for i in 1 2 3 4 5; do place "$@"; sleep .05; windows | grep -q "^$1 .* $2 $3 $4 $5" && return; done; }
+wait_window() { for i in $(seq 60); do id=$(windows | head -1 | cut -d' ' -f1); [ -n "$id" ] && { echo $id; return; }; sleep .05; done; }
+if [ "$PLATFORM_ON" = hyprland ]; then
+  SW=2048 SH=1152; export DRIVE_SIZE=${SW}x$SH
+  windows() { hyprctl clients -j | python3 -c '
+import json,sys
+for c in json.load(sys.stdin): print(c["address"],c["class"],*c["at"],*c["size"],"focused" if c["focusHistoryID"]==0 else "-",c["title"])'; }
+  do_() { hyprctl dispatch "hl.dsp.window.$1({ window = \"address:$2\"${3:+, $3} })" >/dev/null; }
+  repeat_() { hyprctl eval 'hl.config({ input = { repeat_rate = 50, repeat_delay = 200 } })' >/dev/null; }
+  place() { [ -n "$4" ] && do_ resize $1 "x = $4, y = $5"; do_ move $1 "x = $2, y = $3"; }
+  close_() { do_ close $1; }
+  end_desktop() { kill $(pgrep -x Hyprland); } # alone in its box, see hypr.sh
+else
+  SW=2560 SH=1440
+  # id, app, x y w h, title of every window
+  windows() { swaymsg -t get_tree | python3 -c '
+import json,sys
+def go(n):
+    if n.get("app_id"): r=n["rect"]; print(n["id"],n["app_id"],r["x"],r["y"],r["width"],r["height"],"focused" if n["focused"] else "-",n["name"])
+    for c in n["nodes"]+n["floating_nodes"]: go(c)
+go(json.load(sys.stdin))'; }
+  repeat_() { swaymsg 'input type:keyboard repeat_rate 50' >/dev/null; swaymsg 'input type:keyboard repeat_delay 200' >/dev/null; }
+  place() { swaymsg "[con_id=$1] fullscreen disable, floating enable${4:+, resize set $4 $5}, move position $2 $3" >/dev/null; }
+  close_() { swaymsg "[con_id=$1] kill" >/dev/null; }
+  end_desktop() { kill $(pgrep -f -- "-c $DESK_DIR/sway.conf" | head -1); }
+fi
+stop() { kill $P 2>/dev/null; wait $P 2>/dev/null; for i in $(seq 40); do [ -z "$(windows)" ] && return; sleep .05; done; }
+ok() { if [ "$2" = 0 ]; then echo "  ok    $1"; else echo "  FAIL  $1${3:+: $3}"; FAILED=1; fi; }
+# The log has this line, within three seconds.
+sees() { for i in $(seq 75); do grep -qE -- "$2" ${3:-$L} && { ok "$1" 0; return; }; sleep .04; done; ok "$1" 1 "no /$2/; last: $(tail -2 ${3:-$L} | tr '\n' ' ' | cut -c1-200)"; }
+never() { grep -qE -- "$2" $L; ok "$1" $((! $?)) "$(grep -E -- "$2" $L | head -1)"; }
+fresh() { : > $L; }
+shot() { grim $OUT/platform-$1.png; }
+
+typing() {
+  start
+  drive "layout ch" "at 250 185" "click" "sleep 60" "key 30 13 18 13 57" "mods 128" "key 3" "mods 1" "key 21" "mods 0"
+  sees "Swiss layout, dead key and Alt Gr" 'one = "aê\^@Z"'
+  fresh; drive "layout de" "key 21 26"
+  sees "another layout" 'one = "aê\^@Zzü"'
+  fresh; drive "layout us,ru" "group 1" "key 33" "mods 4" "key 46" "mods 0"
+  sees "Russian letters" 'one = ".*а"'; sees "copy with a Russian layout" 'key Char\(.c.\) None ctrl=true'
+  sleep .1; [ "$(timeout 2 wl-paste -n)" = "aê^@Zzüа" ]; ok "copied text reaches other apps" $? "$(timeout 2 wl-paste -n)"
+  fresh; repeat_
+  drive "layout us" "sleep 50" "hold 45 700" "sleep 300"
+  n=$(grep -cE 'one = ".*x"' $L); [ $n -ge 22 ] && [ $n -le 29 ]; ok "a held key repeats at the desktop's rate" $? "$n letters in 700 ms, 26 expected"
+  fresh; drive "layout us" "key 103 1 59 28 14 111" ; sees "keys with names" 'key (Up|Escape|F\(1\)|Delete)'
+  stop
+}
+
+clipboard() {
+  start; drive "layout us" "at 250 185" "click" "sleep 50"
+  printf 'héllo\nworld' | wl-copy; drive "layout us" "mods 4" "key 47" "mods 0"
+  sees "pastes from other apps" 'one = "héllo\\nworld"'
+  fresh; head -c 60000000 /dev/zero | tr '\0' x | wl-copy -t 'text/plain;charset=utf-8'; drive "layout us" "mods 4" "key 47" "mods 0" "key 30"
+  sees "types on during a large paste" 'one = "héllo\\nworlda"'
+  for i in $(seq 60); do grep -q 60000000 $L && break; sleep .05; done; sees "pastes 60 MB" 'paste 60000000 bytes'
+  a=$(grep -n 'worlda' $L | head -1 | cut -d: -f1); b=$(grep -n 'paste 6' $L | head -1 | cut -d: -f1); echo "        typed at line $a, pasted at line $b"
+  magick -size 40x30 xc:red png:$T/i.png; wl-copy -t image/png < $T/i.png; fresh; drive "layout us" "mods 4" "key 48" "mods 0"
+  sees "pastes images" "image $(stat -c %s $T/i.png) bytes"
+  fresh; printf 'primary' | wl-copy -p; drive "at 250 185" "click middle"; sees "middle click pastes the selection" 'primary"'
+  drive "layout us" "mods 4" "key 23" "mods 0"; sleep .1; timeout 2 wl-paste -p -n | grep -q 'worldaprimary'; ok "selection reaches other apps" $? "$(timeout 2 wl-paste -p -n | head -c 100)"
+  fresh; drive "layout us" "mods 4" "key 46 47" "mods 0"; sees "pastes its own copy" 'paste [0-9]+ bytes'
+  stop
+  # A window that is not in use must not be asked for its clipboard, and nothing may hang when it is gone.
+  timeout 2 wl-paste -n >/dev/null 2>&1; [ $? != 124 ]; ok "copies go away with the app" $?
+}
+
+method() {
+  start
+  drive "layout us" "ime" "sleep 100" "at 700 500" "click" "sleep 100" "at 250 185" "click" "sleep 200" "preedit ni" "sleep 60" "preedit niha" "sleep 60" "commit 你好" "sleep 60" "commit x" "delete 1 0" "sleep 100" "at 700 500" "click" "sleep 150" > $T/ime 2>&1 & D=$!
+  sleep .75; shot ime; wait $D
+  sees "preedit" 'preedit "ni" Some'; sees "commit" 'one = "你好"'; sees "delete around the caret" 'delete 1 0'
+  cat $T/ime | tr '\n' ';' | cut -c1-600; echo
+  stop
+}
+
+popups() {
+  start
+  drive "at 155 237" "click" "sleep 250" "at 200 290"; shot menu
+  drive "layout us" "key 30"; sees "a menu gets the keys" 'popup key Char\(.a.\)'
+  drive "at 200 388" "click" "sleep 250" "at 360 412" "sleep 400" & sleep .6; shot submenu; wait $!; sees "opens a menu in a menu" 'menu More'
+  fresh; drive "layout us" "key 1"; sees "Escape closes the inner one" 'popup 2 closed'; never "and only that" 'popup 1 closed'
+  drive "at 700 450" "click" "sleep 100"; sees "a click elsewhere closes the rest" 'popup 1 closed'; never "and does nothing else" 'down Left'
+  place $W $((SW-180)) $((SH-200)); sleep .1
+  drive "at $((SW-125)) $((SH-63))" "click" "sleep 250"; shot flipped
+  drive "at $((SW-124)) $((SH-64))" "sleep 50"; fresh; drive "layout us" "key 1"; sees "closes at the screen's edge" 'popup . closed'
+  drive "at $((SW-125)) $((SH-63))" "click" "sleep 100"; fresh; close_ $W; sleep .3; sees "closes with its window" 'ended'
+  kill -0 $P 2>/dev/null; ok "the app ends" $((! $?)); wait $P; ok "without an error" $?
+}
+
+windows_() {
+  start
+  drive "at 234 237" "click" "sleep 300" "at 234 237"; [ "$(windows | grep -c hayai)" = 2 ]; ok "opens a second window" $? "$(windows)"
+  sees "tells when it is not in use" 'active: false'; shot two
+  fresh; close_ $(windows | grep second | cut -d' ' -f1); sleep .2; [ "$(windows | grep -c hayai)" = 1 ]; ok "closing it leaves the first" $?
+  drive "at 579 237" "click" "sleep 300"; sees "fullscreen" 'fullscreen: true'
+  drive "at 479 137" "click" "sleep 300"; sees "and back" 'fullscreen: false'
+  place $W 100 100 900 600; sleep .2
+  [ "$PLATFORM_ON" = hyprland ] || { swaymsg 'output HEADLESS-1 scale 2' >/dev/null; sleep .3; shot scale2; swaymsg 'output HEADLESS-1 scale 1.5' >/dev/null; }
+  stop; start --confirm; close_ $W; sees "asks before closing" 'asked to close'; sleep .2; [ "$(windows | wc -l)" = 1 ]; ok "and stays open" $?; close_ $W; sees "unless told to" ended
+}
+
+dragging() {
+  start; sleep .1
+  app >> $T/log2 2>&1 & Q=$!; X=; while [ -z "$X" ] && kill -0 $Q; do sleep .1; X=$(windows | grep -v "^$W " | grep hayai-platform | cut -d' ' -f1); done; sleep .3
+  put $X 1100 100 760 520; sleep .3
+  drive "at 586 314" "down" "sleep 40" "at 600 330" "at 650 420" "sleep 50" "at 900 500" "at 1200 320" "sleep 30" "at 1273 314" "sleep 200" "at 1280 318" "sleep 700" "up" > /dev/null & D=$!; sleep .9; shot drag; wait $D
+  sees "takes a press away when a drag starts" 'press taken away'
+  sees "files and text arrive in the other window" 'dropped \["/etc/hostname", "/etc/hosts"\]' $T/log2
+  drive "at 1586 314" "down" "at 1600 330" "at 1650 420" "at 700 500" "at 273 314" "sleep 60" "at 700 520" "sleep 60" "up"; sleep .1; never "nothing where nothing takes it" 'dropped'
+  drive "at 250 185" "click"; sees "works on after that" 'down Left 150 85'
+  kill $Q; wait $Q 2>/dev/null; stop
+}
+
+frame() {
+  export HAYAI_DECORATIONS=client; : > $L; app >> $L 2>&1 & P=$!; W=$(wait_window); unset HAYAI_DECORATIONS
+  place $W 100 100; sleep .4; windows; shot frame
+  read -r _ _ x y w h _ <<< "$(windows)"
+  drive "at $((x+300)) $((y+20))" "down" "at $((x+320)) $((y+40))" "sleep 50" "at $((x+400)) $((y+120))" "sleep 50" "up"; sleep .1
+  read -r _ _ x2 y2 _ <<< "$(windows)"; [ $x2 -gt $((x+50)) ] && [ $y2 -gt $((y+50)) ]; ok "the title bar moves the window" $? "$x $y -> $x2 $y2"
+  drive "at $((x2+w+2)) $((y2+h/2))" "down" "sleep 80" "at $((x2+w+60)) $((y2+h/2))" "sleep 80" "at $((x2+w+102)) $((y2+h/2))" "sleep 80" "up"; sleep .15
+  read -r _ _ x3 y3 w3 h3 _ <<< "$(windows)"; [ $w3 -ge $((w+90)) ] && [ $h3 = $h ]; [ $? = 0 ] || [ "$PLATFORM_ON" = hyprland ]; ok "an edge changes the size (Hyprland does that itself)" $? "$w x $h -> $w3 x $h3"
+  drive "at $((x3+w3-21)) $((y3+20))" "sleep 500" & sleep .4; shot frame-hover; wait $!
+  drive "at $((x3+w3-21)) $((y3+20))" "click"; sees "its close button ends the app" 'ended'; wait $P; ok "without an error" $?
+}
+
+desktop() {
+  python3 bench/portal.py > $T/portal 2>&1 & M=$!; sees "stand-in for the portal" ready $T/portal
+  start
+  sees "theme before the first frame" 'system dark=true accent=ffffa1c4|system dark=true accent=ffc4a1ff'; sees "settings of the desktop" 'motion=false text=1.25 theme=true'
+  fresh; set_() { gdbus call --address "$DBUS_SESSION_BUS_ADDRESS" -d org.freedesktop.portal.Desktop -o /org/freedesktop/portal/desktop -m org.test.Set "$@" >/dev/null; }
+  set_ org.gnome.desktop.interface text-scaling-factor '<1.5>'; sees "follows changes" 'text=1.5'
+  t=$HOME/.local/state/omarchy/current; mkdir $t/next; printf 'mode = "light"\naccent = "#2060FF"\nbackground = "#F6F2EA"\nforeground = "#22201C"\nlighter_background = "#FFFFFF"\n' > $t/next/colors.toml
+  fresh; rm -r $t/theme; mv $t/next $t/theme; sees "follows a new theme" 'system dark=false'; sleep .1; shot light
+  sed -i 's/2060FF/FF2060/' $t/theme/colors.toml; fresh; sees "and edits of it" 'system dark=false' ; printf 'mode = "dark"\naccent = "#C4A1FF"\nbackground = "#19142A"\n' > $t/theme/colors.toml
+  drive "at 388 237" "click"; sees "open dialog" 'chosen \["/tmp/a b.png", "/tmp/ü.png"\]'; sees "asks as a child of the window" 'OpenFile parent Open file' $T/portal
+  drive "at 456 237" "click"; sees "save dialog" 'save as \["/tmp/a b.png'; sees "suggests a name" "SaveFile parent.*current_name', 'notes.txt'" $T/portal
+  drive "at 520 237" "click"; sees "links go to the portal, with a token" 'OpenURI https://example.org/ token' $T/portal
+  drive "at 316 237" "click"; sees "notification" 'Notify Platform \| Backup <done> \| 3 files &amp; 1 folder' $T/portal; sees "tells which button" 'clicked Button\(0\)'
+  kill $M; wait $M 2>/dev/null; sleep .1
+  drive "at 520 237" "click"; sees "links without a portal" 'https://example.org/ token' $T/opened
+  drive "at 388 237" "click"; sees "a missing portal cancels the dialog" 'chosen \[\]'
+  kill -0 $P; ok "still runs" $?; stop
+}
+
+# No desktop offers a way to play a touch screen, so the go-between does.
+fingers() {
+  mkfifo $T/touch; python3 bench/wl_proxy.py $T/fingers "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" touch=$T/touch & X=$!
+  while [ ! -S $T/fingers ]; do sleep .02; done
+  : > $L; WAYLAND_DISPLAY=$T/fingers app >> $L 2>&1 & P=$!; W=$(wait_window); put $W 100 100 760 520; sleep .3
+  printf 'down 0 150 85\nsleep 40\nup 0\n' > $T/touch; sees "a tap is a click" 'down Left 150 85'
+  fresh; printf 'down 0 600 450\nsleep 700\nup 0\n' > $T/touch; sees "holding still is a right click" 'down Right 600 450'
+  fresh; printf 'down 0 55 137\nsleep 40\nup 0\nsleep 300\n' > $T/touch; sleep .5; printf 'down 0 700 450\nsleep 30\nup 0\n' > $T/touch; sees "a tap elsewhere closes a menu" 'popup 1 closed'
+  drive "at 400 500"; fresh; printf 'pinch 1.25 1.5\n' > $T/touch; sees "two fingers on a touchpad" 'pinch 1.25'
+  fresh; { echo "down 0 500 400"; echo "down 1 600 400"; for i in 10 20 30 40 50; do echo "move 0 $((500-i)) 400"; echo "move 1 $((600+i)) 400"; echo "sleep 8"; done; echo "up 0"; echo "up 1"; } > $T/touch
+  sees "two fingers on the screen" 'pinch 1.[0-9]'
+  fresh; printf 'down 0 500 400\nmove 0 480 400\ncancel\ndown 0 150 85\nsleep 20\nup 0\n' > $T/touch; sees "goes on when the desktop takes the fingers" 'down Left 150 85'
+  stop; kill $X; wait $X 2>/dev/null; rm $T/touch
+}
+
+# A desktop that can do little: everything optional is missing.
+bare() {
+  local real=$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY
+  python3 bench/wl_proxy.py $T/bare "$real" -wp_viewporter -wp_fractional_scale_manager_v1 -wp_cursor_shape_manager_v1 -wp_presentation -zxdg_decoration_manager_v1 -zwp_text_input_manager_v3 \
+    -wl_data_device_manager -zwp_primary_selection_device_manager_v1 -xdg_activation_v1 -zxdg_exporter_v2 -xdg_toplevel_icon_manager_v1 -zwp_pointer_gestures_v1 & X=$!
+  while [ ! -S $T/bare ]; do sleep .02; done
+  : > $L; WAYLAND_DISPLAY=$T/bare app >> $L 2>&1 & P=$!; W=$(wait_window); place $W 100 100; sleep .3
+  sees "draws its own frame" 'needs_frame: true'
+  drive "layout ch" "at 250 223" "click" "key 30 13 18" "sleep 300" & sleep .7; shot bare; wait $!; sees "typing" 'one = "aê"'
+  drive "layout us" "mods 4" "key 46 47" "mods 0" "at 155 275" "click" "sleep 250" "at 200 330" "click"; sees "menus" 'menu'; sees "goes on without a clipboard" 'one = "aê"'
+  kill -0 $P; ok "still runs" $?; stop; kill $X; wait $X 2>/dev/null
+}
+
+# ---- An app that does odd things (examples/trouble.rs), told what to do line by line. ----
+
+trap '' PIPE # it may be gone
+tell() { printf '%s\n' "$@" >&7; }
+trouble() { rm -f $T/orders; mkfifo $T/orders; : > $L; prlimit --core=1 $TROUBLE "$@" < $T/orders >> $L 2>&1 & P=$!; exec 7> $T/orders; W=$(wait_window); }
+calm() { exec 7>&-; stop; }
+# Ends within two seconds, and by itself.
+over() { timeout 2 tail --pid=$P -f /dev/null; kill -0 $P 2>/dev/null && { ok "$1" 1 "still runs"; calm; return; }; wait $P 2>/dev/null; R=$?; exec 7>&-; [ $R = 101 ] || [ $R = 134 ]; ok "$1" $? "exit $R"; }
+alive() { kill -0 $P 2>/dev/null; ok "$1" $? "$(grep hayai: $L)"; }
+
+TROUBLE=${TROUBLE:-target/fast/examples/trouble}
+# The release profile ends at the first panic, the debug one (if it is there) takes the app thread down alone.
+crashes() {
+  python3 bench/portal.py > $T/portal 2>&1 & M=$!; sees "stand-in for the portal" ready $T/portal
+  local t; for t in $TROUBLE $([ -x target/debug/examples/trouble ] && echo target/debug/examples/trouble); do
+    TROUBLE=$t trouble; sleep .2; tell "panic out of order"; over "a crash in the app's code ends it"; sees "and says what happened" 'out of order'
+    sees "also to who has no terminal" "Notify .*Trouble.* has crashed \| out of order" $T/portal
+    TROUBLE=$t trouble crash; over "a crash before the first window"; sees "is reported too" 'cannot be built'
+  done
+  kill $M; wait $M 2>/dev/null
+  trouble; sleep .2; tell "hang 1500"; sleep .1; drive "at 300 300" "wheel 1"; close_ $W; sleep .3; [ -z "$(windows)" ]; ok "closes while the app is busy" $?; calm
+}
+
+oddities() {
+  trouble; sleep .2; put $W 100 100
+  tell "icon 0 0 0"; sleep .1; alive "an empty icon"; tell "icon 0 65536 0" "icon 0 2 16" "icon 0 2 15"; sleep .1; alive "odd icons"
+  tell "size 0 0 0"; sleep .2; alive "no size"; tell "size 0 4294967295 4294967295"; sleep .4; alive "an endless size"; tell "size 0 640 420"; sleep .2
+  tell "open 0 0" "open 100000 100000"; sleep .5; alive "windows of odd sizes"
+  tell 'title 0 a\0b'; sleep .1; alive "a title with a zero in it"
+  tell "title 0 $(head -c 200000 /dev/zero | tr '\0' x)"; sleep .2; alive "an endless title"
+  tell "close 0" "close 1" "close 2" "close 99"; sleep .3; calm
+  trouble 0 0 crash; over "a crash before it has a size"; [ "$PLATFORM_ON" = hyprland ] || return # Sway tiles it
+  trouble 0 0; sleep .3; read _ _ _ _ w h _ <<< "$(windows)"; [ ${w:-0} -gt 60 ] && [ $w -lt 200 ] && [ $h -gt 30 ] && [ $h -lt 120 ]; ok "a first window as large as its content" $? "$w x $h"; calm
+}
+
+# Copied before anybody touched the window: the desktop may refuse that, and then another app's text counts.
+early() {
+  printf 'theirs' | wl-copy; trouble; tell "copy ours"; sleep .2; printf 'newer' | wl-copy; sleep .1; put $W 100 100
+  drive "layout us" "at 300 300" "click" "sleep 60"; tell "paste 0"; sees "pastes what is on the clipboard, not what the app once copied" 'paste "newer"'
+  tell "copy mine" "paste 0"; sees "and its own things right away" 'paste "mine"'; calm
+}
+
+# Work that never ends must not keep the picture from changing.
+flood() {
+  trouble; sleep .2; put $W 100 100; drive "at 300 300" "sleep 50"; grim $T/a.png; tell "flood"; sleep .1; drive "at 300 300" "click" "click" "sleep 100"; grim $T/b.png
+  sees "hears clicks while it always has something to do" '0 up'; ! cmp -s $T/a.png $T/b.png; ok "and shows what they do" $?; calm
+}
+
+# Popups wait for their parent, and what is asked of them meanwhile must not get lost.
+families() {
+  trouble; sleep .2; put $W 100 100; tell "blink 0" "family"; sleep .5
+  sees "a popup closed before it opened is gone" '1 closed'; read _ parent _ gone < <(grep family: $L); sees "also when it still waits for its parent" "^$gone closed"; [ $(grep -c opened $L) = 0 ]; alive "goes on"; shot family
+  n=$(wc -l < $L); tell "close $parent"; sleep .3; [ $(tail +$((n+1)) $L | grep -c closed) = 2 ]; ok "closes with its parent" $?
+  calm
+}
+
+# Windows and popups that come, change and go faster than the desktop answers.
+storm() {
+  local s; for s in ${SEEDS:-1 2 3}; do
+    trouble; tell "storm $s 300"; for i in $(seq 200); do grep -q "is over" $L && break; kill -0 $P 2>/dev/null || break; sleep .05; done
+    sees "storm $s" "is over"; sleep .4; [ "$(windows | wc -l)" = 1 ]; ok "leaves one window" $? "$(windows)"; fresh; tell "copy x"; sees "that works" "did copy"; alive "and lives"; calm
+  done
+}
+
+# ---- What only Hyprland does. ----
+
+# The app's own line lies exactly along the window's edges: right size, right scale, no stretching.
+whole() {
+  local r i; for i in $(seq 40); do
+    r=$(python3 - $1 <<'P'
+import json,subprocess,sys
+run=lambda *a: subprocess.run(a,capture_output=True).stdout
+all=lambda what: json.loads(run("hyprctl",what,"-j"))
+w=next(c for c in all("clients") if c["address"]==sys.argv[1]); m=next((m for m in all("monitors") if m["id"]==w["monitor"]),None)
+if not m: sys.exit(print("on no output:",w["monitor"],[m["id"] for m in all("monitors")]))
+(x,y),(w,h)=w["at"],w["size"]; r=lambda v: int(v*m["scale"]+.5); a,b=r(x-m["x"]),r(y-m["y"]); c,d=a+r(w),b+r(h)
+ppm=run("grim","-t","ppm","-o",m["name"],"-"); _,size,_,px=ppm.split(b"\n",3); width=int(size.split()[0])
+line=lambda x,y: max(abs(p-q) for p,q in zip(px[(y*width+x)*3:][:3],(0,224,160)))<12
+u,v=[a+(c-a)*k//8 for k in range(1,8)],[b+(d-b)*k//8 for k in range(1,8)]
+bad=[n for n,on in {"left":[line(a,y) for y in v],"right":[line(c-1,y) for y in v],"top":[line(x,b) for x in u],"bottom":[line(x,d-1) for x in u],
+  "inside":[not line(x,y) for x,y in ((a+5,v[3]),(c-6,v[3]),(u[3],b+5),(u[3],d-6))]}.items() if on.count(True)<len(on)]
+print(f"{m['name']} {c-a}x{d-b} at {a},{b}: wrong at",*bad if bad else ["no edge"])
+P
+); [[ $r = *"no edge" ]] && break; sleep .05
+  done
+  [[ $r = *"no edge" ]]; ok "$2" $? "$r"
+}
+wm() { hyprctl dispatch "hl.dsp.$1" >/dev/null; }
+scale_() { hyprctl eval "hl.monitor({ output = \"$1\", mode = \"preferred\", position = \"$2\", scale = \"$3\" })" >/dev/null; }
+desks() {
+  [ "$PLATFORM_ON" = hyprland ] || { echo "  only on Hyprland"; return; }
+  local one two=desk-2 s a b; one=$(hyprctl monitors -j | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["name"])')
+  trouble; sleep .2; a="window = \"address:$W\""
+  whole $W "floats"
+  wm "window.float({ action = \"off\", $a })"; whole $W "fills its tile"
+  tell "open 300 200"; sleep .3; b=$(windows | grep -v "^$W " | cut -d' ' -f1); wm "window.float({ action = \"off\", window = \"address:$b\" })"; whole $W "makes room for another"; tell "close 1"; whole $W "and takes it back"
+  for s in 1 1.5 1.6 2 1.25; do scale_ $one 0x0 $s; whole $W "scale $s"; done
+  wm "window.fullscreen({ mode = \"fullscreen\", $a })"; whole $W "fullscreen"; sees "and knows" 'fullscreen: true'; wm "window.fullscreen({ mode = \"fullscreen\", $a })"; whole $W "and back"
+  hyprctl output create headless $two >/dev/null; scale_ $two 2560x0 2; sleep .3
+  wm "window.move({ monitor = \"$two\", $a })"; whole $W "on an output of another scale"
+  tell "popup 0"; sleep .3; shot desks; drive "at 5 5"
+  wm "window.move({ monitor = \"$one\", $a })"; whole $W "and back"
+  wm "window.move({ monitor = \"$two\", $a })"; sleep .1; hyprctl output remove $two >/dev/null; wm "focus({ $a })"; whole $W "its output is unplugged"
+  wm "window.move({ workspace = \"special:drawer\", $a })"; sleep .2; wm "workspace.toggle_special(\"drawer\")"; sleep .2; fresh; tell "size 0 500 300" "title 0 Drawer"; sees "listens in a hidden workspace" 'did title'; wm "workspace.toggle_special(\"drawer\")"; whole $W "comes out of it"
+  tell "glass"; sleep .4; hyprctl clients -j | grep -q '"title": "Glass"'; ok "a window the desktop blurs behind" $?; shot glass
+  tell "spin" "hang 400"; close_ $W; sleep .8; [ -z "$(windows | grep "^$W ")" ]; ok "closes while it is busy" $?; calm
+}
+
+# Last: takes the desktop away.
+lost() {
+  kill $KEEP; start; end_desktop; s=$(date +%s%N); timeout 3 tail --pid=$P -f /dev/null; ms=$((($(date +%s%N)-s)/1000000))
+  wait $P; r=$?; [ $r -lt 128 ] && [ $ms -lt 1500 ]; ok "ends when the desktop goes away" $? "exit $r after $ms ms"; grep hayai: $L
+}
+
+# A mouse and a keyboard that stay, as on a real PC, whatever the player does.
+bench/drive/target/release/drive "layout us" "sleep 1000000" & KEEP=$!; sleep .3
+for p in ${@:-typing clipboard method popups windows_ dragging frame desktop fingers bare crashes oddities early flood families storm desks lost}; do echo "$p"; $p; done
+kill $KEEP 2>/dev/null; wait $KEEP 2>/dev/null
+[ $FAILED = 0 ] && echo "all fine" || { echo "something failed"; exit 1; }

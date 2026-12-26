@@ -1,0 +1,15 @@
+[package]
+name = "list-gpui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+[workspace]
+
+[dependencies]
+gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["font-kit", "wayland"] }
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

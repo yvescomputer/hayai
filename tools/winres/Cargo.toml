@@ -1,0 +1,11 @@
+[package]
+name = "hayai-winres"
+version = "0.1.0"
+edition = "2024"
+description = "Puts an icon, a manifest and version details into Windows programs, from any system"
+publish = false
+
+[dependencies]
+png = "0.18"
+
+[workspace]

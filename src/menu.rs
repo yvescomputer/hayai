@@ -1,0 +1,95 @@
+//! The app's menus in the system's menu bar. Only macOS has one; elsewhere this does nothing.
+
+/// A menu of the menu bar. `AppMenu::new("File", [item("New", || ..).keys("cmd+n"), separator()])`
+#[must_use]
+pub struct AppMenu {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) title: String,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) items: Vec<AppMenuItem>,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) enum What {
+    Separator,
+    Run(std::rc::Rc<dyn Fn()>),
+    Sub(AppMenu),
+}
+
+/// A line in a menu. The functions `item`, `submenu` and `separator` make the same with fewer words.
+#[must_use]
+pub struct AppMenuItem {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) what: What,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) title: String,
+    pub(crate) keys: String,
+    pub(crate) disabled: bool,
+    pub(crate) checked: bool,
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub(crate) danger: bool,
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub(crate) icon: String,
+}
+
+impl AppMenu {
+    /// A menu and what is in it.
+    pub fn new(title: impl Into<String>, items: impl IntoIterator<Item = AppMenuItem>) -> AppMenu {
+        AppMenu { title: title.into(), items: items.into_iter().collect() }
+    }
+}
+
+impl AppMenuItem {
+    fn make(title: String, what: What) -> AppMenuItem {
+        AppMenuItem { what, title, keys: String::new(), disabled: false, checked: false, danger: false, icon: String::new() }
+    }
+    /// A line that does something.
+    pub fn new(title: impl Into<String>, on_click: impl Fn() + 'static) -> AppMenuItem {
+        Self::make(title.into(), What::Run(std::rc::Rc::new(on_click)))
+    }
+    /// A thin line between groups.
+    pub fn separator() -> AppMenuItem {
+        Self::make(String::new(), What::Separator)
+    }
+    /// A line that opens another menu.
+    pub fn submenu(m: AppMenu) -> AppMenuItem {
+        Self::make(m.title.clone(), What::Sub(m))
+    }
+    /// Its shortcut, written as in `El::shortcut`. Works while the app is in front, wherever focus is.
+    pub fn keys(mut self, k: impl Into<String>) -> AppMenuItem {
+        self.keys = k.into();
+        self
+    }
+    /// Greyed out, and does nothing.
+    pub fn disabled(mut self, d: bool) -> AppMenuItem {
+        self.disabled = d;
+        self
+    }
+    /// Deletes or ends something: shown in red in menus Hayai draws.
+    pub fn danger(mut self) -> AppMenuItem {
+        self.danger = true;
+        self
+    }
+    /// An svg in front of its name, in menus Hayai draws.
+    pub fn icon(mut self, svg: &str) -> AppMenuItem {
+        self.icon = svg.into();
+        self
+    }
+    /// Shows a tick.
+    pub fn checked(mut self, c: bool) -> AppMenuItem {
+        self.checked = c;
+        self
+    }
+}
+
+/// Puts menus into the menu bar, between the app's own menu and the Window menu. The Edit menu is there anyway,
+/// so copy and paste work; one called "Edit" or "Window" replaces it.
+///
+/// To keep it up to date, call it in an `effect`: it then changes with the signals it reads.
+/// Call on the app thread.
+pub fn menu_bar(menus: impl IntoIterator<Item = AppMenu>) {
+    #[cfg(target_os = "macos")]
+    crate::platform::menu_bar(menus.into_iter().collect());
+    #[cfg(not(target_os = "macos"))]
+    menus.into_iter().for_each(drop);
+}

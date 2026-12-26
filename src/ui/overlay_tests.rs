@@ -1,0 +1,392 @@
+use super::*;
+use crate::testing::TestApp;
+
+fn app_with(b: impl FnOnce(El) -> El) -> (TestApp, El) {
+    let slot = Rc::new(Cell::new(None));
+    let s = slot.clone();
+    let app = TestApp::new(400.0, 300.0, move || {
+        let button = col().size(60.0, 20.0).label("button").focusable();
+        s.set(Some(button));
+        b(button)
+    });
+    (app, slot.get().unwrap())
+}
+fn box_(w: f32, h: f32) -> El {
+    col().size(w, h).bg(rgb(0x202020)).label("box")
+}
+
+#[test]
+fn it_finds_a_place_that_fits() {
+    let (mut app, button) = app_with(|b| col().child(b.pin(Some(100.0), Some(100.0), None, None)));
+    let mut at = |p: OverlayPlace, w: f32, h: f32| {
+        let o = p.motion(None).open(|| box_(w, h));
+        app.update();
+        let r = app.get("box").bounds();
+        assert_eq!(app.on_screen(app.get("box")), r);
+        o.close();
+        app.update();
+        assert!(app.find("box").is_none() && !o.is_open());
+        (r.x, r.y)
+    };
+    assert_eq!(at(overlay(button), 80.0, 40.0), (90.0, 126.0));
+    assert_eq!(at(overlay(button).align(Align::Start), 80.0, 40.0), (100.0, 126.0));
+    assert_eq!(at(overlay(button).align(Align::End), 80.0, 40.0), (80.0, 126.0));
+    assert_eq!(at(overlay(button).side(Side::Above).gap(4.0), 80.0, 40.0), (90.0, 56.0));
+    assert_eq!(at(overlay(button).side(Side::Right), 80.0, 40.0), (166.0, 90.0));
+    assert_eq!(at(overlay(button).side(Side::Left).align(Align::Start), 80.0, 40.0), (14.0, 100.0));
+    // No room above: below. No room to the left: right.
+    assert_eq!(at(overlay(button).side(Side::Above), 80.0, 120.0), (90.0, 126.0));
+    assert_eq!(at(overlay(button).side(Side::Left), 120.0, 40.0), (166.0, 90.0));
+    // Pushed along to stay inside.
+    assert_eq!(at(overlay(button), 300.0, 40.0), (8.0, 126.0));
+    assert_eq!(at(overlay((390.0, 10.0)).align(Align::Start), 80.0, 40.0), (312.0, 16.0));
+    assert_eq!(at(overlay(Anchor::Window), 100.0, 100.0), (150.0, 100.0));
+}
+
+#[test]
+fn it_is_limited_by_the_window_and_scrolls() {
+    let (mut app, button) = app_with(|b| col().child(b));
+    overlay(button).align(Align::Start).match_width().motion(None).open(|| col().scroll().label("box").child(col().size(30.0, 900.0)));
+    app.update();
+    let r = app.get("box").bounds();
+    assert_eq!((r.y, r.w, r.h), (26.0, 60.0, 300.0 - 26.0 - 8.0));
+    app.resize(400.0, 200.0, 1.0);
+    assert_eq!(app.get("box").bounds().h, 200.0 - 34.0);
+}
+
+#[test]
+fn it_follows_what_it_belongs_to_and_goes_with_it() {
+    let shown = signal(true);
+    let mut app = TestApp::new(400.0, 300.0, move || {
+        col().scroll().label("area").child(col().h(1000.0).align(Align::Start).pad(0.0, 100.0).child_if(move || shown.get(), || col().size(60.0, 20.0).label("button")))
+    });
+    let o = overlay(app.get("button")).align(Align::Start).motion(None).open(|| box_(50.0, 30.0));
+    app.update();
+    assert_eq!(app.get("box").bounds().y, 126.0);
+    app.get("area").scroll_to(None, Some(40.0), false);
+    app.update();
+    app.update();
+    assert_eq!(app.on_screen(app.get("box")).y, 86.0);
+    shown.set(false);
+    app.update();
+    app.update();
+    assert!(!o.is_open() && app.find("box").is_none());
+}
+
+#[test]
+fn a_click_outside_or_escape_closes_it() {
+    let clicks = signal(0);
+    let closed = signal(0);
+    let (mut app, button) = app_with(|b| row().children([b.on_click(move || clicks.update(|c| *c += 1)), col().size(100.0, 100.0).label("other").on_click(move || clicks.update(|c| *c += 1))]));
+    let open = || overlay(button).align(Align::Start).motion(None).on_close(move || closed.update(|c| *c += 1)).open(|| box_(50.0, 30.0).child(col().size(20.0, 20.0).label("inside").on_click(|| ())));
+    let o = open();
+    app.update();
+    assert_eq!(app.focused(), Some(app.get("inside")));
+    app.click(app.get("inside"));
+    assert!(o.is_open());
+    app.click_at(100.0, 80.0);
+    assert!(!o.is_open());
+    assert_eq!((clicks.get(), closed.get()), (0, 1), "that click did nothing else");
+    app.click_at(100.0, 80.0);
+    assert_eq!(clicks.get(), 1);
+    let o = open();
+    app.update();
+    app.key(Key::Escape);
+    assert!(!o.is_open());
+    assert_eq!(closed.get(), 2);
+    let o = overlay(button).click_through().motion(None).open(|| box_(50.0, 30.0));
+    app.update();
+    app.click_at(120.0, 80.0);
+    assert!(!o.is_open());
+    assert_eq!(clicks.get(), 2, "this one went through");
+}
+
+#[test]
+fn dialogs_keep_everything_to_themselves() {
+    let clicks = signal(0);
+    let (mut app, button) = app_with(|b| col().scroll().label("page").child(col().h(2000.0).align(Align::Start).child(b.on_click(move || clicks.update(|c| *c += 1)))));
+    app.click(button);
+    assert_eq!(app.focused(), Some(button));
+    let o = dialog(|| box_(100.0, 100.0).children([col().h(20.0).label("yes").on_click(|| ()), col().h(20.0).label("no").on_click(|| ())]));
+    app.settle();
+    assert_eq!(app.focused(), Some(app.get("yes")));
+    app.key(Key::Tab);
+    app.key(Key::Tab);
+    assert_eq!(app.focused(), Some(app.get("yes")), "Tab stays inside");
+    app.move_to(20.0, 250.0);
+    app.wheel(0.0, 200.0);
+    app.settle();
+    assert_eq!(app.get("page").scroll_position().1, 0.0, "what is behind does not scroll");
+    app.click_at(20.0, 10.0);
+    app.advance_ms(1000);
+    assert!(!o.is_open());
+    assert_eq!((clicks.get(), app.focused()), (1, Some(button)), "focus is back");
+    app.wheel(0.0, 200.0);
+    app.settle();
+    assert_eq!(app.get("page").scroll_position().1, 200.0);
+}
+
+#[test]
+fn a_popover_follows_its_signal() {
+    let open = signal(true);
+    let (mut app, button) = app_with(|b| col().child(b.popover(open, |p| p.motion(None), || box_(50.0, 30.0)).on_click(move || open.update(|o| *o = !*o))));
+    app.update();
+    assert!(app.find("box").is_some(), "open from the start");
+    app.click_at(300.0, 200.0);
+    assert!(!open.get() && app.find("box").is_none());
+    app.click(button);
+    assert!(open.get() && app.find("box").is_some());
+    app.click(button);
+    assert!(!open.get() && app.find("box").is_none(), "the button does not open it again");
+}
+
+#[test]
+fn tooltips_wait_and_then_come_quickly() {
+    let (mut app, button) = app_with(|b| row().gap(50.0).children([b.tooltip("First"), col().size(60.0, 20.0).label("second").tooltip("Second")]));
+    app.hover(button);
+    app.advance_ms(300);
+    assert!(app.find("First").is_none());
+    app.advance_ms(400);
+    let tip = app.get_role(Role::Tooltip, "First");
+    app.settle();
+    assert_eq!(app.on_screen(tip).y, 27.0);
+    let r = tip.bounds();
+    app.hover(app.get("second"));
+    assert!(app.find("First").is_none());
+    app.advance_ms(120);
+    assert!(app.find("Second").is_some(), "the next one does not wait");
+    // The pointer goes through it.
+    app.move_to(r.x + 5.0, r.y + 5.0);
+    app.advance_ms(1000);
+    assert!(app.find_role(Role::Tooltip, "").is_none());
+}
+
+fn menu_app(log: Rc<RefCell<Vec<&'static str>>>) -> (TestApp, El) {
+    let say = move |s: &'static str| {
+        let l = log.clone();
+        move || l.borrow_mut().push(s)
+    };
+    app_with(move |b| {
+        col().child(b.menu(move || {
+            vec![
+                item("New", say("new")).keys("ctrl+n"),
+                submenu("Open recent", [item("One", say("one")), item("Two", say("two")), submenu("More", [item("Three", say("three"))])]),
+                separator(),
+                item("Close", say("close")).disabled(true),
+                item("Quit", say("quit")).danger(),
+            ]
+        }))
+    })
+}
+
+#[test]
+fn menus_work_with_the_pointer() {
+    let log = Rc::new(RefCell::new(vec![]));
+    let (mut app, button) = menu_app(log.clone());
+    app.click(button);
+    app.settle();
+    assert!(app.find_role(Role::MenuItem, "Quit").is_some());
+    app.click(app.get_role(Role::MenuItem, "Close"));
+    assert!(log.borrow().is_empty() && app.find("Quit").is_some(), "disabled");
+    app.click(app.get_role(Role::MenuItem, "New"));
+    app.advance_ms(500);
+    assert_eq!(*log.borrow(), ["new"]);
+    assert!(app.find("Quit").is_none());
+    // The way to the submenu crosses other items.
+    app.click(button);
+    app.settle();
+    let (open, quit) = (app.get_role(Role::MenuItem, "Open recent"), app.get_role(Role::MenuItem, "Quit"));
+    app.hover(open);
+    app.advance_ms(200);
+    app.settle();
+    let two = app.get_role(Role::MenuItem, "Two");
+    let (a, b, q) = (open.bounds(), two.bounds(), quit.bounds());
+    app.move_to(a.x + a.w - 30.0, a.y + a.h - 2.0);
+    app.move_to(a.x + a.w - 12.0, a.y + a.h + 4.0);
+    app.move_to(a.x + a.w - 6.0, a.y + a.h + 6.0);
+    assert!(app.find("Two").is_some());
+    app.move_to(b.x + 20.0, b.y + 5.0);
+    app.advance_ms(600);
+    assert!(app.find("Two").is_some());
+    app.press();
+    app.release();
+    app.advance_ms(500);
+    assert_eq!(*log.borrow(), ["new", "two"]);
+    assert!(app.find("Two").is_none() && app.find("Quit").is_none(), "all of them close");
+    // Straight down is not the way there.
+    app.click(button);
+    app.settle();
+    app.hover(open_item(&app));
+    app.advance_ms(200);
+    app.settle();
+    app.move_to(a.x + 40.0, a.y + a.h - 2.0);
+    app.move_to(a.x + 38.0, q.y + 6.0);
+    app.update();
+    assert!(app.find("Two").is_none() && app.find("Quit").is_some());
+}
+fn open_item(app: &TestApp) -> El {
+    app.get_role(Role::MenuItem, "Open recent")
+}
+
+#[test]
+fn menus_work_with_the_keyboard() {
+    let log = Rc::new(RefCell::new(vec![]));
+    let (mut app, button) = menu_app(log.clone());
+    app.key(Key::Tab);
+    assert_eq!(app.focused(), Some(button));
+    app.key(Key::Enter);
+    app.settle();
+    assert_eq!(app.focused(), Some(app.get_role(Role::MenuItem, "New")));
+    app.key(Key::Down);
+    app.key(Key::Right);
+    app.settle();
+    assert_eq!(app.focused(), Some(app.get_role(Role::MenuItem, "One")));
+    app.key(Key::Up);
+    app.key(Key::Enter);
+    app.settle();
+    assert_eq!(app.focused(), Some(app.get_role(Role::MenuItem, "Three")));
+    app.key(Key::Left);
+    app.settle();
+    assert_eq!(app.focused(), Some(app.get_role(Role::MenuItem, "More")));
+    app.key(Key::Escape);
+    app.settle();
+    assert_eq!(app.focused(), Some(open_item(&app)));
+    app.key(Key::Char('q'));
+    app.key(Key::Enter);
+    app.advance_ms(500);
+    assert_eq!(*log.borrow(), ["quit"]);
+    assert_eq!(app.focused(), Some(button));
+    // Opened with the pointer nothing is chosen, and the arrows start at an end.
+    app.click(button);
+    app.settle();
+    app.key(Key::Up);
+    app.key(Key::Enter);
+    assert_eq!(*log.borrow(), ["quit", "quit"]);
+}
+
+#[test]
+fn menus_may_leave_the_window() {
+    let log: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+    let (mut app, button) = menu_app(log.clone());
+    set_menu_look(MenuLook { outside: true, ..MenuLook::DARK });
+    let main = WindowId(0);
+    app.click(button);
+    let menu = *app.windows().last().unwrap();
+    assert_eq!(app.windows().len(), 2);
+    assert!(app.find("New").is_none(), "nothing in the window itself");
+    app.use_window(menu);
+    app.settle();
+    // With room for the shadow around it.
+    let r = app.get_role(Role::MenuItem, "New").bounds();
+    assert_eq!((r.x, r.y), (45.0, 45.0));
+    // Escape closes the submenu only.
+    app.click(open_item(&app));
+    assert_eq!(app.windows().len(), 3);
+    app.use_window(app.windows()[2]);
+    assert!(app.find_role(Role::MenuItem, "Two").is_some());
+    app.key(Key::Escape);
+    app.use_window(menu);
+    app.update();
+    assert_eq!(app.windows(), [main, menu]);
+    // A click elsewhere in the window closes all of them.
+    app.click(open_item(&app));
+    app.use_window(main);
+    app.click_at(390.0, 290.0);
+    app.update();
+    assert_eq!(app.windows(), [main]);
+    assert!(ui(|u| u.floats.is_empty()));
+
+    // An item of the submenu, and one of the menu while the submenu is open.
+    for (inner, name) in [(true, "Two"), (false, "New")] {
+        app.click(button);
+        app.use_window(app.windows()[1]);
+        app.settle();
+        app.click(open_item(&app));
+        app.use_window(app.windows()[if inner { 2 } else { 1 }]);
+        app.settle();
+        app.click(app.get_role(Role::MenuItem, name));
+        app.use_window(main);
+        app.update();
+        assert_eq!(app.windows(), [main]);
+    }
+    assert_eq!(*log.borrow(), ["two", "new"]);
+    set_menu_look(MenuLook::DARK);
+}
+
+#[test]
+fn a_popover_in_its_own_window_follows_its_signal() {
+    let open = signal(false);
+    let (mut app, _) = app_with(|b| col().child(b.popover(open, |p| p.outside().match_width(), || box_(30.0, 20.0))));
+    open.set(true);
+    app.update();
+    assert_eq!(app.windows().len(), 2);
+    app.use_window(app.windows()[1]);
+    assert_eq!(app.get("box").bounds().w, 60.0);
+    // As when the system closes it.
+    crate::app::close_window(app.windows()[1]);
+    app.use_window(WindowId(0));
+    app.update();
+    assert!(!open.peek() && app.windows().len() == 1);
+    open.set(true);
+    app.update();
+    open.set(false);
+    app.update();
+    assert_eq!(app.windows().len(), 1);
+}
+
+#[test]
+fn a_menu_closed_while_a_submenu_was_about_to_open() {
+    let log = Rc::new(RefCell::new(vec![]));
+    let (mut app, button) = menu_app(log.clone());
+    app.click(button);
+    app.settle();
+    app.hover(app.get_role(Role::MenuItem, "Open recent"));
+    app.key(Key::Escape);
+    assert!(app.find("Quit").is_none());
+    app.advance_ms(1000);
+    assert!(app.find("Two").is_none());
+}
+
+#[test]
+fn left_in_the_first_menu_closes_nothing() {
+    let log = Rc::new(RefCell::new(vec![]));
+    let (mut app, button) = menu_app(log.clone());
+    button.focus();
+    app.key(Key::Enter);
+    app.settle();
+    app.key(Key::Down);
+    app.key(Key::Right);
+    app.settle();
+    assert!(app.find("Two").is_some());
+    app.key(Key::Escape);
+    app.settle();
+    assert!(app.find("Two").is_none() && app.find("Quit").is_some());
+    app.key(Key::Left);
+    app.settle();
+    assert!(app.find("Quit").is_some());
+}
+
+#[test]
+fn overlays_in_a_window_without_room() {
+    let (mut app, button) = app_with(|b| col().child(b.pin(Some(1.0), Some(1.0), None, None)));
+    for place in [overlay(button).match_width(), overlay(Anchor::Window), overlay((3.0, 3.0)).side(Side::Left)] {
+        for (w, h) in [(5.0, 5.0), (1.0, 300.0), (400.0, 2.0)] {
+            app.resize(w, h, 1.0);
+            let o = place.clone().motion(None).open(|| text("some words that need room"));
+            app.update();
+            let b = app.get("some words that need room").bounds();
+            assert!(b.w >= 0.0 && b.h >= 0.0 && b.x.is_finite() && b.y.is_finite(), "{b:?}");
+            o.close();
+            app.update();
+        }
+    }
+}
+
+#[test]
+fn windows_as_large_as_their_content_follow_it() {
+    let wide = signal(300.0f32);
+    let mut app = crate::testing::TestApp::with(WindowOptions { width: 0, height: 90, ..Default::default() }, 1.0, move || col().child(col().w(wide).h(500.0)));
+    wide.set(420.4);
+    app.update();
+    assert!(app.requests.iter().any(|r| matches!(r, Request::Size(WindowId(0), 421, 90))), "{:?}", app.requests);
+}

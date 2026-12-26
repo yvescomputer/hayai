@@ -1,0 +1,24 @@
+[package]
+name = "hayai-notes"
+version = "0.1.0"
+edition = "2024"
+description = "Markdown notes in a folder"
+publish = false
+
+[lib]
+name = "notes"
+path = "src/lib.rs"
+[[bin]]
+name = "hayai-notes"
+path = "src/main.rs"
+
+[dependencies]
+hayai = { path = "../..", default-features = false, features = ["a11y"] }
+
+# What `hayai build` packs.
+[package.metadata.hayai]
+name = "Notes"
+id = "hayai-notes"
+icon = "assets/icon"
+categories = "Utility;TextEditor"
+actions = [["capture", "New quick note", "--capture"]]
