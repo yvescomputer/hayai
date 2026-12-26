@@ -305,6 +305,8 @@ pub struct Props {
     pub contain: bool,
     /// The app wants what the wheel and the touchpad do here along x and y.
     pub wants_scroll: [bool; 2],
+    /// The app wants what two fingers, or Ctrl and the wheel, do here.
+    pub wants_pinch: bool,
     /// Nothing behind it scrolls while the pointer is over it.
     pub shield: bool,
     /// Content can be zoomed between these factors.
@@ -345,7 +347,7 @@ impl Default for Props {
         Props {
             window: WindowId(0), x: 0.0, y: 0.0, w: 0.0, h: 0.0, dx: 0.0, dy: 0.0, scale: 1.0, rotate: 0.0, opacity: 1.0,
             clip: false, radius: 0.0, smoothing: 0.0, material: None, shadow: None, scroll: None, spring: None,
-            origin: [0.0; 2], bars: Bars::Auto, rubber: false, contain: false, wants_scroll: [false; 2], shield: false, zoom: None, picture: false, density: 1.0, sticky: None,
+            origin: [0.0; 2], bars: Bars::Auto, rubber: false, contain: false, wants_scroll: [false; 2], wants_pinch: false, shield: false, zoom: None, picture: false, density: 1.0, sticky: None,
             glide: None, enter: None, leaving: None, shared: 0, follow: None, follow_room: None, looping: None, group: false, blend: Blend::Normal, blur: 0.0, system: None, fade: [0.0; 4],
         }
     }

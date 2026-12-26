@@ -422,7 +422,12 @@ impl Driver {
                 }
             }
             Input::Wheel { dy, .. } if w.mods.ctrl && *dy != 0.0 => {
-                if self.zoom(id, (-dy / 260.0).exp(), true) {
+                let by = (-dy / 260.0).exp();
+                if self.zoom(id, by, true) {
+                    return;
+                }
+                if self.wants_pinch(id) {
+                    _ = self.app.send(AppEvent::Input(id, Input::Pinch(by)));
                     return;
                 }
             }
@@ -536,11 +541,18 @@ impl Driver {
     /// Zooms what is under the pointer, if it can be zoomed.
     fn zoom(&mut self, id: WindowId, by: f32, glide: bool) -> bool {
         let Some((x, y)) = self.win(id).and_then(|w| w.pointer) else { return false };
-        let Some(l) = self.scrollers(id, x, y).into_iter().find(|l| self.layer(*l).is_some_and(|l| l.props.zoom.is_some())) else { return false };
+        let nearest = self.scrollers(id, x, y).into_iter().find(|l| self.layer(*l).is_some_and(|l| l.props.zoom.is_some() || l.props.wants_pinch));
+        let Some(l) = nearest.filter(|l| self.layer(*l).unwrap().props.zoom.is_some()) else { return false };
         let at = self.layer(l).unwrap().screen;
         self.scroll(l, |s, p| s.zoom_by(p, by, [x - at[0], y - at[1]], glide));
         self.win(id).unwrap().dirty = true;
         true
+    }
+
+    /// Whether the app itself does something with a pinch where the pointer is.
+    fn wants_pinch(&self, id: WindowId) -> bool {
+        let at = self.windows.iter().find(|w| w.id == id).and_then(|w| w.pointer);
+        at.is_some_and(|(x, y)| self.scrollers(id, x, y).into_iter().any(|l| self.layer(l).is_some_and(|l| l.props.wants_pinch)))
     }
 
     fn drag_thumb(&mut self, id: LayerId, axis: usize, grab: f32, p: (f32, f32), scale: f32) {
@@ -595,7 +607,7 @@ impl Driver {
             if (inside || !l.props.clip) && l.children.iter().rev().any(|k| walk(d, *k, x, y, out)) {
                 return true;
             }
-            if inside && (l.props.scroll.is_some() || l.props.wants_scroll != [false; 2]) {
+            if inside && (l.props.scroll.is_some() || l.props.wants_scroll != [false; 2] || l.props.wants_pinch) {
                 out.push(id);
             }
             inside && l.props.shield

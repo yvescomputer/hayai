@@ -147,9 +147,9 @@ impl El {
     pub fn on_scroll(self, f: impl Fn(f32, f32) -> bool + 'static) -> El {
         self.props(|p| p.wants_scroll = [true; 2]).gesture(|g| g.scroll = Some(Rc::new(f)))
     }
-    /// Two fingers moving apart: called with the relative change.
+    /// Two fingers moving apart, or Ctrl and the wheel: called with the relative change.
     pub fn on_pinch(self, f: impl Fn(f32) + 'static) -> El {
-        self.on_event(move |e| match e {
+        self.props(|p| p.wants_pinch = true).on_event(move |e| match e {
             Event::Pinch(z) => {
                 f(*z);
                 true

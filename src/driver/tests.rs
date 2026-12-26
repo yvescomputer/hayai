@@ -189,14 +189,14 @@ fn input(roll: &mut impl FnMut(usize) -> usize) -> Input {
 struct Bench {
     d: Driver,
     to: Sender<Commit>,
-    _events: Receiver<AppEvent>,
+    events: Receiver<AppEvent>,
     now: Instant,
 }
 
 impl Bench {
     fn new() -> Bench {
         let (to, commits) = channel();
-        let (app, _events) = channel();
+        let (app, events) = channel();
         let now = Instant::now();
         crate::clock::hold(Some(now));
         let mut d = Driver::new(commits, app, now);
@@ -205,7 +205,7 @@ impl Bench {
         d.open(WIN, RawWindow::Headless, Color(0xff202020));
         d.set_size(WIN, 120.0, 90.0, 1.0).unwrap();
         to.send(Commit { ops: vec![Op::Props(ROOT, Props { w: 120.0, h: 90.0, ..Default::default() }.into())], roots: vec![(WIN, ROOT)], sizes: vec![(WIN, 1, 1.0)], ..Default::default() }).unwrap();
-        Bench { d, to, _events, now }
+        Bench { d, to, events, now }
     }
     fn frame(&mut self, ms: u64) {
         self.d.vsync(WIN, self.now);
@@ -280,6 +280,26 @@ fn what_leaves_goes_to_the_one_with_its_name_and_stays_in_the_picture_there() {
         b.frame(8);
     }
     assert_eq!(b.d.on_screen(LayerId(1)), Some([70.0, 10.0, 90.0, 30.0]));
+    crate::clock::hold(None);
+}
+
+#[test]
+fn ctrl_and_the_wheel_are_a_pinch_where_the_app_wants_one() {
+    let mut b = Bench::new();
+    let own = Props { w: 50.0, h: 50.0, wants_pinch: true, scroll: Some((50.0, 500.0)), ..Default::default() };
+    let zoomed = Props { x: 60.0, w: 50.0, h: 50.0, scroll: Some((50.0, 50.0)), zoom: Some((1.0, 8.0)), ..Default::default() };
+    let mut ops = layer(1, own, &[]);
+    ops.extend(layer(2, zoomed, &[]));
+    ops.push(Op::Children(ROOT, vec![LayerId(1), LayerId(2)]));
+    b.to.send(Commit { ops, ..Default::default() }).unwrap();
+    b.frame(8);
+    b.d.input(WIN, Input::Mods(Mods { ctrl: true, ..Default::default() }));
+    let mut told = |x| {
+        b.d.input(WIN, Input::Pointer(Some((x, 20.0))));
+        b.d.input(WIN, Input::Wheel { dx: 0.0, dy: -26.0 });
+        b.events.try_iter().filter(|e| matches!(e, AppEvent::Input(_, Input::Pinch(by)) if *by > 1.05)).count()
+    };
+    assert_eq!([told(20.0), told(80.0)], [1, 0]);
     crate::clock::hold(None);
 }
 
