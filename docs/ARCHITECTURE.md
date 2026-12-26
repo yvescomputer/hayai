@@ -139,6 +139,9 @@ turns out different the scroll position moves along (`Op::ScrollShift`), so noth
 
 * A signal that `build` itself reads rebuilds the 8 rows of that tile. Put reads into closures of properties instead.
 * Rows out of reach are dropped with their signals. Only the ones with focus or in a drag are kept.
+* `list_of(items, key, size, build)` is a list whose rows belong to items: found by their keys they keep their state, get
+  the new item through a signal and, with `.moving(spring, motion)`, glide, come and go. One row per tile. Scrolled down,
+  the row in view that moved least stays where it is (`rearrange`), and the rest is there at once.
 * `each(items, key, build)` is for up to some hundred items: elements stay with their item and can glide.
 
 **Tables**: `table(count, 36.0, [column("Name", 200.0, |row| ..).sortable().frozen(), ..]).look(..).sort(signal).tint(..)

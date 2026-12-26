@@ -54,7 +54,7 @@ pub use image::{Fit, ImageSource, Picture, image, image_memory, picture, set_ima
 pub(crate) use input::{handle_input, scrolled, send_again, settle_hover};
 use input::{Calls, call, deliver};
 pub use input::{Event, PointerEvent};
-pub use list::{RowSize, about, list, sections, tiles};
+pub use list::{RowSize, about, list, list_of, sections, tiles};
 pub use overlay::*;
 pub(crate) use rich::fonts_changed;
 pub use markdown::{Markdown, markdown};

@@ -6,8 +6,8 @@
 //! content, so nothing visible jumps.
 
 use super::*;
-use crate::reactive::{Scope, depth, scope_at};
-use std::{cell::Cell, collections::BTreeMap};
+use crate::{motion::Motion, reactive::{Scope, depth, scope_at}, task::after};
+use std::{cell::Cell, collections::BTreeMap, hash::Hash, time::Duration};
 
 /// How big rows are along the direction of scrolling.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -74,6 +74,12 @@ impl Extra {
             }
         }
     }
+    /// All of them at once.
+    fn renew(&mut self, each: Vec<f32>) {
+        let n = each.len();
+        self.each = each;
+        self.resize(n);
+    }
     /// Sum of all before tile `t`.
     fn before(&self, t: usize) -> f64 {
         let (mut i, mut s) = (t.min(self.each.len()), 0.0);
@@ -130,6 +136,10 @@ pub(crate) struct List {
     goal: Option<(usize, f32, bool)>,
     /// What the render thread knows about which part has rows.
     pub told: (f64, f64),
+    /// How rows move, come and go when they belong to items, see `El::moving`.
+    moving: Option<(Spring, Motion)>,
+    /// The items have changed: rows built for that come into view instead of being there.
+    coming: bool,
 }
 
 /// More rows than anybody has, and few enough to count their pixels.
@@ -217,7 +227,7 @@ fn make<M>(count: impl Prop<usize, M>, size: RowSize, headers: Option<Headers>, 
     let ix = ui(|u| {
         let l = List {
             node: el.0, axis: 1, count: 0, row, fixed, side: 1, shift: 0.0, per: if fixed { 8 } else { ((480.0 / row).ceil() as usize).clamp(1, 8) }, build: Rc::new(build), depth: depth() + 1,
-            tiles: BTreeMap::new(), near: 0, awake: (1, 0), extra: Extra::default(), headers, across: 0.0, goal: None, told: (0.0, f64::INFINITY),
+            tiles: BTreeMap::new(), near: 0, awake: (1, 0), extra: Extra::default(), headers, across: 0.0, goal: None, told: (0.0, f64::INFINITY), moving: None, coming: false,
         };
         let ix = u.lists.iter().position(Option::is_none).unwrap_or_else(|| {
             u.lists.push(None);
@@ -258,6 +268,152 @@ fn resize(el: El, ix: usize, count: usize) {
         Some((gone, nodes))
     });
     drop(old);
+}
+
+/// A list whose rows belong to items. When the items change, every row stays with its item, found by its key: it keeps
+/// its state, follows the item through the signal `build` gets, and moves along. As with `list`, only rows near
+/// the viewport exist, so there may be thousands. `size` is the height of an item's row: a number, or `about(..)`
+/// for a row that measures itself. See [`El::moving`] for how changes look.
+///
+/// What is in view stays there when something above it changes, unless the list is at its start.
+#[cfg_attr(feature = "dev", track_caller)]
+pub fn list_of<T: Clone + PartialEq + 'static, K: Hash + Eq + 'static, S: Into<RowSize>, M>(
+    items: impl Prop<Vec<T>, M>, key: impl Fn(&T) -> K + 'static, size: impl Fn(&T) -> S + 'static, build: impl Fn(Signal<T>) -> El + 'static,
+) -> El {
+    struct Items<T, K> {
+        all: Vec<T>,
+        keys: Vec<K>,
+        /// Of rows that exist, each with a number of its own.
+        live: BTreeMap<usize, (u64, Signal<T>)>,
+        built: u64,
+    }
+    let it = Rc::new(RefCell::new(Items::<T, K> { all: vec![], keys: vec![], live: BTreeMap::new(), built: 0 }));
+    let size = Rc::new(move |t: &T| size(t).into());
+    let (rows, high) = (it.clone(), size.clone());
+    let el = make(0usize, RowSize::About(GUESS), None, move |i| {
+        let own = signal(rows.borrow().all[i].clone());
+        let me = {
+            let mut it = rows.borrow_mut();
+            it.built += 1;
+            let me = it.built;
+            it.live.insert(i, (me, own));
+            me
+        };
+        let rows = rows.clone();
+        crate::reactive::on_cleanup(move || rows.borrow_mut().live.retain(|_, s| s.0 != me));
+        let el = build(own);
+        let high = high.clone();
+        effect(move || if let RowSize::Exactly(v) = own.with(|t| high(t)) {
+            el.h(v);
+        });
+        el
+    });
+    let ix = ui(|u| {
+        let ix = u.n(el.0).ext.as_ref().unwrap().list.unwrap();
+        // Every row moves by itself.
+        u.lists[ix].as_mut().unwrap().per = 1;
+        ix
+    });
+    items.bind(move |mut all: Vec<T>| {
+        all.truncate(MOST);
+        let keys: Vec<K> = all.iter().map(&key).collect();
+        let sizes: Vec<RowSize> = all.iter().map(|t| size(t)).collect();
+        let (to, news, _old) = {
+            let mut it = it.borrow_mut();
+            // The same key twice: the later one is not found again.
+            let mut places: FxHashMap<&K, usize> = Default::default();
+            for (i, k) in keys.iter().enumerate() {
+                places.entry(k).or_insert(i);
+            }
+            let to: Vec<Option<usize>> = it.keys.iter().map(|k| places.remove(k)).collect();
+            drop(places);
+            it.live = std::mem::take(&mut it.live).into_iter().filter_map(|(i, s)| Some((to[i]?, s))).collect();
+            let news: Vec<(Signal<T>, T)> = it.live.iter().map(|(i, s)| (s.1, all[*i].clone())).collect();
+            (to, news, (std::mem::replace(&mut it.keys, keys), std::mem::replace(&mut it.all, all)))
+        };
+        rearrange(el, ix, &to, &sizes);
+        for (s, t) in news {
+            s.set(t);
+        }
+    });
+    el
+}
+/// How high rows count that have not said it. Only sums depend on it.
+const GUESS: f32 = 40.0;
+
+/// Rows go along with their items: row `i` becomes row `to[i]`, or is gone. `sizes` are those of all rows from now on.
+fn rearrange(el: El, ix: usize, to: &[Option<usize>], sizes: &[RowSize]) {
+    let old = ui(|u| {
+        let at = u.lists[ix].as_ref()?.offset(&u.nodes[el.0 as usize]);
+        let view = u.nodes[el.0 as usize].rect.h as f64;
+        let l = u.lists[ix].as_mut()?;
+        let mut each: Vec<f32> = sizes.iter().map(|s| sensible(match s { RowSize::Exactly(v) | RowSize::About(v) => *v }) - l.row).collect();
+        for (i, n) in to.iter().enumerate() {
+            // Known from when it was there.
+            if let Some(n) = n && matches!(sizes[*n], RowSize::About(_)) {
+                each[*n] = l.extra.each[i];
+            }
+        }
+        // What stays in place: the row in view that moved least among those that are still there.
+        let hold = if at > 0.5 && !to.is_empty() {
+            let mut rank = vec![0i64; sizes.len()];
+            to.iter().flatten().for_each(|n| rank[*n] = 1);
+            let mut sum = 0;
+            for r in &mut rank {
+                sum += std::mem::replace(r, sum);
+            }
+            let (a, b) = (l.tile_at(at), l.tile_at(at + view));
+            let before = to[..a].iter().flatten().count() as i64;
+            to[a..=b].iter().enumerate().filter_map(|(i, n)| Some((a + i, (*n)?))).zip(before..).min_by_key(|((_, n), r)| (rank[*n] - r).abs()).map(|((i, n), _)| (n, l.start(i)))
+        } else {
+            None
+        };
+        let starts: Vec<(usize, f64)> = l.tiles.keys().filter_map(|t| Some((to[*t]?, l.start(*t)))).collect();
+        l.extra.renew(each);
+        let grew = l.count > 0;
+        l.count = sizes.len();
+        l.goal = l.goal.and_then(|(row, place, glides)| Some(((*to.get(row)?)?, place, glides)));
+        l.coming = grew;
+        let shift = hold.map_or(0.0, |(n, start)| l.start(n) - start);
+        l.shift += shift;
+        // Which ones follow changes is found out again.
+        l.awake = (1, 0);
+        let mut left = vec![];
+        for (t, tile) in std::mem::take(&mut l.tiles) {
+            match to[t] {
+                Some(n) => _ = l.tiles.insert(n, tile),
+                None => left.push(tile),
+            }
+        }
+        let l = u.lists[ix].as_ref()?;
+        let moving = l.moving.filter(|_| u.nodes[el.0 as usize].spot.epoch != 0);
+        // Next to a view that moved along, gliding would be a jump first.
+        let glide = moving.map(|m| m.0).filter(|_| shift == 0.0);
+        let moved: Vec<NodeId> = if glide.is_some() { starts.iter().filter(|(n, start)| l.start(*n) != *start).filter_map(|(n, _)| Some(l.tiles.get(n)?.node)).collect() } else { vec![] };
+        for id in &moved {
+            if let Some(l) = &mut u.nodes[*id as usize].layer {
+                l.1.glide = glide;
+                u.dirty_props.insert(*id);
+            }
+        }
+        if let Some((_, m)) = moving {
+            left.iter().for_each(|t| u.nodes[t.node as usize].ext().exit = Some(m));
+        }
+        u.mark_inside(el.0);
+        Some((left, moved, glide))
+    });
+    let Some((left, moved, glide)) = old else { return };
+    super::anim::dismiss(el.0, &left.iter().map(|t| t.node).collect::<Vec<_>>());
+    drop(left);
+    if let Some(s) = glide.filter(|_| !moved.is_empty()) {
+        // Later changes, of the width for example, are at once again.
+        after(Duration::from_secs_f32(s.seconds()), move || ui(|u| for id in moved {
+            if u.n(id).live && let Some(l) = &mut u.nodes[id as usize].layer {
+                l.1.glide = None;
+                u.dirty_props.insert(id);
+            }
+        }));
+    }
 }
 
 /// A list in groups. The header of a group stays at the top while any of its rows are in view.
@@ -405,6 +561,16 @@ impl El {
         });
         self
     }
+    /// For `list_of`: rows glide to their new place when the items change. Those that come and go look like `m` before
+    /// and after. Without it, all of that happens at once.
+    pub fn moving(self, s: Spring, m: Motion) -> El {
+        ui(|u| {
+            if let Some(ix) = u.n(self.0).ext.as_ref().and_then(|e| e.list) && let Some(l) = &mut u.lists[ix] {
+                l.moving = Some((s, m));
+            }
+        });
+        self
+    }
     /// Height of the rows of a list, or the guess.
     pub(crate) fn rows_are(self) -> f32 {
         ui(|u| u.n(self.0).ext.as_ref().and_then(|e| u.lists[e.list?].as_ref()).map_or(0.0, |l| l.row))
@@ -435,6 +601,15 @@ impl Ui {
         let ids: Vec<NodeId> = gone.values().map(|t| t.node).collect();
         self.nodes[list as usize].children.retain(|c| !ids.contains(c));
         ids.into_iter().flat_map(|id| self.remove(id)).collect()
+    }
+
+    /// Who follows how far it is scrolled hears of it after the layout.
+    pub(super) fn tell_scrolled(&mut self, id: NodeId) {
+        let e = self.nodes[id as usize].ext();
+        if let Some(s) = e.scrolled {
+            let [x, y] = e.scroll_at;
+            self.resized.push((s, (x, y)));
+        }
     }
 
     /// Which row of a virtual list this is, from 1, and of how many.
@@ -508,8 +683,15 @@ impl Ui {
         let ax = l.axis;
         let (pad, view) = (st.pad[ax], if ax == 1 { r.h } else { r.w });
         let across = (if ax == 1 { r.w - st.pad[0] - st.pad[2] } else { r.h - st.pad[1] - st.pad[3] }).max(l.across).max(0.0);
-        let at = self.n(id).ext.as_ref().unwrap().exact[ax] - pad as f64;
+        let from = self.n(id).ext.as_ref().unwrap().exact[ax];
+        // What waited for this may be from before the list was scrolled elsewhere, or hidden: never past the ends.
+        let waited = l.shift != 0.0;
+        let inside = |l: &List, shift: f64| (from + shift).clamp(0.0, (l.total() + (pad + st.pad[ax + 2] - view) as f64).max(0.0)) - from;
         let mut shift = std::mem::take(&mut l.shift);
+        if waited {
+            shift = inside(&l, shift);
+        }
+        let at = from - pad as f64 + shift;
         if !l.fixed {
             // The first visible row must not move, whatever happens above it.
             let top = l.tile_at(at);
@@ -538,7 +720,10 @@ impl Ui {
                 }
             }
             if at > 0.0 {
-                shift = if below { l.end(top) } else { place(&l) } - before;
+                shift += if below { l.end(top) } else { place(&l) } - before;
+            }
+            if waited {
+                shift = inside(&l, shift);
             }
         }
         if shift.abs() > 0.01 {
@@ -549,6 +734,7 @@ impl Ui {
             let e = self.nodes[id as usize].ext();
             e.exact[ax] += shift;
             e.scroll_at = e.exact.map(|v| v as f32);
+            self.tell_scrolled(id);
         }
         // Meanwhile there may be fewer rows.
         l.goal = l.goal.filter(|_| l.count > 0);
@@ -568,6 +754,7 @@ impl Ui {
                 let e = self.nodes[id as usize].ext();
                 e.exact[ax] = go[ax].unwrap();
                 e.scroll_at = e.exact.map(|v| v as f32);
+                self.tell_scrolled(id);
             }
         }
         // Far down, positions count from a point nearby: f32 has no room for both far and exact.
@@ -600,7 +787,7 @@ impl Ui {
 impl List {
     /// How far its rows are scrolled.
     fn offset(&self, n: &Node) -> f64 {
-        n.ext.as_ref().unwrap().exact[self.axis] - n.st.pad[self.axis] as f64
+        n.ext.as_ref().unwrap().exact[self.axis] - n.st.pad[self.axis] as f64 + self.shift
     }
     /// The first and the last tile in view and in `views` times as much on either side.
     fn around(&self, n: &Node, views: f64) -> Option<(usize, usize)> {
@@ -633,7 +820,7 @@ pub(crate) fn update_lists(prefetch: bool) -> bool {
             crate::reactive::flush();
             changed = true;
         }
-        let Some((want, build, node, per, count, (axis, depth), dropped)) = ui(|u| {
+        let Some((want, build, node, per, count, (axis, depth, come), dropped)) = ui(|u| {
             let l = u.lists[ix].as_ref()?;
             let holds = u.held_tiles();
             let n = &u.nodes[l.node as usize];
@@ -657,7 +844,8 @@ pub(crate) fn update_lists(prefetch: bool) -> bool {
             let keep: Vec<usize> = l.tiles.iter().filter(|t| holds.contains(&t.1.node)).map(|t| *t.0).collect();
             let gone: Vec<usize> = l.tiles.iter().filter(|(t, tile)| (**t + 2 < pa || **t > pb + 2) && !keep.contains(t) || tile.stale.get()).map(|t| *t.0).collect();
             let dropped: BTreeMap<usize, Tile> = gone.iter().filter_map(|t| Some((*t, l.tiles.remove(t)?))).collect();
-            Some((want, l.build.clone(), l.node, l.per, l.count, (l.axis, l.depth), dropped))
+            let come = std::mem::take(&mut l.coming).then_some(l.moving).flatten().map(|m| m.1);
+            Some((want, l.build.clone(), l.node, l.per, l.count, (l.axis, l.depth, come), dropped))
         }) else {
             continue;
         };
@@ -676,7 +864,7 @@ pub(crate) fn update_lists(prefetch: bool) -> bool {
                     }
                     tile.children((first..first + n).map(|i| build(i)).collect::<Vec<_>>());
                 });
-                tile
+                if let Some(m) = come { tile.enter(m) } else { tile }
             });
             ui(|u| {
                 u.nodes[el.0 as usize].parent = node;
@@ -782,6 +970,75 @@ mod tests {
         app.update();
         assert_eq!((app.on_screen(app.get("r1000")).y, app.get("r1001").bounds().y - app.get("r1000").bounds().y), (0.0, 32.0));
         assert_eq!(l.scroll_position().1, 32_000.0);
+    }
+
+    #[test]
+    fn rows_stay_with_their_items() {
+        let start: Vec<(u32, f32)> = (0..2000).map(|i| (i, if i % 7 == 0 { 40.0 } else { 20.0 })).collect();
+        let (items, built) = (signal(start.clone()), Rc::new(Cell::new(0)));
+        let (b, slot) = (built.clone(), Rc::new(Cell::new(None)));
+        let s = slot.clone();
+        let mut app = TestApp::new(200.0, 200.0, move || {
+            let l = list_of(items, |i| i.0, |i| i.1, move |i| {
+                b.set(b.get() + 1);
+                col().child(text(move || format!("r{} {}.", i.get().0, i.get().1)))
+            }).moving(Spring::SMOOTH, Motion::FADE);
+            s.set(Some(l));
+            col().child(l.grow())
+        });
+        let l: El = slot.get().unwrap();
+        app.settle();
+        let y = |app: &TestApp, i: u32| app.on_screen(app.get(&format!("r{i} "))).y;
+        assert_eq!((y(&app, 1), y(&app, 7), y(&app, 8)), (40.0, 160.0, 200.0));
+        // To the top: it glides there, the others make room, nothing is built again.
+        let (five, before) = (app.get("r5 "), built.get());
+        items.update(|v| {
+            let mut it = v.remove(5);
+            it.1 = 30.0;
+            v.insert(0, it);
+        });
+        app.update();
+        app.advance_ms(30);
+        let at = y(&app, 5);
+        assert!(at > 5.0 && at < 119.0, "{at}");
+        app.settle();
+        assert_eq!((app.get("r5 30."), y(&app, 5), y(&app, 0), y(&app, 1), y(&app, 6)), (five, 0.0, 30.0, 70.0, 150.0));
+        // A whole part goes and comes back.
+        let (all, now) = (items.peek(), built.get());
+        assert!(now - before < 60, "only rows ahead of the view: {}", now - before);
+        items.update(|v| _ = v.drain(2..100));
+        app.update();
+        app.advance_ms(30);
+        assert!(app.find("r0 ").is_some() && y(&app, 100) >= 70.0);
+        app.settle();
+        assert_eq!((y(&app, 0), y(&app, 100)), (30.0, 70.0));
+        assert!(app.find("r3 ").is_none());
+        items.set(all);
+        app.settle();
+        assert_eq!((y(&app, 0), y(&app, 1), y(&app, 2)), (30.0, 70.0, 90.0));
+        // Further down, what is in view stays when something changes above it, also when what was first in view leaves for the top.
+        l.scroll_to(None, Some(10_000.0), false);
+        app.settle();
+        let first = (0..2000).find(|i| app.find(&format!("r{i} ")).is_some_and(|e| app.on_screen(e).y >= 0.0)).unwrap();
+        let (a, b) = (y(&app, first + 1), y(&app, first + 3));
+        items.update(|v| _ = v.drain(10..20));
+        app.update();
+        assert_eq!((y(&app, first + 1), y(&app, first + 3)), (a, b));
+        items.update(|v| {
+            let at = v.iter().position(|i| i.0 == first).unwrap();
+            let it = v.remove(at);
+            v.insert(0, it);
+        });
+        app.update();
+        app.settle();
+        assert_eq!((y(&app, first + 1), y(&app, first + 3)), (a, b));
+        // The same key twice is a mistake, but nothing gets lost.
+        items.set(vec![(1, 20.0), (1, 20.0), (2, 20.0)]);
+        app.settle();
+        assert_eq!(app.elements().iter().filter(|e| e.name.starts_with("r1 ") || e.text.as_ref().is_some_and(|t| t.starts_with("r1 "))).count() % 2, 0);
+        items.set(vec![]);
+        app.settle();
+        assert!(app.find("r").is_none(), "{}", app.tree());
     }
 
     fn height(i: usize) -> f32 {

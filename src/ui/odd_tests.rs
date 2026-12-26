@@ -374,10 +374,10 @@ fn any_list_shows_the_rows_that_belong_there() {
     let mut roll = dice();
     for round in 0..rounds(40) {
         crate::ui::reset();
-        let kind = roll(4);
+        let kind = roll(6);
         let (count, bent, shown, tall) = (signal(roll(200)), signal(0usize), signal(true), signal(300.0f32));
         // How high rows are, which changes with `bent` for lists that measure them.
-        let high = move |i: usize, bent: usize| if kind == 1 { 6.0 + ((i * 37 + bent * 13) % 90) as f32 } else { 20.0 };
+        let high = move |i: usize, bent: usize| if kind == 1 || kind >= 4 { 6.0 + ((i * 37 + bent * 13) % 90) as f32 } else { 20.0 };
         let made = slot::<El>();
         let m = made.clone();
         let mut app = TestApp::new(240.0, 300.0, move || {
@@ -385,6 +385,9 @@ fn any_list_shows_the_rows_that_belong_there() {
             let l = match kind {
                 0 => list(count, 20.0, row),
                 1 => list(count, about(30.0), row),
+                // Rows that go with their items. What is in the way of others leaves and comes back.
+                4 => list_of(move || (0..count.get()).collect::<Vec<_>>(), |i| *i, move |i| high(*i, bent.get()), move |i| row(i.peek())),
+                5 => list_of(move || (0..count.get()).collect::<Vec<_>>(), move |i| (*i * 7 + bent.get()) % 300, |_| about(30.0), move |i| col().dynamic(move || vec![row(i.get())])).moving(Spring::SMOOTH, Motion::FADE.up(6.0)),
                 2 => tiles(count, 1000.0, 0.0, |_| 20.0, row),
                 _ => sections(move || vec![count.get() / 3, count.get() - count.get() / 3], 0.0, |_| col(), 20.0, move |g, i| row(i + g * (count.get() / 3))),
             };
