@@ -573,6 +573,12 @@ pub fn close_window(id: WindowId) {
     request(Request::Close(id));
 }
 
+/// Closes all windows at the end of the current event, and with them the app. Nobody is asked, not even windows with
+/// `confirm_close`.
+pub fn quit() {
+    ui(|u| u.windows.iter().map(|w| w.id).collect::<Vec<_>>()).into_iter().for_each(close_window);
+}
+
 /// Asks the platform for something, such as the clipboard or a window title.
 pub fn request(mut r: Request) {
     match &mut r {

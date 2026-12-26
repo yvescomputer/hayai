@@ -409,3 +409,77 @@ fn windows_as_large_as_their_content_follow_it() {
     app.update();
     assert!(app.requests.iter().any(|r| matches!(r, Request::Size(WindowId(0), 421, 90))), "{:?}", app.requests);
 }
+
+#[test]
+fn notices_stay_in_front_of_dialogs() {
+    let (mut app, _) = app_with(|b| col().child(b));
+    let notice = overlay(Anchor::Window).within(Align::End, Align::Start).motion(None).stays().no_focus().above();
+    let clicked = signal(0);
+    let notice = notice.open(|| col().size(80.0, 30.0).label("notice").on_click(move || clicked.update(|c| *c += 1)));
+    let dialog = overlay(Anchor::Window).modal(rgb(0).a(0.5)).motion(None).open(|| col().size(100.0, 50.0).label("dialog").focusable());
+    app.update();
+    // A press on the notice reaches it, and the dialog stays.
+    app.click(app.get("notice"));
+    assert!(clicked.peek() == 1 && dialog.is_open());
+    // Escape is for the dialog.
+    app.key(Key::Escape);
+    app.settle();
+    assert!(!dialog.is_open() && notice.is_open());
+}
+
+#[test]
+fn a_dialog_above_the_middle() {
+    let (mut app, _) = app_with(|b| col().child(b));
+    overlay(Anchor::Window).within_part(0.5, 0.25).margin(10.0).motion(None).open(|| box_(100.0, 80.0));
+    app.update();
+    assert_eq!(app.get("box").bounds(), Rect { x: 150.0, y: 60.0, w: 100.0, h: 80.0 });
+    app.resize(400.0, 60.0, 1.0);
+    app.update();
+    let b = app.get("box").bounds();
+    assert_eq!((b.y, b.h), (10.0, 40.0));
+}
+
+#[test]
+fn a_dialog_that_is_busy_stays() {
+    let (mut app, _) = app_with(|b| col().child(b));
+    let busy = signal(true);
+    let dialog = overlay(Anchor::Window).modal(rgb(0).a(0.5)).motion(None).may_close(move || !busy.peek()).open(|| box_(100.0, 80.0).focusable());
+    app.update();
+    app.key(Key::Escape);
+    app.click_at(5.0, 5.0);
+    assert!(dialog.is_open());
+    busy.set(false);
+    app.click_at(5.0, 5.0);
+    assert!(!dialog.is_open());
+}
+
+#[test]
+fn a_menu_edits_the_field_that_had_the_keyboard() {
+    let slot = Rc::new(Cell::new(None));
+    let s = slot.clone();
+    let mut app = TestApp::new(400.0, 300.0, move || {
+        let field = input("words").autofocus();
+        s.set(Some(field));
+        let all = || crate::menu::AppMenuItem::new("Select all", || assert!(edit_focused(EditCommand::SelectAll)));
+        col().child(field).child(text("Edit").keep_focus().menu(move || vec![all()]))
+    });
+    app.settle();
+    app.click(app.get("Edit"));
+    app.settle();
+    app.click(app.get_role(Role::MenuItem, "Select all"));
+    app.settle();
+    let field: El = slot.get().unwrap();
+    assert!(field.editing().selected_text() == "words" && field.is_focused());
+    slot.get().unwrap().editing().select(0..0);
+    assert!(edit_focused(EditCommand::SelectAll));
+}
+
+#[test]
+fn quitting_closes_every_window() {
+    let (mut app, _) = app_with(|b| b);
+    open_window(WindowOptions { width: 50, height: 50, confirm_close: true, ..Default::default() }, || text("other"));
+    app.update();
+    crate::app::quit();
+    app.update();
+    assert_eq!(app.requests.iter().filter(|r| matches!(r, Request::Close(_))).count(), 2);
+}

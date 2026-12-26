@@ -72,17 +72,21 @@ pub struct OverlayPlace {
     backdrop: Option<Color>,
     /// Where in the window, for `Anchor::Window`.
     spot: (Align, Align),
+    /// The share of the free room before it, instead of a side.
+    part: Option<(f32, f32)>,
     /// Told where the pointer is while it is on what is behind.
     behind: Option<Rc<dyn Fn(f32, f32)>>,
     /// The window behind takes no pointer, without looking different.
     blocks: bool,
     stays: bool,
+    above: bool,
     through: bool,
     passive: bool,
     outside: bool,
     focuses: bool,
     motion: Option<Motion>,
     on_close: Option<Rc<dyn Fn()>>,
+    may_close: Option<Rc<dyn Fn() -> bool>>,
     parent: Option<u32>,
 }
 
@@ -92,8 +96,8 @@ pub struct OverlayPlace {
 /// or presses Escape, when `close` is called, and with the element it belongs to.
 pub fn overlay(anchor: impl Into<Anchor>) -> OverlayPlace {
     OverlayPlace {
-        anchor: anchor.into(), window: None, side: Side::Below, align: Align::Center, gap: 6.0, shift: 0.0, margin: 8.0, wide: false, modal: false, backdrop: None, spot: (Align::Center, Align::Center), behind: None,
-        blocks: false, stays: false, through: false, passive: false, outside: false, focuses: true, motion: Some(Motion::FADE.scale(0.96)), on_close: None, parent: None,
+        anchor: anchor.into(), window: None, side: Side::Below, align: Align::Center, gap: 6.0, shift: 0.0, margin: 8.0, wide: false, modal: false, backdrop: None, spot: (Align::Center, Align::Center), part: None, behind: None,
+        blocks: false, stays: false, above: false, through: false, passive: false, outside: false, focuses: true, motion: Some(Motion::FADE.scale(0.96)), on_close: None, may_close: None, parent: None,
     }
 }
 
@@ -128,7 +132,17 @@ impl OverlayPlace {
     }
     /// Where in the window it is, for `Anchor::Window`: `(Align::End, Align::Stretch)` is all of the right side.
     pub fn within(self, x: Align, y: Align) -> OverlayPlace {
-        OverlayPlace { spot: (x, y), ..self }
+        OverlayPlace { spot: (x, y), part: None, ..self }
+    }
+    /// The same in parts of the room that is left: `(0.5, 0.25)` is in the middle, with a quarter of the room above and the
+    /// rest below, where dialogs look best.
+    pub fn within_part(self, x: f32, y: f32) -> OverlayPlace {
+        OverlayPlace { part: Some((sane(x, 1.0).max(0.0), sane(y, 1.0).max(0.0))), ..self }
+    }
+    /// Stays in front of overlays that open later, also of modal ones, and leaves Escape to them. For notices, which can
+    /// come while anything is open.
+    pub fn above(self) -> OverlayPlace {
+        OverlayPlace { above: true, ..self }
     }
     /// Only `close` closes it, not a click outside or Escape.
     pub fn stays(self) -> OverlayPlace {
@@ -159,6 +173,11 @@ impl OverlayPlace {
     /// Runs once it is closed, by whomever.
     pub fn on_close(self, f: impl Fn() + 'static) -> OverlayPlace {
         OverlayPlace { on_close: Some(Rc::new(f)), ..self }
+    }
+    /// Asked before a click outside or Escape closes it. While this says no they do nothing, as when a dialog is still
+    /// saving. `close` always closes it.
+    pub fn may_close(self, f: impl Fn() -> bool + 'static) -> OverlayPlace {
+        OverlayPlace { may_close: Some(Rc::new(f)), ..self }
     }
     /// Needed when it belongs to a point and there is more than one window. Otherwise it is where the
     /// last input was.
@@ -196,7 +215,7 @@ impl OverlayPlace {
             }
             b.0
         });
-        el.z(0).props(|p| p.shield = !self.passive).style(|s| {
+        el.z(self.above as i16).props(|p| p.shield = !self.passive).style(|s| {
             s.floating = true;
             s.ghost |= self.passive;
         });
@@ -334,7 +353,8 @@ pub(super) fn pressed_outside(win: WindowId, path: &[NodeId], at: (f32, f32)) ->
     }
     let (closing, stop) = ui(|u| {
         let (mut out, mut stop) = (vec![], false);
-        for f in u.floats.iter().rev().filter(|f| f.win == win && !f.place.passive) {
+        let here = |above: bool| u.floats.iter().rev().filter(move |f| f.win == win && !f.place.passive && f.place.above == above);
+        for f in here(true).chain(here(false)) {
             if path.contains(&f.node) {
                 // A press in a menu whose submenu is open.
                 stop &= !out.iter().any(|o| u.floats.iter().any(|i| i.id == *o && i.place.parent == Some(f.id)));
@@ -354,20 +374,27 @@ pub(super) fn pressed_outside(win: WindowId, path: &[NodeId], at: (f32, f32)) ->
         }
         (out, stop)
     });
-    closing.into_iter().for_each(close);
+    closing.into_iter().for_each(close_if_allowed);
     stop
+}
+
+fn close_if_allowed(id: u32) {
+    let ask = ui(|u| u.floats.iter().find(|f| f.id == id).and_then(|f| f.place.may_close.clone()));
+    if ask.is_none_or(|f| f()) {
+        close(id);
+    }
 }
 
 /// Escape closes what was opened last.
 pub(super) fn escaped(win: WindowId) -> bool {
     let last = ui(|u| {
-        let f = u.floats.iter().rev().find(|f| f.win == win && !f.place.passive)?;
+        let f = u.floats.iter().rev().find(|f| f.win == win && !f.place.passive && !(f.place.above && f.place.stays))?;
         Some((f.id, f.place.stays, f.place.modal))
     });
     match last {
         Some((_, true, modal)) => modal,
         Some((id, ..)) => {
-            close(id);
+            close_if_allowed(id);
             true
         }
         None => false,
@@ -415,16 +442,19 @@ impl Ui {
             let Some((scale, (vw, vh))) = self.windows.iter().find(|w| w.id == f.win && w.size.0 > 0.0).map(|w| (w.scale, w.size)) else { continue };
             let (id, side, align, gap, m, wide, was) = (f.node, f.place.side, f.place.align, f.place.gap, f.place.margin, f.place.wide, f.side);
             let shift = f.place.shift;
-            let (centered, a, spot) = (f.place.anchor == Anchor::Window, self.anchor(f), f.place.spot);
+            let (centered, a, spot, part) = (f.place.anchor == Anchor::Window, self.anchor(f), f.place.spot, f.place.part);
             let (w, _) = self.size_in(id, vw - 2.0 * m, false, scale);
             let w = if wide { w.max(a.w - 2.0 * shift).min(vw - 2.0 * m) } else if centered { w.min(vw - 2.0 * m) } else { w };
             let h = self.size_in(id, w, true, scale).1;
             let (r, side) = if centered {
-                let line = |a: Align, own: f32, all: f32| {
-                    let own = if a == Align::Stretch { all - 2.0 * m } else { own.min(all - 2.0 * m) };
+                let line = |a: Align, part: Option<f32>, own: f32, all: f32| {
+                    let own = if a == Align::Stretch && part.is_none() { all - 2.0 * m } else { own.min(all - 2.0 * m) };
+                    if let Some(part) = part {
+                        return (m + (all - 2.0 * m - own) * part, own);
+                    }
                     (match a { Align::Center => (all - own) / 2.0, Align::End => all - m - own, _ => m }, own)
                 };
-                let ((x, w), (y, h)) = (line(spot.0, w, vw), line(spot.1, h, vh));
+                let ((x, w), (y, h)) = (line(spot.0, part.map(|p| p.0), w, vw), line(spot.1, part.map(|p| p.1), h, vh));
                 (Rect { x, y, w, h }, None)
             } else {
                 let room = |s: Side| match s {
