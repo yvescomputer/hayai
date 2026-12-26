@@ -5,6 +5,7 @@ use hayai::{testing::TestApp, *};
 #[test]
 fn text_without_a_font_uses_the_apps_own() {
     let wide = |t: &mut TestApp| {
+        t.wait_fonts();
         let el = t.get("a");
         t.on_screen(el).w
     };
