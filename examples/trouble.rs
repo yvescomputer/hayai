@@ -40,6 +40,20 @@ fn popup(parent: WindowId) -> WindowOptions {
     WindowOptions { kind: WindowKind::Popup { parent, anchor: [20.0, 20.0, 60.0, 20.0] }, ..options(&["180", "90"]) }
 }
 
+/// `panel <width> <height> <edges, such as trl> <own|none|ignore|pixels> <never|click|always> <level> <screen or -> [through]`
+fn panel(a: &[&str]) -> Panel {
+    let (at, edge) = (|i: usize| a.get(i).copied().unwrap_or(""), |c| a.get(2).is_some_and(|e| e.contains(c)));
+    Panel {
+        level: match at(5) { "background" => Level::Background, "bottom" => Level::Bottom, "overlay" => Level::Overlay, _ => Level::Top },
+        edges: Edges { top: edge('t'), right: edge('r'), bottom: edge('b'), left: edge('l') },
+        margin: if edge('m') { [10.0; 4] } else { [0.0; 4] },
+        reserve: match at(3) { "own" => Reserve::Own, "ignore" => Reserve::Ignore, n => n.parse().map_or(Reserve::None, Reserve::Room) },
+        keys: match at(4) { "click" => PanelKeys::OnDemand, "always" => PanelKeys::Always, _ => PanelKeys::Never },
+        screen: screens().peek().iter().find(|s| s.name == at(6)).map(|s| s.id),
+        click_through: at(7) == "through",
+    }
+}
+
 fn obey(line: &str) {
     let (cmd, rest) = line.split_once(' ').unwrap_or((line, ""));
     let a: Vec<&str> = rest.split(' ').collect();
@@ -80,6 +94,11 @@ fn obey(line: &str) {
             close_window(gone);
             say(format!("family: {} {} {}", w.0, p.0, gone.0));
         }
+        "panel" => {
+            let w = open_window(WindowOptions { kind: WindowKind::Panel(panel(&a)), ..options(&a) }, || page("Panel".into()));
+            say(format!("panel {}", w.0));
+        }
+        "move" => request(Request::Panel(id, panel(&a[1..]))),
         "close" => close_window(id),
         "size" => request(Request::Size(id, n(1), n(2))),
         "icon" => request(Request::Icon(id, Icon { size: n(1), rgba: vec![200u8; n(2) as usize].into() })),
@@ -144,6 +163,7 @@ fn main() {
         if crash {
             panic!("the window cannot be built");
         }
+        effect(|| say(format!("screens {}", screens().get().iter().map(|s| format!("{} {:?} x{}", s.name, s.area, s.scale)).collect::<Vec<_>>().join(", "))));
         page("Trouble".into())
     });
     say("ended");

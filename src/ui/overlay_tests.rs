@@ -334,6 +334,25 @@ fn a_popover_in_its_own_window_follows_its_signal() {
     assert_eq!(app.windows().len(), 1);
 }
 
+/// A bar is too thin for its menus.
+#[test]
+#[cfg(target_os = "linux")]
+fn what_a_panel_opens_is_a_window_of_its_own() {
+    let (mut app, _) = app_with(|b| col().child(b));
+    let kind = crate::WindowKind::Panel(crate::Panel { edges: crate::Edges::TOP_BAR, ..Default::default() });
+    let bar = crate::open_window(crate::WindowOptions { height: 30, kind, ..Default::default() }, || button_with_menu("In the bar"));
+    app.update();
+    app.use_window(bar);
+    app.click(app.get("In the bar"));
+    app.update();
+    assert_eq!(app.windows().len(), 3);
+    app.use_window(app.windows()[2]);
+    assert!(app.find("One").is_some());
+}
+fn button_with_menu(name: &'static str) -> El {
+    text(name).menu(|| vec![crate::menu::AppMenuItem::new("One", || ())])
+}
+
 #[test]
 fn a_menu_closed_while_a_submenu_was_about_to_open() {
     let log = Rc::new(RefCell::new(vec![]));

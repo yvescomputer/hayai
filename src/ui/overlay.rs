@@ -175,8 +175,7 @@ impl OverlayPlace {
             _ => u.active.or(u.windows.first().map(|w| w.id)),
         });
         let Some((win, host)) = win.and_then(|w| Some((w, host(w)?))) else { return Overlay(id) };
-        // Something opened from a popup has no room inside of it.
-        if (self.outside || ui(|u| u.win(win).is_some_and(|w| w.popup.is_some()))) && self.anchor != Anchor::Window {
+        if (self.outside || ui(|u| u.win(win).is_some_and(|w| w.tight))) && self.anchor != Anchor::Window {
             self.open_window(id, win, build);
             return Overlay(id);
         }

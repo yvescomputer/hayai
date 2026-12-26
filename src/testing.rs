@@ -115,7 +115,7 @@ impl TestApp {
         let (out, commits) = channel();
         reports_to(Some(to_app.clone()));
         let app = Rc::new(AppSide { events, out });
-        begin(&opts.title, opts.background, (opts.width, opts.height), build);
+        begin(&opts.title, opts.background, (opts.width, opts.height), opts.clone().sane().kind != crate::WindowKind::Normal, build);
         let size = ui::ui(|u| u.win(WindowId(0)).and_then(|w| w.follows)).map_or((opts.width, opts.height), |f| f.1);
         let mut driver = Driver::new(commits, to_app, now);
         let a = app.clone();

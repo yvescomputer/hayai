@@ -382,6 +382,8 @@ pub(crate) struct Win {
     pub chord: shortcut::Chord,
     /// The window it belongs to.
     pub popup: Option<WindowId>,
+    /// Nothing opened from it has room inside of it: it is a popup or a panel.
+    pub tight: bool,
     /// What the app built. The same as `root`, unless Hayai draws a frame around it.
     pub content: NodeId,
     pub frame: Option<frame::Frame>,
@@ -1043,7 +1045,7 @@ impl Ui {
         self.ensure_layer(root);
         self.windows.push(Win {
             id, root, over: NONE, host: NONE, size: (0.0, 0.0), scale: 1.0, serial: 0, told: 0, is_new: true, focused: true, input: Default::default(), title: String::new(), focus: NONE,
-            by_key: false, ring: false, lost: None, chord: Default::default(), popup: None, content: root, frame: None, background: Color::CLEAR, follows: None,
+            by_key: false, ring: false, lost: None, chord: Default::default(), popup: None, tight: false, content: root, frame: None, background: Color::CLEAR, follows: None,
         });
         self.mark_layout(root);
     }
@@ -1064,10 +1066,12 @@ impl Ui {
             (o.width, o.height) = self.window_size(root, (o.width, o.height), scale);
         }
         let background = self.early_background(id).unwrap_or(o.background);
+        let o = o.sane();
         let w = self.win(id).unwrap();
+        w.tight = o.kind != crate::app::WindowKind::Normal;
         (w.popup, w.title, w.background) = (parent, o.title.clone(), background);
         w.follows = follows.map(|given| (given, (o.width, o.height)));
-        self.requests.push(Request::Open(id, o.sane()));
+        self.requests.push(Request::Open(id, o));
     }
     /// Lets the first window have the size of its content if that was asked for.
     pub fn fit_content(&mut self, id: WindowId, given: (u32, u32)) {

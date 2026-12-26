@@ -533,6 +533,7 @@ impl Mac {
                     later.push(Box::new(move || window.setFrameOrigin(at)));
                 }
             }
+            Request::Panel(..) => {}
             Request::Icon(_, i) => {
                 if let Some(i) = data::picture(&i) {
                     unsafe { NSApplication::sharedApplication(self.mtm).setApplicationIconImage(Some(&i)) };

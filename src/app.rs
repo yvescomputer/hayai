@@ -33,6 +33,130 @@ pub enum WindowKind {
         /// What it opens next to: x, y, width and height.
         anchor: [f32; 4],
     },
+    /// A bar, dock, wallpaper or notice at the edges of a screen. Linux only: on Wayland desktops with layer shell
+    /// (Hyprland, Sway, KDE and most others, but not GNOME) and on X11. Elsewhere it is a window without a title bar.
+    Panel(Panel),
+}
+
+/// Where a panel is and how it gets along with windows. Change it later with `Request::Panel`.
+///
+/// ```no_run
+/// # use hayai::*;
+/// // A bar along the top of the screen, for which windows make room.
+/// let bar = Panel { edges: Edges::TOP_BAR, reserve: Reserve::Own, ..Default::default() };
+/// run(WindowOptions { height: 32, kind: WindowKind::Panel(bar), ..Default::default() }, || row());
+/// ```
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Panel {
+    /// What it is above of.
+    pub level: Level,
+    /// The edges of the screen it holds on to. Between two opposite ones it is as long as there is room, whatever its
+    /// size in `WindowOptions` says. Without any it is in the middle.
+    pub edges: Edges,
+    /// Distance to these edges: top, right, bottom, left.
+    pub margin: [f32; 4],
+    /// Whether windows leave room for it.
+    pub reserve: Reserve,
+    /// Whether it gets the keyboard.
+    pub keys: PanelKeys,
+    /// The screen it is on. Without one the desktop picks one, and again when that screen is gone.
+    /// With one it closes together with the screen.
+    pub screen: Option<ScreenId>,
+    /// Clicks go to what is behind it.
+    pub click_through: bool,
+}
+
+/// How far up a panel is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Level {
+    /// Behind everything, like a wallpaper.
+    Background,
+    /// Above the wallpaper and below windows.
+    Bottom,
+    /// Above windows, but not above one that fills the screen.
+    #[default]
+    Top,
+    /// Above everything.
+    Overlay,
+}
+
+/// Edges of a screen.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[allow(missing_docs)]
+pub struct Edges {
+    pub top: bool,
+    pub right: bool,
+    pub bottom: bool,
+    pub left: bool,
+}
+impl Edges {
+    /// Along the top, from side to side.
+    pub const TOP_BAR: Edges = Edges { top: true, right: true, bottom: false, left: true };
+    /// Along the bottom, from side to side.
+    pub const BOTTOM_BAR: Edges = Edges { top: false, right: true, bottom: true, left: true };
+    /// The whole screen.
+    pub const ALL: Edges = Edges { top: true, right: true, bottom: true, left: true };
+
+    /// Whether its width and its height come from the screen.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn stretch(&self) -> [bool; 2] {
+        [self.left && self.right, self.top && self.bottom]
+    }
+    /// The one edge it belongs to, if there is one: 0 to 3, from the top clockwise.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn side(&self) -> Option<usize> {
+        match (self.top, self.right, self.bottom, self.left) {
+            (true, r, false, l) if r == l => Some(0),
+            (t, true, b, false) if t == b => Some(1),
+            (false, r, true, l) if r == l => Some(2),
+            (t, false, b, true) if t == b => Some(3),
+            _ => None,
+        }
+    }
+}
+
+/// Whether windows leave room for a panel. They only can for one that belongs to one edge: held there, and by both or
+/// none of the edges next to it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Reserve {
+    /// No, but it stays clear of panels that have room of their own.
+    #[default]
+    None,
+    /// As much as it covers, with its margin.
+    Own,
+    /// So many logical pixels, for a panel that hides or that reaches over windows.
+    Room(u32),
+    /// No, and it lies over or under other panels.
+    Ignore,
+}
+
+/// When a panel gets the keyboard.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PanelKeys {
+    /// Never.
+    #[default]
+    Never,
+    /// Like a window: when it is clicked.
+    OnDemand,
+    /// As long as it is there, if the desktop allows it. For launchers and lock screens.
+    Always,
+}
+
+/// One of the screens in `screens()`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ScreenId(pub(crate) u32);
+
+/// A screen that is plugged in and on.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Screen {
+    /// For `Panel::screen`.
+    pub id: ScreenId,
+    /// What the desktop calls it, such as `DP-1`.
+    pub name: String,
+    /// Where it is among the others: x, y, width and height in logical pixels.
+    pub area: [f32; 4],
+    /// Pixels per logical pixel.
+    pub scale: f32,
 }
 
 /// The side of its anchor a popup opens on. It goes to the other side when there is no room.
@@ -155,9 +279,33 @@ impl WindowOptions {
         self.icon = self.icon.filter(Icon::whole);
         self.place.margin = self.place.margin.clamp(0.0, 1000.0);
         self.place.gap = self.place.gap.clamp(-1000.0, 1000.0);
+        if let WindowKind::Panel(p) = &mut self.kind {
+            *p = p.sane();
+            if cfg!(not(target_os = "linux")) {
+                (self.kind, self.decorations) = (WindowKind::Normal, false);
+            }
+        }
         self
     }
 }
+impl Panel {
+    pub(crate) fn sane(mut self) -> Self {
+        self.margin = self.margin.map(|m| if m.is_finite() { m.clamp(-10_000.0, 10_000.0) } else { 0.0 });
+        self.reserve = if let Reserve::Room(r) = self.reserve { Reserve::Room(r.min(10_000)) } else { self.reserve };
+        self
+    }
+    /// The room windows have to leave at its side, without its margin. None: it does not care about others either.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn room(&self, (w, h): (i32, i32)) -> Option<i32> {
+        Some(match (self.reserve, self.edges.side()) {
+            (Reserve::Ignore, _) => return None,
+            (Reserve::None, _) | (_, None) => 0,
+            (Reserve::Room(r), _) => r as i32,
+            (Reserve::Own, Some(side)) => if side % 2 == 0 { h } else { w },
+        })
+    }
+}
+
 /// Windows larger than any screen only waste memory, or do not work at all.
 pub(crate) fn side(v: u32) -> u32 {
     v.clamp(1, 8192)
@@ -170,6 +318,8 @@ pub(crate) enum AppEvent {
     Run(Box<dyn FnOnce() + Send>),
     /// The desktop is ready for the next frame.
     Refresh,
+    #[cfg(target_os = "linux")]
+    Screens(Vec<Screen>),
     Closed(WindowId),
     /// Another renderer took over, which has nothing yet: no content, textures, shaders or glyphs.
     Lost,
@@ -230,6 +380,7 @@ pub fn run(opts: WindowOptions, build: impl FnOnce() -> El + Send + 'static) {
     // The platform decides how to be woken, so it hands that over before the app can commit.
     let (wake_out, wake_in) = std::sync::mpsc::sync_channel::<Wake>(1);
     let (title, background, size) = (opts.title.clone(), opts.background, (opts.width, opts.height));
+    let tight = opts.clone().sane().kind != WindowKind::Normal;
     let (size_out, size_in) = channel();
     watch_for_crashes();
     // For this thread and the app's: both have frames to finish.
@@ -238,7 +389,7 @@ pub fn run(opts: WindowOptions, build: impl FnOnce() -> El + Send + 'static) {
     std::thread::Builder::new().name("app".into()).stack_size(STACK).spawn(move || {
         let mut wake = None;
         let app = std::panic::AssertUnwindSafe(|| {
-            begin(&title, background, size, build);
+            begin(&title, background, size, tight, build);
             // The first window need not wait for the app, unless that has to say how large it is.
             _ = size_out.send(ui(|u| u.windows[0].follows).map_or(size, |f| f.1));
             app_thread(events, &to_window, &wake_in, &mut wake)
@@ -314,6 +465,7 @@ thread_local! {
     static STATES: RefCell<Vec<(WindowId, Signal<WindowState>)>> = const { RefCell::new(vec![]) };
     /// Only of windows somebody asked about.
     static SIZES: RefCell<Vec<(WindowId, Signal<(f32, f32)>)>> = const { RefCell::new(vec![]) };
+    static SCREENS: Cell<Option<Signal<Vec<Screen>>>> = const { Cell::new(None) };
 }
 
 /// The window that is being built or that received the event being handled.
@@ -348,6 +500,29 @@ pub fn window_state(id: WindowId) -> Signal<WindowState> {
     s
 }
 
+/// The screens there are, kept up to date. Empty for a moment at the start, and always where there are no panels.
+/// For something on every screen, watch it and open a window for each that is new:
+///
+/// ```no_run
+/// # use hayai::*;
+/// # fn bar() -> El { row() }
+/// let mut has = vec![];
+/// effect(move || for s in screens().get() {
+///     if !has.contains(&s.id) {
+///         has.push(s.id);
+///         let bar_there = Panel { edges: Edges::TOP_BAR, screen: Some(s.id), ..Default::default() };
+///         open_window(WindowOptions { height: 32, kind: WindowKind::Panel(bar_there), ..Default::default() }, bar);
+///     }
+/// });
+/// ```
+pub fn screens() -> Signal<Vec<Screen>> {
+    SCREENS.get().unwrap_or_else(|| {
+        let s = global(vec![]);
+        SCREENS.set(Some(s));
+        s
+    })
+}
+
 /// Its size, kept up to date.
 pub(crate) fn size_of(id: WindowId) -> Signal<(f32, f32)> {
     if let Some(s) = SIZES.with(|s| s.borrow().iter().find(|s| s.0 == id).map(|s| s.1)) {
@@ -368,6 +543,7 @@ pub fn request(mut r: Request) {
     match &mut r {
         Request::Size(_, w, h) => (*w, *h) = (side(*w), side(*h)),
         Request::Icon(_, i) if !i.whole() => return,
+        Request::Panel(_, p) => *p = p.sane(),
         _ => {}
     }
     if let Request::Title(id, t) = &r {
@@ -391,13 +567,13 @@ pub(crate) fn forget_windows() {
 }
 
 /// Builds the tree of the first window on this thread.
-pub(crate) fn begin(title: &str, background: Color, size: (u32, u32), build: impl FnOnce() -> El) {
+pub(crate) fn begin(title: &str, background: Color, size: (u32, u32), tight: bool, build: impl FnOnce() -> El) {
     let (root, s) = scope(|| crate::dev::first(build));
     let id = ui(|u| {
         let id = u.add_window(root.0);
         let background = u.early_background(id).unwrap_or(background);
         let w = u.win(id).unwrap();
-        (w.title, w.background) = (title.into(), background);
+        (w.title, w.background, w.tight) = (title.into(), background, tight);
         u.fit_content(id, size);
         id
     });
@@ -505,6 +681,10 @@ pub(crate) fn handle(e: AppEvent) {
         AppEvent::Scrolled { layer, at, zoom } => crate::ui::scrolled(layer, at, zoom),
         AppEvent::Run(f) => f(),
         AppEvent::Refresh => crate::task::run_frames(),
+        #[cfg(target_os = "linux")]
+        AppEvent::Screens(s) => if screens().peek() != s {
+            screens().set(s);
+        },
         AppEvent::Lost => crate::ui::send_again(),
         AppEvent::Closed(w) => {
             let s = SCOPES.with(|v| {
@@ -575,5 +755,24 @@ mod tests {
         }
         take(events.recv().ok(), &events);
         assert!(events.try_iter().count() > 150);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_panel_belongs_to_one_edge_or_none() {
+        let e = |s: &str| Edges { top: s.contains('t'), right: s.contains('r'), bottom: s.contains('b'), left: s.contains('l') };
+        for (edges, side) in [("t", Some(0)), ("trl", Some(0)), ("r", Some(1)), ("trb", Some(1)), ("brl", Some(2)), ("l", Some(3)), ("tbl", Some(3)), ("", None), ("tl", None), ("tb", None), ("rl", None), ("trbl", None)] {
+            assert_eq!(e(edges).side(), side, "{edges}");
+        }
+    }
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_room_a_panel_keeps() {
+        let room = |edges, reserve| Panel { edges, reserve, ..Default::default() }.room((300, 40));
+        let left = Edges { left: true, ..Default::default() };
+        assert_eq!((room(Edges::TOP_BAR, Reserve::Own), room(left, Reserve::Own), room(Edges::ALL, Reserve::Own)), (Some(40), Some(300), Some(0)));
+        assert_eq!((room(left, Reserve::Room(7)), room(left, Reserve::None), room(left, Reserve::Ignore)), (Some(7), Some(0), None));
+        let odd = Panel { margin: [f32::NAN, f32::INFINITY, 1e9, -3.0], reserve: Reserve::Room(u32::MAX), ..Default::default() }.sane();
+        assert_eq!((odd.margin, odd.reserve), ([0.0, 0.0, 10_000.0, -3.0], Reserve::Room(10_000)));
     }
 }

@@ -7,6 +7,7 @@ mod cursor;
 mod data;
 mod ime;
 mod keyboard;
+mod panel;
 mod pointer;
 mod screens;
 mod window;
@@ -52,6 +53,7 @@ use wayland_protocols::{
         xdg_output::zv1::client::zxdg_output_manager_v1::ZxdgOutputManagerV1,
     },
 };
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1;
 use window::{For, TitleBar, Win};
 
 type Qh = QueueHandle<State>;
@@ -75,6 +77,7 @@ struct Globals {
     effects: Option<effects::ExtBackgroundEffectManagerV1>,
     icons: Option<icon_manager::XdgToplevelIconManagerV1>,
     screens: Option<ZxdgOutputManagerV1>,
+    layers: Option<ZwlrLayerShellV1>,
 }
 
 /// What events write into; the loop reads it afterwards.
@@ -88,6 +91,7 @@ struct State {
     frames: Vec<(WindowId, Instant)>,
     refresh: Vec<(WindowId, Duration)>,
     screens: Vec<Screen>,
+    screens_changed: bool,
     /// Popups the user or the desktop closed.
     closing: Vec<WindowId>,
 
@@ -192,6 +196,7 @@ impl State {
             Request::Size(id, w, h) => self.resize(id, w, h),
             Request::Anchor(id, a) => self.move_anchor(id, a),
             Request::Icon(id, i) => self.set_icon(id, &i),
+            Request::Panel(id, p) => self.change_panel(id, p),
             Request::Zones(id, z) => _ = self.win(id).map(|w| w.zones = z),
             Request::Activate(id) => match linux_portal::TOKEN.lock().unwrap().take() {
                 Some(t) => self.activate(id, Some(t)),
@@ -244,6 +249,7 @@ pub(crate) fn run(mut driver: Driver, opts: WindowOptions, wake_out: SyncSender<
         effects: globals.bind(&qh, 1..=1, ()).ok(),
         icons: globals.bind(&qh, 1..=1, ()).ok(),
         screens: globals.bind(&qh, 1..=3, ()).ok(),
+        layers: globals.bind(&qh, 1..=4, ()).ok(),
     };
     let mut data = Data::default();
     let mut ime = ime::Method::default();
@@ -254,7 +260,7 @@ pub(crate) fn run(mut driver: Driver, opts: WindowOptions, wake_out: SyncSender<
     }
     let mut st = State {
         conn: conn.clone(), qh: qh.clone(), g, app: driver.app(), windows: vec![], events: vec![], frames: vec![], refresh: vec![],
-        screens: vec![], closing: vec![], pointer: None, keyboard: None, touch: None, shape: None, pinch: None,
+        screens: vec![], screens_changed: false, closing: vec![], pointer: None, keyboard: None, touch: None, shape: None, pinch: None,
         pinch_scale: 1.0, pointer_in: None, keys_in: None, focus_told: None, pointer_serial: 0, press_serial: 0, serial: 0, pointer_at: (0.0, 0.0),
         held: vec![], on_edge: None, axis: Default::default(), fingers: Default::default(), raw_fingers: vec![],
         title_bar: Default::default(), cursors: Default::default(), keys: keyboard::Keys::new(wake.handle()), ime, data,
@@ -272,7 +278,7 @@ pub(crate) fn run(mut driver: Driver, opts: WindowOptions, wake_out: SyncSender<
 
     loop {
         // ---- Wait until there is something to do. Idle means asleep, not polling. ----
-        let next = st.windows.iter().filter_map(|w| driver.due(w.id)).chain(st.keys.due()).chain(st.fingers.due()).min();
+        let next = st.windows.iter().filter(|w| w.ready).filter_map(|w| driver.due(w.id)).chain(st.keys.due()).chain(st.fingers.due()).min();
         let timeout = next.map(|t| t.saturating_duration_since(Instant::now()));
         // A desktop that is busy may not take everything at once.
         let full = matches!(conn.flush(), Err(wayland_client::backend::WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock);
@@ -308,6 +314,7 @@ pub(crate) fn run(mut driver: Driver, opts: WindowOptions, wake_out: SyncSender<
             driver.vsync(id, t);
         }
         driver.screen = st.largest_screen();
+        st.tell_screens();
         st.type_keys();
         st.run_touch(&driver);
         for (id, ev) in std::mem::take(&mut st.events) {
@@ -333,7 +340,8 @@ pub(crate) fn run(mut driver: Driver, opts: WindowOptions, wake_out: SyncSender<
 
         // ---- Draw ----
         let State { windows, g, .. } = &mut st;
-        for w in windows {
+        // What has no place yet, or lost it, must not be shown.
+        for w in windows.iter_mut().filter(|w| w.ready) {
             let part = driver.roomy(w.id)?;
             let drawn = driver.draw(w.id, &mut || {
                 let (width, height) = w.picture();

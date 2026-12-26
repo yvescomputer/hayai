@@ -1,7 +1,7 @@
 #!/bin/bash
 # Checks the Linux platform from outside: typing, clipboard, input method, dragging, popups, windows, desktop services.
 # usage: bench/platform.sh [part...]     With PLATFORM_ON=hyprland in Hyprland instead of Sway. Runs in a private desktop with a private message bus. Needs
-#   cargo build --profile fast --example platform; (cd bench/drive && cargo build --release)
+#   cargo build --profile fast --example platform --example trouble; (cd bench/drive && cargo build --release)
 cd "$(dirname "$(realpath "$0")")/.."
 if [ -z "$PLATFORM_INSIDE" ]; then
   T=$(mktemp -d /tmp/hayai-platform.XXXX); trap 'rm -rf $T' EXIT
@@ -306,6 +306,54 @@ desks() {
   tell "spin" "hang 400"; close_ $W; sleep .8; [ -z "$(windows | grep "^$W ")" ]; ok "closes while it is busy" $?; calm
 }
 
+# Panels: what the desktop says is where. name level x y w h
+panels_() {
+  if [ "$PLATFORM_ON" = hyprland ]; then hyprctl layers -j | python3 -c '
+import json,sys
+for m,v in json.load(sys.stdin).items():
+    for l,all in v["levels"].items():
+        for s in all: print(s["namespace"],["background","bottom","top","overlay"][int(l)],s["x"],s["y"],s["w"],s["h"])'
+  else grim -t ppm - | python3 -c '
+import sys # Sway does not tell, so: what is painted next to the window
+import numpy as np
+f=sys.stdin.buffer; f.readline(); w,h=map(int,f.readline().split()); f.readline()
+p=np.frombuffer(f.read(),np.uint8).reshape(h,w,3); s=w/int(sys.argv[1]); seen=(p!=p[h//2,w-3]).any(2)
+seen[int(70*s):int(700*s),int(60*s):int(900*s)]=False
+if seen.any(): y,x=np.where(seen.any(1))[0],np.where(seen.any(0))[0]; print("hayai-trouble",*(round(v/s) for v in (x[0],y[0],x[-1]+1-x[0],y[-1]+1-y[0])))' $SW; fi; }
+# Where windows may be: x y w h
+room() { if [ "$PLATFORM_ON" = hyprland ]; then hyprctl monitors -j | python3 -c '
+import json,sys
+m=json.load(sys.stdin)[0]; l,t,r,b=m["reserved"]; print(l,t,round(m["width"]/m["scale"])-l-r,round(m["height"]/m["scale"])-t-b)'
+  else swaymsg -t get_workspaces | python3 -c 'import json,sys; r=json.load(sys.stdin)[0]["rect"]; print(r["x"],r["y"],r["width"],r["height"])'; fi; }
+is() { local want=$3; [ "$PLATFORM_ON$2" = panels_ ] && want=$(sed -E 's/ (background|bottom|top|overlay)//' <<< "$3")
+  for i in $(seq 30); do [ "$($2)" = "$want" ] && { ok "$1" 0; return; }; sleep .05; done; ok "$1" 1 "$($2 | tr '\n' ';') and not $want"; }
+order() { fresh; tell "$@"; for i in $(seq 40); do grep -q "^did ${*: -1}" $L && return; sleep .05; done; }
+panels() {
+  local n; trouble; put $W 100 100 760 520; sleep .2; tell "screens?"; sees "knows the screens" "screens .*\\[0.0, 0.0, $SW.0, $SH.0\\] x1"
+  order "panel 300 40 trl own"; n=$(sed -n 's/^panel //p' $L); is "a bar along the top" panels_ "hayai-trouble top 0 0 $SW 40"; is "windows leave room" room "0 40 $SW $((SH-40))"
+  fresh; drive "at 200 20" "click"; sees "is clicked" "^$n up Left"; drive "at 700 400" "click" "press a"; sees "leaves the keyboard to the window" "^0 key Char\\('a'\\) down=true"
+  order "popup $n"; sees "opens a popup" 'opened'; sleep .2; shot panel; drive "at 700 500" "click"; sees "which closes" 'closed'
+  order "size $n 300 64"; is "grows, and its room with it" room "0 64 $SW $((SH-64))"
+  order "move $n 0 0 bmrl own"; is "moves to the bottom, away from the edge" room "0 0 $SW $((SH-74))"; is "and is there" panels_ "hayai-trouble top 10 $((SH-74)) $((SW-20)) 64"
+  order "move $n 0 0 bmrl 6"; is "keeps less room than it takes" room "0 0 $SW $((SH-16))"
+  order "move $n 0 0 bl none never background"; is "another corner, behind everything" panels_ "hayai-trouble background 0 $((SH-64)) 300 64"; is "without room of its own" room "0 0 $SW $SH"
+  order "close $n"; is "closes" panels_ ""
+  order "panel 300 200 - none always overlay"; n=$(sed -n 's/^panel //p' $L); is "in the middle" panels_ "hayai-trouble overlay $(((SW-300)/2)) $(((SH-200)/2)) 300 200"
+  fresh; drive "press b"; sees "takes the keyboard without a click" "^$n key Char\\('b'\\) down=true"; order "close $n"; drive "at 700 400" "click" "press c"; sees "and gives it back" "^0 key Char\\('c'\\) down=true"
+  order "panel 300 200 - none never overlay - through"; n=$(sed -n 's/^panel //p' $L); fresh; drive "at $((SW/2)) $((SH/2))" "click"; sleep .2; never "clicks go through it" "^$n "; order "close $n"
+  [ "$PLATFORM_ON" = hyprland ] || { fresh; swaymsg create_output >/dev/null; sees "a new screen" 'screens .*HEADLESS-2'; swaymsg output HEADLESS-2 unplug >/dev/null; sleep .2; }
+  order "panel 300 40 trl own"; tell "close 0"; sleep .3; order "title 9 x"; is "a panel lives without a window" panels_ "hayai-trouble top 0 0 $SW 40"
+  if [ "$PLATFORM_ON" = hyprland ]; then
+    local one; one=$(hyprctl monitors -j | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["name"])'); hyprctl output create headless desk-2 >/dev/null; scale_ desk-2 2560x0 1; sleep .3
+    fresh; tell "panel 300 40 trl own never top desk-2"; sees "one on another screen" '^panel'; is "is there" "panels_" "$(printf 'hayai-trouble top 0 0 2048 40\nhayai-trouble top 2560 0 1920 40')"
+    hyprctl output remove desk-2 >/dev/null; sees "goes with it" 'closed'
+  else
+    swaymsg create_output >/dev/null; sleep .3; swaymsg output HEADLESS-1 disable >/dev/null; sleep .4; swaymsg output HEADLESS-1 enable >/dev/null; sleep .4; swaymsg output HEADLESS-3 unplug >/dev/null; sleep .2
+    is "outlives its screen" room "$(swaymsg -t get_outputs | python3 -c 'import json,sys; r=json.load(sys.stdin)[0]["rect"]; print(r["x"],r["y"]+40,r["width"],r["height"]-40)')"
+  fi
+  alive "still runs"; calm
+}
+
 # Last: takes the desktop away.
 lost() {
   kill $KEEP; start; end_desktop; s=$(date +%s%N); timeout 3 tail --pid=$P -f /dev/null; ms=$((($(date +%s%N)-s)/1000000))
@@ -314,6 +362,6 @@ lost() {
 
 # A mouse and a keyboard that stay, as on a real PC, whatever the player does.
 bench/drive/target/release/drive "layout us" "sleep 1000000" & KEEP=$!; sleep .3
-for p in ${@:-typing clipboard method popups windows_ dragging frame desktop fingers bare crashes oddities early flood families storm desks lost}; do echo "$p"; $p; done
+for p in ${@:-typing clipboard method popups windows_ dragging frame desktop fingers bare crashes oddities early flood families storm desks panels lost}; do echo "$p"; $p; done
 kill $KEEP 2>/dev/null; wait $KEEP 2>/dev/null
 [ $FAILED = 0 ] && echo "all fine" || { echo "something failed"; exit 1; }

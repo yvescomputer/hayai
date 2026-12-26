@@ -377,7 +377,7 @@ fn open(s: &Shared, app: &mut App, id: WindowId, o: &WindowOptions) {
                 return;
             }
         },
-        WindowKind::Normal => None,
+        WindowKind::Normal | WindowKind::Panel(_) => None,
     };
     let min = o.min_size.map_or((0.0, 0.0), |m| (m.0 as f32, m.1 as f32));
     let w = Rc::new(Win {
@@ -589,6 +589,7 @@ fn request(s: &Shared, app: &mut App, r: Request) {
                 put_popup(&w, &p, w.size.get());
             }
         }
+        Request::Panel(..) => {}
         Request::Icon(id, i) => _ = win(id).map(|w| set_icon(&w, &i)),
         // Windows lets a program come to the front while it is being used; at other times its button lights up.
         Request::Activate(id) => _ = win(id).map(|w| unsafe {

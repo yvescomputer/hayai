@@ -510,6 +510,8 @@ pub enum Request {
     /// Moves a popup next to another place in its parent.
     Anchor(WindowId, [f32; 4]),
     Icon(WindowId, crate::app::Icon),
+    /// Moves a panel or changes how it behaves. Its screen stays the same.
+    Panel(WindowId, crate::app::Panel),
     /// Brings the window to the front, if the desktop lets it.
     Activate(WindowId),
     Minimize(WindowId),
@@ -551,7 +553,7 @@ impl Request {
         use Request::*;
         Some(match self {
             CopyText(_) | CopyImage(_) | CopySelection(_) | OpenUrl(_) => return None,
-            Open(w, _) | Close(w) | Title(w, _) | Cursor(w, _) | DragWindow(w) | ResizeWindow(w, _) | WindowMenu(w, ..) | Size(w, ..) | Anchor(w, _) | Icon(w, _) | Activate(w)
+            Open(w, _) | Close(w) | Title(w, _) | Cursor(w, _) | DragWindow(w) | ResizeWindow(w, _) | WindowMenu(w, ..) | Size(w, ..) | Anchor(w, _) | Icon(w, _) | Panel(w, _) | Activate(w)
             | Minimize(w) | ToggleMaximize(w) | Fullscreen(w, _) | PasteText(w) | PasteImage(w) | PasteSelection(w) | Ime(w, _) | ImeText(w, _) | StartDrag(w, _) | AcceptDrag(w, _)
             | Zones(w, _) | Export(w, _) => *w,
         })

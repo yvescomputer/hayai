@@ -2,7 +2,7 @@
 
 use super::{Qh, State, cursor::buffer, wire};
 use crate::{
-    app::{AppEvent, Backdrop, Icon, Place, Side, WindowKind, WindowOptions},
+    app::{AppEvent, Backdrop, Icon, Panel, Place, Side, WindowKind, WindowOptions},
     driver::Driver,
     input::{FRAME_BAR, Input, WindowState},
     platform::linux_portal,
@@ -29,10 +29,13 @@ use wayland_protocols::{
         toplevel_icon::v1::client::{xdg_toplevel_icon_manager_v1 as icon_manager, xdg_toplevel_icon_v1 as toplevel_icon},
     },
 };
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1;
 
 pub(super) enum Role {
     Top { top: xdg_toplevel::XdgToplevel, deco: Option<deco::ZxdgToplevelDecorationV1> },
     Popup { popup: xdg_popup::XdgPopup, parent: WindowId, place: Place, anchor: [f32; 4], grabs: bool },
+    /// `away`: there is no screen for it at the moment.
+    Layer { layer: ZwlrLayerSurfaceV1, panel: Panel, away: bool, app_id: String },
 }
 
 pub(super) struct Win {
@@ -40,13 +43,14 @@ pub(super) struct Win {
     pub surface: wl_surface::WlSurface,
     pub viewport: Option<wp_viewport::WpViewport>,
     fractional: Option<fractional::WpFractionalScaleV1>,
-    xdg: xdg_surface::XdgSurface,
+    /// Panels have none.
+    xdg: Option<xdg_surface::XdgSurface>,
     pub role: Role,
     /// Without the space for shadows around it, which is `margin` wide.
     size: (i32, i32),
     margin: i32,
     /// The size the user or the desktop picks when it leaves the choice to us.
-    own_size: (i32, i32),
+    pub own_size: (i32, i32),
     /// The most the desktop recommends. 0: no idea.
     bounds: (i32, i32),
     pub scale: f64,
@@ -58,7 +62,7 @@ pub(super) struct Win {
     pub asks_refresh: bool,
     /// Something changed and the driver does not know yet.
     configured: bool,
-    ready: bool,
+    pub ready: bool,
     pub shown: bool,
     state: WindowState,
     told: Option<WindowState>,
@@ -83,6 +87,19 @@ impl Win {
             Role::Top { top, .. } => Some(top),
             _ => None,
         }
+    }
+    pub fn settle_again(&mut self) {
+        self.configured = true;
+    }
+    /// It must not show anything before the desktop has answered again.
+    pub fn unready(&mut self) {
+        (self.ready, self.shown, self.configured) = (false, false, false);
+    }
+    /// The desktop said how large the panel is. 0 leaves it to us.
+    pub fn configure_panel(&mut self, width: i32, height: i32) {
+        self.size = (if width > 0 { width } else { self.own_size.0 }, if height > 0 { height } else { self.own_size.1 });
+        self.state.active = true;
+        (self.configured, self.ready) = (true, true);
     }
     pub fn grabs(&self) -> bool {
         matches!(self.role, Role::Popup { grabs: true, .. })
@@ -185,34 +202,50 @@ impl State {
                     return true;
                 }
             },
-            WindowKind::Normal => None,
+            WindowKind::Normal | WindowKind::Panel(_) => None,
         };
         let surface = g.compositor.create_surface(qh, id);
         let viewport = g.viewporter.as_ref().map(|v| v.get_viewport(&surface, qh, ()));
         let fractional = g.scales.as_ref().filter(|_| viewport.is_some()).map(|s| s.get_fractional_scale(&surface, qh, id));
-        let xdg = g.wm.get_xdg_surface(&surface, qh, id);
         let mut size = (o.width as i32, o.height as i32);
         let mut state = WindowState::default();
         let mut margin = 0;
-        let role = if let (Some(p), WindowKind::Popup { anchor, .. }) = (parent, o.kind) {
+        let panel = if let WindowKind::Panel(p) = o.kind { Some(p) } else { None };
+        let layer = panel.and_then(|p| self.layer(&surface, id, &p, o, size));
+        if panel.is_some_and(|p| p.screen.is_some()) && layer.is_none() && g.layers.is_some() {
+            // Its screen was unplugged in the meantime.
+            fractional.inspect(|f| f.destroy());
+            viewport.inspect(|v| v.destroy());
+            surface.destroy();
+            _ = self.app.send(AppEvent::Closed(id));
+            return true;
+        }
+        let xdg = layer.is_none().then(|| g.wm.get_xdg_surface(&surface, qh, id));
+        let framed = o.decorations && panel.is_none();
+        let role = if let (Some(layer), Some(panel)) = (layer, panel) {
+            Role::Layer { layer, panel, away: false, app_id: o.app_id.clone() }
+        } else if let (Some(p), WindowKind::Popup { anchor, .. }) = (parent, o.kind) {
             margin = o.place.margin.round() as i32;
             size = ((size.0 - 2 * margin).max(1), (size.1 - 2 * margin).max(1));
             let at = self.position(p, &o.place, anchor, size);
-            let popup = xdg.get_popup(Some(&p.xdg), &at, qh, id);
+            let popup = xdg.as_ref().unwrap().get_popup(p.xdg.as_ref(), &at, qh, id);
             at.destroy();
+            if let Role::Layer { layer, .. } = &p.role {
+                layer.get_popup(&popup);
+            }
             let grabs = o.place.grab && self.press_serial != 0;
             if let (true, Some(seat)) = (grabs, &g.seat) {
                 popup.grab(seat, self.press_serial);
             }
             Role::Popup { popup, parent: p.id, place: o.place, anchor, grabs }
         } else {
-            let top = xdg.get_toplevel(qh, id);
+            let top = xdg.as_ref().unwrap().get_toplevel(qh, id);
             top.set_title(wire(&o.title));
             top.set_app_id(wire(&o.app_id));
             let deco = g.decos.as_ref().filter(|_| !no_desktop_frame()).map(|d| d.get_toplevel_decoration(&top, qh, id));
             match &deco {
-                Some(d) => d.set_mode(if o.decorations { deco::Mode::ServerSide } else { deco::Mode::ClientSide }),
-                None => state.needs_frame = o.decorations,
+                Some(d) => d.set_mode(if framed { deco::Mode::ServerSide } else { deco::Mode::ClientSide }),
+                None => state.needs_frame = framed,
             }
             Role::Top { top, deco }
         };
@@ -222,7 +255,7 @@ impl State {
         let (scale, scale_known) = parent.map_or((1.0, fractional.is_none()), |p| (p.scale, true));
         let w = Win {
             id, surface, viewport, fractional, xdg, role, size, margin, own_size: size, bounds: (0, 0), scale, scale_known, screens: vec![], asks_refresh: true, configured: false,
-            ready: false, shown: false, state, told: None, wants_frame: o.decorations, resizable: o.resizable, min_size: o.min_size,
+            ready: false, shown: false, state, told: None, wants_frame: framed, resizable: o.resizable, min_size: o.min_size,
             confirm_close: o.confirm_close, see_through: o.background.0 >> 24 != 255 || effect.is_some(), effect, solid: false, cursor: Cursor::Arrow, zones: vec![], exported: None,
         };
         w.limits();
@@ -295,6 +328,9 @@ impl State {
             self.reposition(id);
             return;
         }
+        if w.panel().is_some() {
+            return self.resize_panel(id);
+        }
         w.limits();
         let s = &w.state;
         if !s.maximized && !s.fullscreen && s.tiled == [false; 4] {
@@ -332,8 +368,11 @@ impl State {
                 top.destroy();
             }
             Role::Popup { popup, .. } => popup.destroy(),
+            Role::Layer { layer, away, .. } => if !away {
+                layer.destroy();
+            },
         }
-        w.xdg.destroy();
+        w.xdg.inspect(|x| x.destroy());
         w.surface.destroy();
         if self.pointer_in == Some(id) {
             self.pointer_lost();
@@ -381,7 +420,9 @@ impl State {
             }
             w.margin = w.popup_margin().unwrap_or(w.state.margin() as i32);
             let ((width, height), m, full) = (w.size, w.margin, w.picture());
-            w.xdg.set_window_geometry(m, m, width, height);
+            if let Some(x) = &w.xdg {
+                x.set_window_geometry(m, m, width, height);
+            }
             // Shadows let clicks through, except close to the edge, where the window is resized.
             let region = |x: i32, y: i32, w: i32, h: i32| {
                 let r = self.g.compositor.create_region(&self.qh, ());
@@ -389,7 +430,8 @@ impl State {
                 r
             };
             let reach = if m > 0 && w.popup_margin().is_none() { 8.min(m) } else { 0 };
-            let input = region(m - reach, m - reach, width + 2 * reach, height + 2 * reach);
+            let through = w.panel().is_some_and(|p| p.click_through);
+            let input = if through { self.g.compositor.create_region(&self.qh, ()) } else { region(m - reach, m - reach, width + 2 * reach, height + 2 * reach) };
             w.surface.set_input_region(Some(&input));
             input.destroy();
             // The desktop does not have to draw what is behind.
