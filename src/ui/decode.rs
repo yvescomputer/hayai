@@ -9,7 +9,10 @@ pub(crate) enum Data {
     Shared(Arc<[u8]>),
     File(PathBuf),
     Pixels(u32, u32, Arc<[u8]>),
+    /// Its own size, and what makes its pixels in any size.
+    Drawn(u32, u32, Draw),
 }
+pub(crate) type Draw = Arc<dyn Fn(u32, u32) -> Vec<u8> + Send + Sync>;
 
 /// How large it will be shown, in physical pixels.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -33,6 +36,8 @@ pub(crate) struct Decoded {
 const MOST_PIXELS: u64 = 200_000_000;
 /// Textures larger than this do not work everywhere.
 const MOST: u32 = 8192;
+/// Drawings get no more pixels than this, enough for the largest screens. Someone who zooms in far sees softer lines.
+const MOST_DRAWN: f32 = 24_000_000.0;
 
 impl Want {
     /// Width and height of the whole picture as shown.
@@ -53,7 +58,7 @@ impl Want {
     pub fn size(self, natural: (u32, u32), vector: bool, more_halvings: u32) -> (u32, u32) {
         let s = self.shown(natural);
         if vector {
-            let k = (MOST as f32 / s.0.max(s.1)).min(1.0) / (1 << more_halvings) as f32;
+            let k = (MOST as f32 / s.0.max(s.1)).min((MOST_DRAWN / (s.0 * s.1)).sqrt()).min(1.0) / (1 << more_halvings) as f32;
             return (((s.0 * k).round() as u32).max(1), ((s.1 * k).round() as u32).max(1));
         }
         let at = |l: u32| (natural.0.div_ceil(1 << l), natural.1.div_ceil(1 << l));
@@ -144,6 +149,15 @@ pub(crate) fn decode(data: &Data, want: Want, more_halvings: u32) -> Result<Deco
         Data::File(p) => {
             read = std::fs::read(p).map_err(|e| e.to_string())?;
             &read
+        }
+        &Data::Drawn(nw, nh, ref draw) => {
+            let (w, h) = want.size((nw, nh), true, more_halvings);
+            let mut px = draw(w, h);
+            if px.len() as u64 != w as u64 * h as u64 * 4 {
+                return Err(format!("{} bytes are not {w} x {h} pixels", px.len()));
+            }
+            premultiply(&mut px);
+            return Ok(Decoded { natural: (nw, nh), vector: true, w, h, pixels: px.into() });
         }
         &Data::Pixels(w, h, ref px) => return Ok(finish((w, h), (w, h), px.to_vec(), want.size((w, h), false, more_halvings), 1)),
     };
@@ -318,6 +332,8 @@ mod tests {
         assert_eq!(Want::Box(300, 100, Fit::Contain).size((24, 24), true, 0), (100, 100));
         assert_eq!(Want::Natural(1.5).size((24, 10), true, 0), (36, 15));
         assert!(Want::Natural(1.0).size((20000, 100), false, 0).0 <= MOST);
+        let (w, h) = Want::Natural(9.0).size((800, 1000), true, 0);
+        assert!(w as f32 * h as f32 <= MOST_DRAWN * 1.001 && (w as f32 / h as f32 - 0.8).abs() < 0.001, "{w} x {h}");
     }
 
     #[test]

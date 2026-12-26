@@ -264,6 +264,29 @@ fn many_pixels_are_prepared_in_the_background() {
 }
 
 #[test]
+fn a_drawing_of_the_app_is_made_in_the_size_it_is_shown() {
+    let asked: Arc<std::sync::Mutex<Vec<(u32, u32)>>> = Arc::default();
+    let size = signal(100.0f32);
+    let log = asked.clone();
+    let mut app = TestApp::new(500.0, 500.0, move || {
+        let log = log.clone();
+        let page = picture(ImageSource::drawn(200, 100, move |w, h| {
+            log.lock().unwrap().push((w, h));
+            [10, 20, 30, 255].repeat((w * h) as usize)
+        }));
+        assert_eq!((page.size(), page.loaded()), (Some((200, 100)), false));
+        col().align(Align::Start).children([image(page.clone()).w(move || Len::Px(size.get())), image(page).w(100.0)])
+    });
+    app.wait_background();
+    assert_eq!(app.elements()[1].el.bounds().h, 50.0);
+    size.set(300.0);
+    app.update();
+    app.wait_background();
+    app.update();
+    assert_eq!(*asked.lock().unwrap(), [(100, 50), (300, 150)]);
+}
+
+#[test]
 fn shaders_move_only_while_visible() {
     let moving = |top: f32, src: &'static str| {
         let mut app = TestApp::new(200.0, 200.0, move || col().scroll().children([col().h(top).shrink(0.0), shader(src).h(100.0).shrink(0.0), col().h(900.0).shrink(0.0)]));

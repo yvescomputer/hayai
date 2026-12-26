@@ -4,7 +4,7 @@
 //! its texture, which goes away a few seconds after the last use.
 
 use super::{
-    decode::{Data, Decoded, Want, decode, premultiply, probe},
+    decode::{Data, Decoded, Draw, Want, decode, premultiply, probe},
     res::TextureRef,
     *,
 };
@@ -32,12 +32,14 @@ pub enum Fit {
     Fill,
 }
 
-/// Where a picture comes from: the bytes of a png, jpeg, webp or svg file, the path of one, svg text, or pixels.
+/// Where a picture comes from: the bytes of a png, jpeg, webp or svg file, the path of one, svg text, pixels, or
+/// something that draws them.
 pub struct ImageSource(From_);
 
 enum From_ {
     Data(Data, u64),
     Pixels(u32, u32, Arc<[u8]>),
+    Drawn(u32, u32, Draw),
     Ready(Picture),
 }
 
@@ -51,6 +53,12 @@ impl ImageSource {
     /// Many of them (more than 512 x 512) are prepared in the background, like files.
     pub fn rgba(w: u32, h: u32, pixels: impl Into<Arc<[u8]>>) -> ImageSource {
         ImageSource(From_::Pixels(w, h, pixels.into()))
+    }
+    /// A drawing of your own, such as the page of a document: `draw` is asked for its pixels (as for `rgba`) in exactly
+    /// the size it is shown, on another thread, and again when that size changes. The last ones are shown until then.
+    /// `w` and `h` are its own size, for an `image` that has none.
+    pub fn drawn(w: u32, h: u32, draw: impl Fn(u32, u32) -> Vec<u8> + Send + Sync + 'static) -> ImageSource {
+        ImageSource(From_::Drawn(w.max(1), h.max(1), Arc::new(draw)))
     }
 }
 impl From<&'static [u8]> for ImageSource {
@@ -265,6 +273,13 @@ pub fn picture(from: impl Into<ImageSource>) -> Picture {
                 (s.natural, s.vector) = (Some(size), vector);
             }
             SHARED.with(|s| s.borrow_mut().all.insert(number, Rc::downgrade(&p.0)));
+            p
+        }
+        From_::Drawn(w, h, draw) => {
+            let p = new(0, Some(Data::Drawn(w, h, draw)));
+            let mut s = p.0.state.borrow_mut();
+            (s.natural, s.vector) = (Some((w, h)), true);
+            drop(s);
             p
         }
         From_::Pixels(w, h, px) => {
