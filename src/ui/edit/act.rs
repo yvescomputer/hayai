@@ -530,7 +530,9 @@ impl Field {
                 }
             }
             _ if read_only => return matches!(c, Paste | Undo | Redo) || self.edit_code(c),
-            Paste => if let Some(w) = self.win() { request(Request::PasteText(w)) },
+            Paste => if let Some(w) = self.win() {
+                request(if ui(|u| u.pastes(self.outer.get())) { Request::Paste(w) } else { Request::PasteText(w) })
+            },
             Undo | Redo => if let Some(s) = self.buffer.back(c == Undo) {
                 self.put(s, true);
                 self.edited(false);

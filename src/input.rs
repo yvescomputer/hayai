@@ -158,6 +158,8 @@ pub enum Input {
     Paste(String),
     /// An encoded image, such as the bytes of a PNG file.
     PasteImage(std::sync::Arc<[u8]>),
+    /// Files that were copied in a file manager.
+    PasteFiles(Vec<std::path::PathBuf>),
     /// Something from another app is over the window, at the pointer's position. None when it left again.
     DragOver(Option<Dragged>),
     /// Files were let go over the window.

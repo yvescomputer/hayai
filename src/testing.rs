@@ -245,7 +245,7 @@ impl TestApp {
                     }
                     Request::Close(id) => self.driver.close(*id),
                     Request::CopyText(t) => self.clipboard = t.clone(),
-                    Request::PasteText(w) => self.driver.input(*w, Input::Paste(self.clipboard.clone())),
+                    Request::Paste(w) | Request::PasteText(w) => self.driver.input(*w, Input::Paste(self.clipboard.clone())),
                     _ => {}
                 }
                 self.requests.push(r);

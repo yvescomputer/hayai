@@ -167,6 +167,7 @@ impl State {
             Request::CopyText(t) => self.copy(Payload::text(&t)),
             Request::CopyImage(i) => self.copy(Payload::image(i)),
             Request::CopySelection(t) => self.select(&t),
+            Request::Paste(id) => self.paste(id, Want::Any, false),
             Request::PasteText(id) => self.paste(id, Want::Text, false),
             Request::PasteImage(id) => self.paste(id, Want::Image, false),
             Request::PasteSelection(id) => self.paste(id, Want::Text, true),

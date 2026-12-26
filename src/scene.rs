@@ -518,6 +518,9 @@ pub enum Request {
     ToggleMaximize(WindowId),
     Fullscreen(WindowId, bool),
     CopyText(String),
+    /// Whatever the clipboard holds, answered with one event: `Event::PasteFiles` for files, else `Event::Paste` for text,
+    /// else `Event::PasteImage`. `El::on_paste` asks for it.
+    Paste(WindowId),
     /// Answered with `Event::Paste`, or not at all when there is no text.
     PasteText(WindowId),
     /// The bytes of a PNG file.
@@ -568,7 +571,7 @@ impl Request {
         Some(match self {
             CopyText(_) | CopyImage(_) | CopySelection(_) | OpenUrl(_) => return None,
             Open(w, _) | Close(w) | Title(w, _) | Cursor(w, _) | DragWindow(w) | ResizeWindow(w, _) | WindowMenu(w, ..) | Size(w, ..) | Anchor(w, _) | Icon(w, _) | Panel(w, _) | Activate(w)
-            | Minimize(w) | ToggleMaximize(w) | Fullscreen(w, _) | PasteText(w) | PasteImage(w) | PasteSelection(w) | Ime(w, _) | ImeText(w, _) | StartDrag(w, _) | AcceptDrag(w, _)
+            | Minimize(w) | ToggleMaximize(w) | Fullscreen(w, _) | Paste(w) | PasteText(w) | PasteImage(w) | PasteSelection(w) | Ime(w, _) | ImeText(w, _) | StartDrag(w, _) | AcceptDrag(w, _)
             | Zones(w, _) | Export(w, _) => *w,
         })
     }

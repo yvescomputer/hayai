@@ -89,6 +89,12 @@ pub fn paste_text(hwnd: HWND) -> Option<String> {
     take(hwnd, CF_UNICODETEXT as u32).map(|b| text_from(&b))
 }
 
+/// Files copied in Explorer.
+pub fn paste_files(hwnd: HWND) -> Vec<std::path::PathBuf> {
+    let list = take(hwnd, CF_HDROP as u32).unwrap_or_default();
+    logic::files_from(&list).into_iter().map(|u| <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&u).into()).collect()
+}
+
 /// The name under which browsers, Office and most picture programs exchange png files.
 fn png() -> u32 {
     unsafe { RegisterClipboardFormatW(w!("PNG")) }

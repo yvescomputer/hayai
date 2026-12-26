@@ -1029,3 +1029,26 @@ fn lines_look_the_way_they_are_told() {
     assert_eq!(rows(&t)[2].caret(1).main.x, 0.0);
     assert!((t.e.0.st.borrow().carets[0].high() - 2.0 * high).abs() <= 1.0);
 }
+
+#[test]
+fn what_is_around_a_field_sees_first_what_is_pasted() {
+    use crate::{input::Input, scene::Request, ui::Pasted};
+    let got: Signal<Vec<Pasted>> = signal(vec![]);
+    let mut t = Test::sized(300.0, 100.0, move || {
+        editor(TextBuffer::from(String::new())).on_paste(move |p| {
+            let keep = p != Pasted::Text("words".into());
+            got.update(|g| g.push(p));
+            keep
+        })
+    });
+    t.focus();
+    t.app.key_with(Key::Char('v'), Mods { ctrl: true, ..Default::default() });
+    assert!(t.app.requests.iter().any(|r| matches!(r, Request::Paste(_))));
+    got.set(vec![]);
+    let png: std::sync::Arc<[u8]> = [1, 2].into();
+    for i in [Input::PasteImage(png.clone()), Input::PasteFiles(vec!["/tmp/a".into()]), Input::Paste("link".into()), Input::Paste("words".into())] {
+        t.app.input(i);
+    }
+    assert_eq!(got.peek(), [Pasted::Image(png), Pasted::Files(vec!["/tmp/a".into()]), Pasted::Text("link".into()), Pasted::Text("words".into())]);
+    assert_eq!(t.e.buffer().peek().to_string(), "words");
+}

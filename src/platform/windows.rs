@@ -602,6 +602,14 @@ fn request(s: &Shared, app: &mut App, r: Request) {
         Request::ToggleMaximize(id) => command(id, if win(id).is_some_and(|w| w.maximized()) { SC_RESTORE } else { SC_MAXIMIZE }),
         Request::Fullscreen(id, on) => _ = win(id).map(|w| fullscreen(&w, on)),
         Request::CopyText(t) => clipboard::copy_text(s.hub.get(), &t),
+        Request::Paste(id) => {
+            let h = s.hub.get();
+            let files = clipboard::paste_files(h);
+            let i = if !files.is_empty() { Some(Input::PasteFiles(files)) } else { clipboard::paste_text(h).map(Input::Paste).or_else(|| clipboard::paste_image(h).map(|i| Input::PasteImage(i.into()))) };
+            if let Some(i) = i {
+                app.driver.input(id, i);
+            }
+        }
         Request::PasteText(id) => {
             if let Some(t) = clipboard::paste_text(s.hub.get()) {
                 app.driver.input(id, Input::Paste(t));

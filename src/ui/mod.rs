@@ -53,7 +53,7 @@ pub use icon::icon;
 pub use image::{Fit, ImageSource, Picture, image, image_memory, picture, set_image_memory};
 pub(crate) use input::{handle_input, scrolled, send_again, settle_hover};
 use input::{Calls, call, deliver};
-pub use input::{Event, PointerEvent};
+pub use input::{Event, Pasted, PointerEvent};
 pub use list::{RowSize, about, list, list_of, sections, tiles};
 pub use overlay::*;
 pub(crate) use rich::fonts_changed;
@@ -218,6 +218,8 @@ pub(crate) struct Ext {
     pub focusable: bool,
     pub cursor: Option<Cursor>,
     pub click_through: bool,
+    /// Wants to see everything that is pasted.
+    pub pastes: bool,
     pub size: Option<Signal<(f32, f32)>>,
     /// Tells how far it is scrolled.
     pub scrolled: Option<Signal<(f32, f32)>>,

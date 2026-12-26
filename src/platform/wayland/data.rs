@@ -5,7 +5,7 @@ use super::{Qh, State, cursor::buffer};
 use crate::{
     app::AppEvent,
     input::*,
-    platform::linux_data::{FILES, Payload, TEXT, Want, card, dropped, helper, mark, read},
+    platform::linux_data::{FILES, Payload, TEXT, Want, card, dropped, helper, mark, pasted, read},
     scene::{DragData, WindowId},
 };
 use std::{os::fd::{AsFd, FromRawFd, OwnedFd}, sync::{Arc, Mutex}};
@@ -102,22 +102,25 @@ impl State {
         let kinds = want.kinds();
         let own = if selection { self.data.own_selected.as_ref().map(|o| &o.1) } else { self.data.own_clip.as_ref().map(|o| &o.1) };
         if let Some(o) = own {
-            if let Some(b) = o.get(kinds) {
-                self.push(Some(id), want.input(b.to_vec()));
+            if let Some((k, b)) = o.pick(kinds) {
+                self.push(Some(id), pasted(k, b.to_vec()));
             }
             return;
         }
         let app = self.app.clone();
-        let done = move |b: Option<Vec<u8>>| {
-            if let Some(b) = b.filter(|b| !b.is_empty()) {
-                _ = app.send(AppEvent::Input(id, want.input(b)));
+        let done = |k: &str| {
+            let k = k.to_string();
+            move |b: Option<Vec<u8>>| if let Some(b) = b.filter(|b| !b.is_empty()) {
+                _ = app.send(AppEvent::Input(id, pasted(&k, b)));
             }
         };
         if selection {
             if let Some((o, k)) = self.data.selected.as_ref().and_then(|o| Some((o, o.pick(kinds)?))) {
+                let done = done(&k);
                 fetch(&self.conn, o, k, done);
             }
         } else if let Some((o, k)) = self.data.clip.as_ref().and_then(|o| Some((o, o.pick(kinds)?))) {
+            let done = done(&k);
             fetch(&self.conn, o, k, done);
         }
     }

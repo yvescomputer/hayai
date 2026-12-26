@@ -42,6 +42,10 @@ impl Payload {
     pub fn get(&self, kinds: &[&str]) -> Option<Arc<[u8]>> {
         self.0.iter().find(|p| p.0.iter().any(|k| kinds.contains(k))).map(|p| p.1.clone())
     }
+    /// The first of these kinds it has.
+    pub fn pick(&self, kinds: &[&'static str]) -> Option<(&'static str, Arc<[u8]>)> {
+        kinds.iter().find_map(|k| Some((*k, self.get(&[k])?)))
+    }
     pub fn send(&self, kind: &str, to: OwnedFd) {
         let Some(data) = self.get(&[kind]) else { return };
         helper(move || _ = std::fs::File::from(to).write_all(&data));
@@ -56,15 +60,29 @@ pub fn helper(f: impl FnOnce() + Send + 'static) {
 pub enum Want {
     Text,
     Image,
+    /// Files, else text, else an image.
+    Any,
 }
 
 impl Want {
     pub fn kinds(self) -> &'static [&'static str] {
-        if self == Want::Text { &TEXT } else { &IMAGE }
+        match self {
+            Want::Text => &TEXT,
+            Want::Image => &IMAGE,
+            Want::Any => &[FILES, TEXT[0], TEXT[1], TEXT[2], TEXT[3], TEXT[4], IMAGE[0], IMAGE[1], IMAGE[2], IMAGE[3], IMAGE[4]],
+        }
     }
-    pub fn input(self, b: Vec<u8>) -> Input {
-        if self == Want::Text { Input::Paste(string(b)) } else { Input::PasteImage(b.into()) }
+}
+
+/// What was pasted, from its bytes and what kind they are.
+pub fn pasted(kind: &str, b: Vec<u8>) -> Input {
+    if IMAGE.contains(&kind) {
+        return Input::PasteImage(b.into());
     }
+    let s = string(b);
+    let paths: Vec<_> = if kind == FILES { s.lines().filter_map(path_from_uri).collect() } else { vec![] };
+    // A list of links to pages is text, too.
+    if paths.is_empty() { Input::Paste(s) } else { Input::PasteFiles(paths) }
 }
 
 /// What was dropped, from its bytes.
@@ -130,4 +148,22 @@ pub fn card(scale: u32, files: usize) -> (u32, Vec<u8>) {
         rect(8.0, 10.0 + i as f32 * 5.0, w, 2.0, 1.0, [0.62, 0.65, 0.71, 1.0], 0.0);
     }
     (side, out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_pasted_follows_from_its_kind() {
+        let kind = |k: &str, b: &str| pasted(k, b.as_bytes().to_vec());
+        assert_eq!(kind(FILES, "# copied\r\nfile:///tmp/a%20b\r\nfile:///tmp/c\r\n"), Input::PasteFiles(vec!["/tmp/a b".into(), "/tmp/c".into()]));
+        assert_eq!(kind(FILES, "https://example.com\n"), Input::Paste("https://example.com\n".into()));
+        assert_eq!(kind("text/plain", "file:///tmp/c"), Input::Paste("file:///tmp/c".into()));
+        assert_eq!(kind("image/webp", "RIFF"), Input::PasteImage((*b"RIFF").into()));
+        // Files first, and a picture only if there are no words.
+        let p = Payload(vec![(vec![IMAGE[0]], [1].into()), (TEXT.into(), [2].into())]);
+        assert_eq!(p.pick(Want::Any.kinds()).unwrap().0, TEXT[0]);
+        assert_eq!(p.pick(Want::Image.kinds()).unwrap().1[..], [1]);
+    }
 }

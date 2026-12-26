@@ -43,6 +43,8 @@ pub enum Event {
     Paste(String),
     /// An encoded image, such as the bytes of a PNG file.
     PasteImage(std::sync::Arc<[u8]>),
+    /// Files that were copied in a file manager.
+    PasteFiles(Vec<std::path::PathBuf>),
     /// Something from another app is held over the element. Return true to take it.
     DragOver(Dragged),
     /// Sent to who took `DragOver` when the drag went elsewhere or ended.
@@ -57,6 +59,17 @@ pub enum Event {
     Assist(Assist),
     /// Sent to the root element when the user closes a window with `confirm_close`.
     CloseRequest,
+}
+
+/// What came from the clipboard. See `El::on_paste`.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Pasted {
+    /// Words.
+    Text(String),
+    /// An encoded image, such as the bytes of a PNG file.
+    Image(std::sync::Arc<[u8]>),
+    /// Files that were copied in a file manager.
+    Files(Vec<std::path::PathBuf>),
 }
 
 /// Pointer state of one window.
@@ -100,6 +113,19 @@ impl Pointing {
     }
 }
 
+impl Ui {
+    /// Whether something around a field takes more than text from the clipboard.
+    pub fn pastes(&self, mut id: NodeId) -> bool {
+        while id != NONE {
+            if self.n(id).ext.as_ref().is_some_and(|e| e.pastes) {
+                return true;
+            }
+            id = self.n(id).parent;
+        }
+        false
+    }
+}
+
 impl El {
     /// Runs when it is clicked, or Enter or Space is pressed while it has the keyboard.
     pub fn on_click(self, f: impl Fn() + 'static) -> El {
@@ -139,6 +165,16 @@ impl El {
             true
         });
         over
+    }
+    /// Sees first what is pasted into this element or a text field in it, also pictures and files, which a field does not take by
+    /// itself. Return true to keep it from the field.
+    pub fn on_paste(self, f: impl Fn(Pasted) -> bool + 'static) -> El {
+        self.ext(|e| e.pastes = true).on_event(move |e| match e {
+            Event::Paste(t) => f(Pasted::Text(t.clone())),
+            Event::PasteImage(i) => f(Pasted::Image(i.clone())),
+            Event::PasteFiles(p) => f(Pasted::Files(p.clone())),
+            _ => false,
+        })
     }
     /// Told when it gets and loses the keyboard.
     pub fn on_focus(self, f: impl Fn(bool) + 'static) -> El {
@@ -402,6 +438,7 @@ pub(crate) fn handle_input(win: WindowId, input: Input) {
         Input::Ime(i) => _ = bubble(&focus_path(win), |_| Event::Ime(i.clone())),
         Input::Paste(t) => _ = bubble(&focus_path(win), |_| Event::Paste(t.clone())),
         Input::PasteImage(i) => _ = bubble(&focus_path(win), |_| Event::PasteImage(i.clone())),
+        Input::PasteFiles(f) => _ = bubble(&focus_path(win), |_| Event::PasteFiles(f.clone())),
         Input::DragOver(d) => drag_over(win, d),
         Input::Drop(f) => drop_here(win, Event::Drop(f)),
         Input::DropText(t) => drop_here(win, Event::DropText(t)),

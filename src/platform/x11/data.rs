@@ -6,7 +6,7 @@
 use super::*;
 use crate::{
     input::Dragged,
-    platform::linux_data::{FILES, IMAGE, MOST, TEXT, card, dropped, mark},
+    platform::linux_data::{FILES, IMAGE, MOST, TEXT, card, dropped, mark, pasted},
     scene::{Cursor, DragData},
 };
 use x11rb::protocol::{shape::{SK, SO}, xproto::{ClipOrdering, ConfigureWindowAux, ImageFormat, SelectionNotifyEvent, SelectionRequestEvent}};
@@ -31,7 +31,9 @@ struct Ask {
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Then {
-    Paste(WindowId, Want),
+    /// Which form it is asked for depends on which there are.
+    Choose(WindowId, Want),
+    Paste(WindowId, &'static str),
     Drop(WindowId, bool, Window),
 }
 
@@ -127,13 +129,13 @@ impl State {
 
     pub(super) fn paste(&mut self, id: WindowId, want: Want, selected: bool) {
         if let Some(o) = &self.data.own[selected as usize] {
-            if let Some(b) = o.get(want.kinds()) {
-                self.push(Some(id), want.input(b.to_vec()));
+            if let Some((k, b)) = o.pick(want.kinds()) {
+                self.push(Some(id), pasted(k, b.to_vec()));
             }
             return;
         }
         let selection = if selected { AtomEnum::PRIMARY.into() } else { self.a.CLIPBOARD };
-        self.ask(selection, self.a.TARGETS, true, Then::Paste(id, want));
+        self.ask(selection, self.a.TARGETS, true, Then::Choose(id, want));
     }
 
     // ---- Getting things ----
@@ -183,11 +185,12 @@ impl State {
     }
     fn listed(&mut self, a: Ask, b: Vec<u8>) {
         let offered: Vec<Atom> = b.as_chunks::<4>().0.iter().map(|b| u32::from_ne_bytes(*b)).collect();
-        let Then::Paste(_, want) = a.then else { return };
+        let Then::Choose(id, want) = a.then else { return };
         // Some old apps offer text without saying so.
-        let kind = self.data.pick(want.kinds(), &offered).or_else(|| (want == Want::Text && offered.is_empty()).then_some(self.a.UTF8_STRING));
+        let kind = self.data.pick(want.kinds(), &offered).or_else(|| (want != Want::Image && offered.is_empty()).then_some(self.a.UTF8_STRING));
         if let Some(k) = kind {
-            self.ask(a.selection, k, false, a.then);
+            let name = self.data.name(k).unwrap_or(TEXT[0]);
+            self.ask(a.selection, k, false, Then::Paste(id, name));
         }
     }
 
@@ -219,8 +222,9 @@ impl State {
 
     fn got(&mut self, then: Then, b: Option<Vec<u8>>) {
         match then {
-            Then::Paste(id, want) => if let Some(b) = b.filter(|b| !b.is_empty()) {
-                self.push(Some(id), want.input(b));
+            Then::Choose(..) => {}
+            Then::Paste(id, kind) => if let Some(b) = b.filter(|b| !b.is_empty()) {
+                self.push(Some(id), pasted(kind, b));
             },
             Then::Drop(id, files, from) => {
                 self.finished(from, b.is_some());

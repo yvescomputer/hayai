@@ -514,6 +514,14 @@ impl Mac {
             }
             Request::CopyText(t) => data::copy_text(&self.pasteboard(), &t),
             Request::CopyImage(i) => data::copy_image(&self.pasteboard(), &i),
+            Request::Paste(id) => {
+                let p = self.pasteboard();
+                let files = data::paths(&p);
+                let i = if !files.is_empty() { Some(Input::PasteFiles(files)) } else { data::text(&p).map(Input::Paste).or_else(|| data::image(&p).map(Input::PasteImage)) };
+                if let Some(i) = i {
+                    push(Ev::Input(id, i));
+                }
+            }
             Request::PasteText(id) => {
                 if let Some(t) = data::text(&self.pasteboard()) {
                     push(Ev::Input(id, Input::Paste(t)));
