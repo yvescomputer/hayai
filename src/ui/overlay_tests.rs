@@ -156,6 +156,15 @@ fn a_popover_follows_its_signal() {
 }
 
 #[test]
+fn a_tooltip_can_be_beside_its_element() {
+    let (mut app, button) = app_with(|b| row().child(b.tooltip("Beside").tooltip_side(Side::Right)));
+    app.hover(button);
+    app.advance_ms(700);
+    let (b, tip) = (button.bounds(), app.get_role(Role::Tooltip, "Beside").bounds());
+    assert!(tip.x >= b.x + b.w && tip.y < b.y + b.h && tip.y + tip.h > b.y, "{tip:?}");
+}
+
+#[test]
 fn tooltips_wait_and_then_come_quickly() {
     let (mut app, button) = app_with(|b| row().gap(50.0).children([b.tooltip("First"), col().size(60.0, 20.0).label("second").tooltip("Second")]));
     app.hover(button);

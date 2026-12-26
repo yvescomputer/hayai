@@ -604,6 +604,10 @@ impl El {
                 .child(text(move || words.get()).font(l.font - 1.0, l.weight + 20.0).family(l.family).color(l.ink))
         })
     }
+    /// The side its tooltip is on while there is room. Below, unless told otherwise.
+    pub fn tooltip_side(self, side: Side) -> El {
+        self.ext(|e| e.tip_side = side)
+    }
     /// A tooltip with anything in it.
     pub fn tooltip_with(self, build: impl Fn() -> El + 'static) -> El {
         #[derive(Default)]
@@ -637,7 +641,8 @@ impl El {
                     return;
                 }
                 let quick = Motion::FADE.spring(Spring { response: 0.16, damping: 1.0 });
-                let tip = overlay(self).passive().gap(7.0).motion(quick);
+                let side = ui(|u| u.n(self.0).ext.as_ref().map_or(Side::Below, |e| e.tip_side));
+                let tip = overlay(self).passive().side(side).gap(7.0).motion(quick);
                 let o = if menu_look().outside { tip.outside() } else { tip }.open(|| build(()));
                 TIPPED.set(Some(now()));
                 *tip2.borrow_mut() = Tip { wait: None, shown: Some(o) };

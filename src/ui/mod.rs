@@ -258,6 +258,7 @@ pub(crate) struct Ext {
     pub leave: Option<anim::Leave>,
     pub gestures: Option<Box<gesture::Gestures>>,
     pub tooltip: Option<Signal<String>>,
+    pub tip_side: crate::Side,
     /// What a component of the kit knows about itself.
     pub kit: Option<Rc<crate::kit::Control>>,
     /// Text that can be edited, and which part of the field this is.
