@@ -235,10 +235,13 @@ impl Driver {
     /// Whether the window has a dark background.
     #[cfg(windows)]
     pub fn is_dark(&self, id: WindowId) -> bool {
-        self.windows.iter().find(|w| w.id == id).is_none_or(|w| {
-            let [r, g, b, a] = w.clear;
-            r * 0.3 + g * 0.59 + b * 0.11 <= 0.5 * a
-        })
+        self.brightness(id).unwrap_or(true)
+    }
+    /// Whether what is in the window is dark. None if nothing is painted behind it.
+    #[cfg(any(windows, target_os = "macos"))]
+    pub fn brightness(&self, id: WindowId) -> Option<bool> {
+        let [r, g, b, a] = self.windows.iter().find(|w| w.id == id)?.clear;
+        (a > 0.0).then(|| r * 0.3 + g * 0.59 + b * 0.11 <= 0.5 * a)
     }
     /// Nothing behind the window can be seen through it.
     #[cfg(target_os = "linux")]

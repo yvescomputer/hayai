@@ -1,10 +1,14 @@
 use super::{view::EDGE, *};
 use crate::{input::{Ime, Input, Key, Mods, PointerButton}, testing::TestApp};
 
-const CTRL: Mods = Mods { shift: false, ctrl: true, alt: false, meta: false };
+const MAC: bool = cfg!(target_os = "macos");
+/// The key for commands: Command on a Mac.
+const CTRL: Mods = Mods { shift: false, ctrl: !MAC, alt: false, meta: MAC };
+/// The key that moves by words: Option on a Mac.
+const WORD: Mods = Mods { shift: false, ctrl: !MAC, alt: MAC, meta: false };
 const SHIFT: Mods = Mods { shift: true, ctrl: false, alt: false, meta: false };
 const ALT: Mods = Mods { shift: false, ctrl: false, alt: true, meta: false };
-const CTRL_SHIFT: Mods = Mods { shift: true, ctrl: true, alt: false, meta: false };
+const CTRL_SHIFT: Mods = Mods { shift: true, ..CTRL };
 
 struct Test {
     app: TestApp,
@@ -86,7 +90,7 @@ fn typing_moving_and_erasing() {
     let mut t = Test::line("");
     t.app.type_text("Hello world");
     assert_eq!(t.show(), "Hello world|");
-    t.app.key_with(Key::Left, CTRL);
+    t.app.key_with(Key::Left, WORD);
     assert_eq!(t.show(), "Hello |world");
     t.app.key_with(Key::Right, SHIFT);
     t.app.key_with(Key::Right, SHIFT);
@@ -116,7 +120,7 @@ fn undo_goes_back_word_by_word() {
     assert_eq!(undo(&mut t), "one |");
     assert_eq!(undo(&mut t), "|");
     t.app.key_with(Key::Char('z'), CTRL_SHIFT);
-    t.app.key_with(Key::Char('y'), CTRL);
+    if MAC { t.app.key_with(Key::Char('z'), CTRL_SHIFT) } else { t.app.key_with(Key::Char('y'), CTRL) }
     assert_eq!(t.show(), "one two|");
     // Something new ends what could be redone.
     undo(&mut t);
@@ -175,7 +179,7 @@ fn whole_characters_even_when_they_are_many() {
     let mut t = Test::line("אבג");
     t.at(0).app.key(Key::Left);
     assert_eq!(t.e.cursor(), 2, "left is forward");
-    t.app.key_with(Key::Left, CTRL);
+    t.app.key_with(Key::Left, WORD);
     assert_eq!(t.e.cursor(), 6);
 }
 
@@ -214,7 +218,7 @@ fn secrets_stay_secret() {
     t.app.key(Key::Backspace);
     assert_eq!(t.show(), "pässwö|d");
     assert_eq!(t.e.0.st.borrow().doc.text(), "•••••••");
-    t.app.key_with(Key::Left, CTRL);
+    t.app.key_with(Key::Left, WORD);
     assert_eq!(t.e.cursor(), 0);
     t.app.key_with(Key::Char('a'), CTRL);
     t.app.key_with(Key::Char('c'), CTRL);
@@ -487,7 +491,8 @@ fn several_cursors() {
     t.at(1).app.key_with(Key::Down, Mods { alt: true, ..CTRL });
     t.app.type_text("_");
     assert_eq!(t.show(), "f_|oo bar foo\nf_|oo baz");
-    t.app.key(Key::Home);
+    // Home goes to the start of the text on a Mac.
+    if MAC { t.app.key_with(Key::Left, CTRL) } else { t.app.key(Key::Home) }
     t.app.input(crate::input::Input::Paste("1\n2".into()));
     assert_eq!(t.show(), "1|f_oo bar foo\n2|f_oo baz", "a line for each");
     // They become one where they meet.

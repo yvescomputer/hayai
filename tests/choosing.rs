@@ -258,7 +258,7 @@ fn the_palette_finds_and_runs_commands() {
     // An element without a name for the command gives its own.
     app.keys("ctrl+k");
     app.advance_ms(400);
-    app.click(app.get_role(Role::ListItem, "Save Ctrl+S"));
+    app.click(app.get_role(Role::ListItem, if cfg!(target_os = "macos") { "Save ⌘S" } else { "Save Ctrl+S" }));
     app.advance_ms(400);
     assert_eq!(done.peek(), "save");
     app.keys("ctrl+k");

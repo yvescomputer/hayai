@@ -128,7 +128,9 @@ fn the_demo_and_the_gallery_look_as_before() {
     for (name, build, w, h) in [("demo", (|| demo::demo(true)) as fn() -> El, 900, 600), ("looks", looks::looks, 1100, 800)] {
         let mut app = TestApp::with(WindowOptions { width: w, height: h, ..Default::default() }, 1.25, build);
         app.settle();
-        app.picture().assert_like(format!("src/render/soft/tests/{name}.png"), Default::default());
+        // A Mac draws letters its own way.
+        let of = if cfg!(target_os = "macos") { "macos/" } else { "" };
+        app.picture().assert_like(format!("src/render/soft/tests/{of}{name}.png"), Default::default());
     }
 }
 

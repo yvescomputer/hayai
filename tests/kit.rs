@@ -542,7 +542,9 @@ fn the_gallery_looks_as_it_did() {
         app.advance_ms(700);
         app.wait_fonts();
         app.advance_ms(100);
-        app.picture().assert_like(format!("tests/pictures/{name}.png"), Tolerance { channel: 12, pixels: 0.004 });
+        // A Mac draws letters its own way.
+        let of = if cfg!(target_os = "macos") { "macos/" } else { "" };
+        app.picture().assert_like(format!("tests/pictures/{of}{name}.png"), Tolerance { channel: 12, pixels: 0.004 });
     }
 }
 

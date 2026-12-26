@@ -85,6 +85,8 @@ struct Win {
     state: WindowState,
     /// Where the app wants the close button, for windows without a title bar of their own.
     lights: Option<(f32, f32)>,
+    /// Whether its title bar and materials are dark, if that is not left to the system.
+    dark: Option<bool>,
     #[cfg(feature = "a11y")]
     a11y: crate::a11y::Adapter,
 }
@@ -422,6 +424,7 @@ impl Mac {
             a11y: crate::a11y::Adapter::new(id, Retained::as_ptr(&view) as *mut c_void, window.backingScaleFactor() as f32),
             id, window, view, link, waiting: false, shown: false, confirm_close: o.confirm_close, parent, anchor, place: o.place, state: WindowState::default(),
             lights: o.traffic_lights,
+            dark: None,
         };
         w.follow_screen(&mut self.driver);
         self.windows.push(w);
@@ -674,6 +677,12 @@ impl Mac {
             let drew = self.driver.draw(id, &mut || {})?;
             let w = &mut self.windows[i];
             w.place_lights();
+            // The title bar and native parts go with what is in the window, whatever the rest of the desktop is like.
+            let dark = self.driver.brightness(id);
+            if std::mem::replace(&mut w.dark, dark) != dark {
+                let (window, name) = (w.window.clone(), dark.map(|d| unsafe { if d { NSAppearanceNameDarkAqua } else { NSAppearanceNameAqua } }));
+                later.push(Box::new(move || window.setAppearance(name.and_then(NSAppearance::appearanceNamed).as_deref())));
+            }
             w.waiting |= drew;
             if drew && !w.shown {
                 w.shown = true;

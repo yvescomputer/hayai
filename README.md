@@ -97,8 +97,8 @@ Read them fairly:
 
 - **Linux:** private Sway and Hyprland desktops with real input through the desktop's protocols, one NVIDIA card. Not yet: AMD, Intel, GNOME, KDE,
   a real touch screen, a real input method service.
-- **macOS:** the core ran on a real Mac (Metal, AppKit, Liquid Glass), but with its screen locked, so nobody has seen it live. Everything
-  since then, including the Mac look of the components, only compiles for macOS.
+- **macOS:** all tests pass on a real Mac (M6, macOS 27), and the Mac look, Liquid Glass, light and dark, and idling were checked there with
+  `bench/mac/run.sh`. Its screen was locked, so smoothness, latency and a real trackpad are still to be judged by eye.
 - **Windows:** only in Wine. Mica, acrylic, snap layouts, touch and input methods have never been seen working on a real PC.
 - **Screen readers:** driven by scripts through AT-SPI, not with a real one.
 

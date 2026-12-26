@@ -682,7 +682,7 @@ mod tests {
         // The palette finds notes as well.
         t.app.keys("ctrl+k");
         t.app.settle();
-        assert!(t.app.find_role(Role::ListItem, "New note Ctrl+N").is_some() && t.app.find("Delete this note").is_none());
+        assert!(t.app.find_role(Role::ListItem, if cfg!(target_os = "macos") { "New note ⌘N" } else { "New note Ctrl+N" }).is_some() && t.app.find("Delete this note").is_none());
         t.app.type_text("dee");
         t.app.settle();
         t.app.keys("enter");

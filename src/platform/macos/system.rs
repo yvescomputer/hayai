@@ -8,7 +8,7 @@ use crate::{
 };
 use block2::{Block, RcBlock};
 use objc2::{
-    AnyThread, MainThreadMarker, define_class, msg_send,
+    AnyThread, ClassType, MainThreadMarker, define_class, msg_send,
     rc::Retained,
     runtime::{AnyClass, AnyObject, Bool},
     sel,
@@ -35,6 +35,19 @@ pub(crate) fn preferences(report: fn(Prefs)) -> Prefs {
     Prefs { dark: style.is_some_and(|s| s.to_string() == "Dark"), ..Default::default() }
 }
 
+define_class!(
+    // SAFETY: NSObject has no requirements for subclasses.
+    #[unsafe(super(NSObject))]
+    struct Watcher;
+
+    impl Watcher {
+        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+        fn changed(&self, _path: Option<&NSString>, _of: Option<&AnyObject>, _change: Option<&AnyObject>, _context: *mut std::ffi::c_void) {
+            main_thread(tell);
+        }
+    }
+);
+
 fn watch(mtm: MainThreadMarker) {
     let app = NSApplication::sharedApplication(mtm);
     let look = sel!(look:);
@@ -43,6 +56,10 @@ fn watch(mtm: MainThreadMarker) {
         NSNotificationCenter::defaultCenter().addObserver_selector_name_object(&app, look, Some(NSSystemColorsDidChangeNotification), None);
         let c = NSWorkspace::sharedWorkspace().notificationCenter();
         c.addObserver_selector_name_object(&app, look, Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification), None);
+        // Dark or light. The windows do not hear of it, as each has the look of its own content.
+        let w: Retained<Watcher> = msg_send![Watcher::class(), new];
+        app.addObserver_forKeyPath_options_context(&w, ns_string!("effectiveAppearance"), NSKeyValueObservingOptions::New, std::ptr::null_mut());
+        std::mem::forget(w);
     }
     tell(mtm);
 }
