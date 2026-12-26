@@ -219,6 +219,8 @@ pub(crate) struct Ext {
     pub cursor: Option<Cursor>,
     pub click_through: bool,
     pub size: Option<Signal<(f32, f32)>>,
+    /// Tells how far it is scrolled.
+    pub scrolled: Option<Signal<(f32, f32)>>,
     pub widget: Option<Rc<RefCell<dyn Widget>>>,
     pub semantics: Semantics,
     /// Colour of widgets that have just one, such as icons.
@@ -962,6 +964,16 @@ impl El {
     /// How far it is scrolled, in logical pixels.
     pub fn scroll_position(self) -> (f32, f32) {
         ui(|u| u.nodes[self.0 as usize].ext.as_ref().map_or((0.0, 0.0), |e| (e.scroll_at[0], e.scroll_at[1])))
+    }
+    /// How far it is scrolled, followed with every step. For what only depends on it now and then, such as a
+    /// header that appears, put a `memo` in between.
+    pub fn scrolled(self) -> Signal<(f32, f32)> {
+        if let Some(s) = ui(|u| u.nodes[self.0 as usize].ext().scrolled) {
+            return s;
+        }
+        let s = signal(self.scroll_position());
+        self.ext(|e| e.scrolled = Some(s));
+        s
     }
 
     /// Runs `f` with the widget behind this element. `f` returns what has to be done again.

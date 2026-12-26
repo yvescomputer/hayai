@@ -126,6 +126,30 @@ fn content_taller_than_the_view_scrolls() {
 }
 
 #[test]
+fn whoever_follows_it_hears_how_far_it_is_scrolled() {
+    let rows = signal(100usize);
+    let mut app = crate::testing::TestApp::new(200.0, 200.0, move || list(rows, 50.0, |_| col()).label("list").fill());
+    let (seen, at) = (signal(0), app.get("list").scrolled());
+    effect(move || {
+        at.get();
+        seen.update(|n| *n += 1);
+    });
+    app.move_to(100.0, 100.0);
+    app.wheel(0.0, 300.0);
+    app.settle();
+    assert_eq!(at.peek(), (0.0, 300.0));
+    app.get("list").scroll_to_row(50, 0.0, false);
+    app.settle();
+    assert_eq!(at.peek(), (0.0, 2500.0));
+    rows.set(10);
+    app.settle();
+    assert_eq!(at.peek(), app.get("list").scroll_position());
+    let n = seen.peek();
+    app.advance_ms(200);
+    assert_eq!(seen.peek(), n, "silent while nothing moves");
+}
+
+#[test]
 fn keys_go_to_the_focus_and_bubble_and_tab_moves_on() {
     let log = Rc::new(RefCell::new(vec![]));
     let (a, b, c) = (log.clone(), log.clone(), log.clone());

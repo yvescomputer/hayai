@@ -202,10 +202,12 @@ pub(crate) fn send_again() {
 
 pub(crate) fn scrolled(layer: LayerId, at: [f64; 2], zoom: f32) {
     let mut win = None;
+    let mut told = None;
     let calls = ui(|u| {
         let Some(i) = u.node_of(layer) else { return vec![] };
         let zooms = u.zooms(i);
         let e = u.nodes[i as usize].ext();
+        told = e.scrolled;
         (e.exact, e.scroll_at) = (at, at.map(|v| v as f32));
         let rescaled = zooms && std::mem::replace(&mut e.zoom, zoom) != zoom;
         let edits = e.edit.is_some();
@@ -221,6 +223,9 @@ pub(crate) fn scrolled(layer: LayerId, at: [f64; 2], zoom: f32) {
         win = u.window_of(i).map(|w| w.id);
         win.map_or(vec![], |w| u.rehover(w))
     });
+    if let Some(s) = told {
+        s.set((at[0] as f32, at[1] as f32));
+    }
     call(calls);
     if let Some(w) = win {
         gesture::scrolled_under(w);
