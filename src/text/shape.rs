@@ -119,7 +119,7 @@ fn same(a: &TextStyle, b: &TextStyle) -> bool {
 }
 fn same_span(a: &SpanStyle, b: &SpanStyle) -> bool {
     (a.font, a.size, a.weight, a.italic, a.tracking) == (b.font, b.size, b.weight, b.italic, b.tracking)
-        && (a.settings, a.pad, a.object, a.rise, a.zoom) == (b.settings, b.pad, b.object, b.rise, b.zoom)
+        && (a.settings, a.pad, a.object, a.stand, a.rise, a.zoom) == (b.settings, b.pad, b.object, b.stand, b.rise, b.zoom)
 }
 
 impl Shaped {
@@ -290,7 +290,7 @@ impl TextSystem {
         let object = sp.object.map(|(w, h)| ((w * scale).round(), (h * scale).round()));
         if let Some((_, h)) = object {
             // Pictures sit on the middle of the capital letters.
-            above = (h / 2.0 + m.cap * px / 2.0).ceil() + rise;
+            above = sp.stand.map_or((h / 2.0 + m.cap * px / 2.0).ceil(), |a| (a * scale).round()) + rise;
             below = h - above;
         }
         let space = self.fonts.insts[primary as usize].advance(' ') * px;

@@ -381,7 +381,7 @@ impl Ui {
                 out.push(if b.y < l.y + l.h * 0.5 && b.x >= l.x + l.w { ' ' } else { '\n' });
             }
             last = Some(b);
-            out.push_str(&self.n(id).text.as_ref()?.0.get(r)?.replace('\u{FFFC}', ""));
+            out.push_str(&self.words_in(id, r));
         }
         (!out.is_empty()).then_some(out)
     }

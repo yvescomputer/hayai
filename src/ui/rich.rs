@@ -12,8 +12,8 @@ pub(crate) struct NodeText(pub String, pub TextStyle, pub Vec<SpanRun>, pub Opti
 /// that one takes the keyboard's focus and tells screen readers, while the pointer goes to the text.
 #[derive(Default)]
 pub(crate) struct Inside {
-    /// The span each element stands in.
-    elements: Vec<usize>,
+    /// The span each element stands in, and what copying gives for it.
+    elements: Vec<(usize, String)>,
     links: Vec<(Range<usize>, Range<usize>)>,
     /// The link the pointer is on, and the lines its spans have of their own.
     hovered: Option<(usize, Vec<Option<Underline>>)>,
@@ -33,7 +33,7 @@ pub struct Rich {
     text: String,
     spans: Vec<SpanRun>,
     links: Vec<(Range<usize>, Range<usize>, Rc<dyn Fn()>)>,
-    elements: Vec<(usize, El)>,
+    elements: Vec<(usize, El, String)>,
     now: SpanStyle,
 }
 
@@ -103,9 +103,17 @@ impl Rich {
         self
     }
     /// An element in the line, such as an icon or a picture, centred on the letters.
-    pub fn element(mut self, e: El) -> Rich {
-        self.elements.push((self.spans.len(), e));
-        self.add("\u{FFFC}", SpanStyle { object: Some((0.0, 0.0)), ..Default::default() });
+    pub fn element(self, e: El) -> Rich {
+        self.placed(e, None, "")
+    }
+    /// An element that stands in for `words`: that is what copying the text gives, and what screen readers read.
+    /// `above` is how much of its height is over the line the letters stand on; `None` centres it on them.
+    pub fn element_for(self, e: El, words: &str, above: Option<f32>) -> Rich {
+        self.placed(e, above, words)
+    }
+    fn placed(mut self, e: El, stand: Option<f32>, words: &str) -> Rich {
+        self.elements.push((self.spans.len(), e, words.to_string()));
+        self.add("\u{FFFC}", SpanStyle { object: Some((0.0, 0.0)), stand, ..Default::default() });
         self
     }
     fn add(&mut self, s: &str, style: SpanStyle) {
@@ -150,7 +158,7 @@ pub fn rich<M>(r: impl Prop<Rich, M>) -> El {
         });
         let links: Vec<El> = links.collect();
         let inside = (!r.links.is_empty() || !r.elements.is_empty()).then(|| Box::new(Inside {
-            elements: r.elements.iter().map(|e| e.0).collect(),
+            elements: r.elements.iter().map(|e| (e.0, e.2.clone())).collect(),
             links: r.links.iter().map(|l| (l.0.clone(), l.1.clone())).collect(),
             hovered: None,
         }));
@@ -275,7 +283,7 @@ impl Ui {
     /// Works out how much room the elements in a text take, before it is laid out.
     pub(super) fn size_inside(&mut self, id: NodeId, inner: f32, scale: f32) {
         let Some(i) = self.nodes[id as usize].text.as_mut().and_then(|t| t.3.take()) else { return };
-        for (k, span) in i.elements.iter().enumerate() {
+        for (k, (span, _)) in i.elements.iter().enumerate() {
             let c = self.n(id).children[k];
             let size = self.size_in(c, inner, false, scale);
             self.nodes[id as usize].text.as_mut().unwrap().2[*span].style.object = Some(size);
@@ -289,7 +297,7 @@ impl Ui {
         let Some((p, s, x, y)) = self.text_layout(id) else { return };
         let Some(i) = self.nodes[id as usize].text.as_mut().and_then(|t| t.3.take()) else { return };
         let to = |r: Rect| Rect { x: x + r.x / s, y: y + r.y / s, w: r.w / s, h: r.h / s };
-        for (k, span) in i.elements.iter().enumerate() {
+        for (k, (span, _)) in i.elements.iter().enumerate() {
             let range = self.n(id).text.as_ref().unwrap().2[*span].range.clone();
             // Text that was cut off takes its elements with it.
             let r = p.object(range.start).map_or(Rect::default(), to);
@@ -300,6 +308,21 @@ impl Ui {
             self.arrange(kids[i.elements.len() + k], r, scale);
         }
         self.nodes[id as usize].text.as_mut().unwrap().3 = Some(i);
+    }
+    /// Part of a text as it is read, with the words of its elements in their places.
+    pub(crate) fn words_in(&self, id: NodeId, part: Range<usize>) -> String {
+        let Some(t) = self.n(id).text.as_ref() else { return String::new() };
+        let (mut out, mut at) = (String::new(), part.start);
+        for (span, words) in t.3.iter().flat_map(|i| &i.elements) {
+            let r = &t.2[*span].range;
+            if part.start <= r.start && r.end <= part.end {
+                out.push_str(&t.0[at..r.start]);
+                out.push_str(words);
+                at = r.end;
+            }
+        }
+        out.push_str(t.0.get(at..part.end).unwrap_or_default());
+        out
     }
     /// How many children are placed by the text.
     pub(super) fn inside_count(&self, id: NodeId) -> usize {

@@ -162,6 +162,9 @@ pub struct SpanStyle {
     pub rise: f32,
     /// Keeps this much room, in logical pixels, for something else instead of showing the text.
     pub object: Option<(f32, f32)>,
+    /// How much of `object` stands above the line the letters stand on, instead of its middle being that of
+    /// the capital letters. For what has a baseline of its own, such as a formula.
+    pub stand: Option<f32>,
 }
 
 impl SpanStyle {
@@ -181,7 +184,7 @@ impl SpanStyle {
             radius: if self.background.is_some() { self.radius } else { under.radius },
             pad: if self.pad != 0.0 { self.pad } else { under.pad },
             underline: self.underline.or(under.underline), strike: self.strike || under.strike,
-            rise: self.rise + under.rise, object: self.object.or(under.object),
+            rise: self.rise + under.rise, object: self.object.or(under.object), stand: self.stand.or(under.stand),
         }
     }
 }

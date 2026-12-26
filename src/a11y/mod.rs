@@ -413,14 +413,12 @@ impl Ui {
         if n.st.away() || s.is_some_and(|s| s.hidden) {
             return;
         }
-        let here = s.and_then(|s| s.label.as_deref()).or(n.text.as_ref().map(|t| t.0.as_str()));
-        // A stand-in for an element in the line, which speaks for itself.
-        let gap = |c: char| c.is_whitespace() || c == '\u{FFFC}';
-        if let Some(t) = here.map(|t| t.trim_matches(gap)).filter(|t| !t.is_empty()) {
+        let here = s.and_then(|s| s.label.clone()).or(n.text.as_ref().map(|t| self.words_in(id, 0..t.0.len())));
+        if let Some(t) = here.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
             if !out.is_empty() {
                 out.push(' ');
             }
-            out.extend(t.chars().filter(|c| *c != '\u{FFFC}'));
+            out.push_str(t);
         }
         if here.is_none() {
             n.children.iter().for_each(|c| self.words(*c, out));

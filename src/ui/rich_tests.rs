@@ -41,6 +41,24 @@ fn links_react_to_pointer_and_keys() {
 }
 
 #[test]
+fn an_element_can_stand_on_the_letters_line_and_be_copied_as_words() {
+    let mut t = TestApp::new(400.0, 200.0, move || {
+        let formula = |name: &str| col().size(30.0, 40.0).label(name);
+        let r = Rich::new().text("so ").element_for(formula("low"), "x²", Some(12.0)).text(" is ").element(formula("middle")).text(" here");
+        col().align(Align::Start).selectable().label("all").child(rich(r))
+    });
+    let (low, middle) = (t.get("low").bounds(), t.get("middle").bounds());
+    let el = t.elements().into_iter().find(|e| e.text.is_some()).unwrap().el;
+    let line = el.bounds().y + ui(|u| { let (p, s, _, y) = u.text_layout(el.0).unwrap(); p.line_baseline(0) / s + y });
+    assert!((low.y + 12.0 - line).abs() < 1.1, "{low:?} {line}");
+    assert!(middle.y + 20.0 < line && middle.y + 40.0 > line);
+    let (x, y) = at(el, 0);
+    t.click_at(x, y);
+    t.key_with(Key::Char('a'), Mods { ctrl: true, ..Default::default() });
+    assert_eq!(crate::selected_text().as_deref(), Some("so x² is  here"));
+}
+
+#[test]
 fn elements_sit_in_the_line() {
     let size = signal(20.0);
     let mut t = TestApp::new(300.0, 200.0, move || {
