@@ -49,7 +49,7 @@ fn keys(el: El, items: &[AppMenuItem]) {
                 el.command(&i.title, &i.keys, move || f());
             }
             What::Sub(m) => keys(el, &m.items),
-            What::Separator => {}
+            What::Separator | What::Note(_) => {}
         }
     }
 }

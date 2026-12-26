@@ -25,6 +25,7 @@ pub(super) struct Bar {
 fn take(m: AppMenu) -> Bar {
     let entries = m.items.into_iter().map(|i| match i.what {
         What::Separator => Entry::Separator,
+        What::Note(_) => Entry::Run { title: i.title, keys: None, disabled: true, checked: false, run: Box::new(|()| ()) },
         What::Sub(m) => Entry::Sub(take(m)),
         What::Run(f) => Entry::Run { title: i.title, keys: first_key(&i.keys), disabled: i.disabled, checked: i.checked, run: Box::new(on_app(move |()| f())) },
     });

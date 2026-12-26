@@ -229,6 +229,32 @@ fn open_item(app: &TestApp) -> El {
 }
 
 #[test]
+fn menus_show_names_and_more_between_items() {
+    let picked = Rc::new(Cell::new(0));
+    let p = picked.clone();
+    let (mut app, button) = app_with(move |b| {
+        let p = p.clone();
+        col().child(b.menu(move || {
+            let p = p.clone();
+            vec![
+                crate::AppMenuItem::show("Ada", || col().h(40.0).child(text("Signed in as Ada"))),
+                crate::AppMenuItem::heading("Sort by"),
+                item("Name", move || p.set(p.get() + 1)).icon(r#"<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg>"#).icon_color(rgb(0xFF0000)),
+            ]
+        }))
+    });
+    app.click(button);
+    app.settle();
+    app.click(app.get("Sort by"));
+    app.click(app.get("Signed in as Ada"));
+    assert!(app.find("Sort by").is_some() && picked.get() == 0, "nothing to press");
+    app.key(Key::Down);
+    app.key(Key::Enter);
+    app.settle();
+    assert!(app.find("Sort by").is_none() && picked.get() == 1);
+}
+
+#[test]
 fn menus_work_with_the_keyboard() {
     let log = Rc::new(RefCell::new(vec![]));
     let (mut app, button) = menu_app(log.clone());

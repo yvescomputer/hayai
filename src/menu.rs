@@ -12,6 +12,8 @@ pub struct AppMenu {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) enum What {
     Separator,
+    /// The name of a group, or whatever else is shown between items.
+    Note(Option<std::rc::Rc<dyn Fn() -> crate::ui::El>>),
     Run(std::rc::Rc<dyn Fn()>),
     Sub(AppMenu),
 }
@@ -30,6 +32,8 @@ pub struct AppMenuItem {
     pub(crate) danger: bool,
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub(crate) icon: String,
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub(crate) icon_color: Option<crate::Color>,
 }
 
 impl AppMenu {
@@ -41,7 +45,7 @@ impl AppMenu {
 
 impl AppMenuItem {
     fn make(title: String, what: What) -> AppMenuItem {
-        AppMenuItem { what, title, keys: String::new(), disabled: false, checked: false, danger: false, icon: String::new() }
+        AppMenuItem { what, title, keys: String::new(), disabled: false, checked: false, danger: false, icon: String::new(), icon_color: None }
     }
     /// A line that does something.
     pub fn new(title: impl Into<String>, on_click: impl Fn() + 'static) -> AppMenuItem {
@@ -50,6 +54,14 @@ impl AppMenuItem {
     /// A thin line between groups.
     pub fn separator() -> AppMenuItem {
         Self::make(String::new(), What::Separator)
+    }
+    /// The name of the group below it.
+    pub fn heading(title: impl Into<String>) -> AppMenuItem {
+        Self::make(title.into(), What::Note(None))
+    }
+    /// Something to look at, like the picture and name of who is signed in. Menus of the system show only `title`.
+    pub fn show(title: impl Into<String>, build: impl Fn() -> crate::ui::El + 'static) -> AppMenuItem {
+        Self::make(title.into(), What::Note(Some(std::rc::Rc::new(build))))
     }
     /// A line that opens another menu.
     pub fn submenu(m: AppMenu) -> AppMenuItem {
@@ -73,6 +85,11 @@ impl AppMenuItem {
     /// An svg in front of its name, in menus Hayai draws.
     pub fn icon(mut self, svg: &str) -> AppMenuItem {
         self.icon = svg.into();
+        self
+    }
+    /// A colour of its own for the icon, instead of the one of the text.
+    pub fn icon_color(mut self, c: crate::Color) -> AppMenuItem {
+        self.icon_color = Some(c);
         self
     }
     /// Shows a tick.

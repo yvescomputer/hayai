@@ -196,6 +196,12 @@ fn entry(p: &Rc<Panel>, i: AppMenuItem, (marks, icons): (bool, bool), l: MenuLoo
     if let What::Separator = i.what {
         return col().h(11.0).pad(l.item_pad - 2.0, 5.0).role(Role::Separator).child(col().h(1.0).bg(l.line));
     }
+    if let What::Note(build) = &i.what {
+        return match build {
+            Some(f) => f(),
+            None => row().h(l.row).align(Align::Center).pad(l.item_pad, 0.0).child(text(i.title).font(l.font - 1.0, l.weight).family(l.family).color(l.dim).one_line()),
+        };
+    }
     let row = row().h(l.row).align(Align::Center).gap(8.0).pad(l.item_pad, 0.0).radius(l.item_radius).smooth(0.6).role(Role::MenuItem).label(i.title.clone()).disabled(i.disabled)
         .focus_ring(false).cursor(Cursor::Arrow);
     let on = row.focused();
@@ -216,7 +222,10 @@ fn entry(p: &Rc<Panel>, i: AppMenuItem, (marks, icons): (bool, bool), l: MenuLoo
     }
     if icons {
         let room = col().size(l.font + 2.5, l.font + 2.5).shrink(0.0);
-        parts.push(if i.icon.is_empty() { room } else { room.child(icon(&i.icon).fill().color(move || ink().a(0.8))) });
+        parts.push(if i.icon.is_empty() { room } else { room.child(icon(&i.icon).fill().color(move || match i.icon_color {
+            Some(c) => if disabled { c.a(0.6) } else { c },
+            None => ink().a(0.8),
+        })) });
     }
     parts.push(text(i.title.clone()).font(l.font, l.weight).family(l.family).color(ink).one_line().grow());
     if !i.keys.is_empty() {
@@ -270,7 +279,7 @@ fn entry(p: &Rc<Panel>, i: AppMenuItem, (marks, icons): (bool, bool), l: MenuLoo
                 })));
             });
         }
-        What::Separator => unreachable!(),
+        What::Separator | What::Note(_) => unreachable!(),
     }
     // The pointer chooses, unless it only passes by on its way to a submenu.
     let q = p.clone();
@@ -308,6 +317,7 @@ pub(crate) fn again(i: &AppMenuItem) -> AppMenuItem {
     AppMenuItem {
         what: match &i.what {
             What::Separator => What::Separator,
+            What::Note(f) => What::Note(f.clone()),
             What::Run(f) => What::Run(f.clone()),
             What::Sub(m) => What::Sub(crate::menu::AppMenu { title: m.title.clone(), items: m.items.iter().map(again).collect() }),
         },
@@ -317,5 +327,6 @@ pub(crate) fn again(i: &AppMenuItem) -> AppMenuItem {
         checked: i.checked,
         danger: i.danger,
         icon: i.icon.clone(),
+        icon_color: i.icon_color,
     }
 }
