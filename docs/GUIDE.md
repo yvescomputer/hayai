@@ -169,7 +169,11 @@ fn sign_up() -> El {
 * "ctrl" in shortcuts is the command key on a Mac.
 * Dragging is `on_drag`, `drag_source` and `drop_target`; `each(..).reorder(..)` sorts by hand. Menus are `menu` and `context_menu`,
   windows on top `dialog`.
+* `on_paste` gets pictures and files from the clipboard and says whether it took them; text goes on to the field with the keyboard.
 * `on_event` sees everything, if you need more. `.selectable()` lets people select and copy the text in an element.
+
+Where things are is there as signals too: `scrolled()` and `content_size()` of what scrolls, `placed()` and `measured()` of any
+element, `hovered()`, `pressed()`, `focused()` and `focused_by_key()`. A fade at the edge of a list needs no more than the first two.
 
 ### Bars and overlays (Linux)
 

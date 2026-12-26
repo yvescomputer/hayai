@@ -164,6 +164,10 @@ then the system places them, glass becomes a plain fill, they do not follow a mo
 of their own (`TestApp::windows`). They close with their anchor, a click outside, Escape, or `Overlay::close`; signals of
 the content live a moment longer, because the click that closed it may still run.
 
+* `OverlayPlace::above` puts notices in front of dialogs, `within_part(x, y)` a dialog somewhere other than the middle, and `sparse` lets
+  the pointer through where an overlay is empty. `may_close` is asked before Escape or a click outside closes it.
+* `menu_while` and `context_menu_while` tell with a signal whether the menu is open, for the look of what opened it.
+
 **Motion**: `enter`, `exit`, `transition`, `glide`, `shared(name)`, `play(Keys)`, `visible`, `child_if`, `swap`. All of it
 is one start value and a spring on the render thread, no repainting. A leaving element (`Ui::leaving`) keeps its place on
 screen but not in the layout and takes no input. Its signals and effects go at once, so it stays as it was, and lists in it
@@ -324,6 +328,7 @@ text("..").max_lines(3).ellipsis(Ellipsis::Middle).justified().tab_width(4.0).la
 let f = load_font(bytes).unwrap();                       // Vec<u8> or &'static [u8]; None: not a font
 set_ui_font(f);                                         // text without a font uses it; what it lacks comes from Inter
 rich(Rich::new().text("Read ").link("the guide", url).text(" or press ").code("Ctrl+K").element(chip("New")))
+rich(Rich::new().element_for(formula, "x^2", Some(above))) // stands on the letters' line, and is copied and read as those words
 markdown(&source, &Markdown::new(ink))
 markdown(answer, &look)                                  // a signal, or a closure: text that is still arriving. Only its last block is made again
 col().children([..]).selectable()                        // also with Shift and arrows; .unselectable() inside; selected_text(), clear_selection()
@@ -630,6 +635,9 @@ For apps, on every platform that has it:
 * `window_state(id)`: signal with `active`, `maximized`, `fullscreen`, `tiled`, `needs_frame`. `this_window()` while building.
 * `Request`s: `CopyText`, `PasteText` (answer: `Event::Paste`), `CopyImage`/`PasteImage` (PNG and the like, as they are),
   `CopySelection`/`PasteSelection` (middle click), `StartDrag`, `ResizeWindow`, `WindowMenu`, `Size`, `Activate`, `Icon`, `OpenUrl`.
+* `El::on_paste(|p| ..)` is asked with pictures and files of a paste, from the focused element outwards (`Ui::pastes`). Only if nobody
+  takes them does a field get the text. The platform reads pictures only when somebody there would take them.
+* The side buttons of a mouse are `PointerButton::Back` and `PointerButton::Forward`.
 * `El::on_drop(|d| ..)` takes files and text; it returns a signal that is true while something droppable is above it.
 * Text fields ask for the input method with `Request::Ime(window, Some(caret))` while they are focused, `None` after, and
   should say what is around the caret with `Request::ImeText`. They get `Event::Ime`.
