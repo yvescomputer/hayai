@@ -550,6 +550,11 @@ into_prop!(Len: f32);
 into_prop!(Fill: Color);
 into_prop!(String: &str, &String, char, Box<str>, std::borrow::Cow<'_, str>);
 into_prop!(Rich: &str, String);
+impl<const N: usize> IntoProp<Vec<Shadow>> for [Shadow; N] {
+    fn into_prop(self) -> Vec<Shadow> {
+        self.into()
+    }
+}
 into_prop!(Columns: usize, Vec<Track>);
 #[cfg(feature = "shaders")]
 into_prop!(Params: Vec<f32>, &[f32]);
@@ -760,6 +765,38 @@ impl El {
     /// One more shadow, on top of those there are. Not shown behind glass, which has only the first.
     pub fn add_shadow(self, s: Shadow) -> El {
         self.paint(|n| n.ext().shadows.push((Falls::Out, s.sane())))
+    }
+    /// All its shadows at once, for those that change along with a theme. `[]` for none.
+    pub fn shadows<M>(self, v: impl Prop<Vec<Shadow>, M>) -> El {
+        self.fall(Falls::Out, v)
+    }
+    /// All shadows that fall into it at once.
+    pub fn inner_shadows<M>(self, v: impl Prop<Vec<Shadow>, M>) -> El {
+        self.fall(Falls::In, v)
+    }
+    fn fall<M>(self, how: Falls, v: impl Prop<Vec<Shadow>, M>) -> El {
+        v.bind(move |v| {
+            let mut v = v.into_iter().map(Shadow::sane);
+            let first = if how == Falls::Out { v.next() } else { None };
+            let rest: Vec<_> = v.map(|s| (how, s)).collect();
+            ui(|u| {
+                let n = &mut u.nodes[self.0 as usize];
+                let same = |n: &Node| n.ext.as_ref().map_or(rest.is_empty(), |e| e.shadows.iter().filter(|s| s.0 == how).eq(&rest));
+                if (how != Falls::Out || n.shadow == first) && same(n) {
+                    return;
+                }
+                if how == Falls::Out {
+                    n.shadow = first;
+                }
+                if !rest.is_empty() || n.ext.is_some() {
+                    let all = &mut n.ext().shadows;
+                    all.retain(|s| s.0 != how);
+                    all.extend(rest);
+                }
+                u.mark_paint(self.0);
+            })
+        });
+        self
     }
     /// A shadow falling into the element from its edges, over its background and under what is in it.
     pub fn inner_shadow(self, s: Shadow) -> El {

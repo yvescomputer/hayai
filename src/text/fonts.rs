@@ -7,7 +7,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::{
     borrow::Cow,
     collections::HashSet,
-    sync::{Mutex, mpsc},
+    sync::{
+        Mutex,
+        atomic::{AtomicU16, Ordering},
+        mpsc,
+    },
 };
 
 const APPLE: bool = cfg!(target_os = "macos");
@@ -40,6 +44,13 @@ pub fn font(name: &str) -> Font {
     });
     Font(i as u16)
 }
+
+/// The family of everything that does not name one, in place of the bundled Inter: what `Font::UI` means from now on.
+/// Call it before the first window opens, with a font from `load_font` so that it is there from the first frame.
+pub fn set_ui_font(f: Font) {
+    UI_IS.store(f.0, Ordering::Relaxed);
+}
+static UI_IS: AtomicU16 = AtomicU16::new(0);
 
 impl From<&str> for Font {
     fn from(name: &str) -> Font {
@@ -424,6 +435,10 @@ impl Fonts {
 
     /// The face for a family. The second value: it is only standing in.
     fn family(&mut self, k: &FontKey) -> (u16, bool) {
+        let mut k = *k;
+        if k.font == Font::UI {
+            k.font = Font(UI_IS.load(Ordering::Relaxed));
+        }
         if k.font == Font::UI {
             return (0, false);
         }

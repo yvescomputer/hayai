@@ -319,6 +319,7 @@ and those over 3000 are stretched.
 text("..").family(font("Iosevka, monospace")).font(15.0, 600.0).italic().tracking(-0.01).word_spacing(0.1).feature("ss01", 1).axis("wdth", 90.0)
 text("..").max_lines(3).ellipsis(Ellipsis::Middle).justified().tab_width(4.0).lang("ja").text_dir(Dir::Rtl)
 let f = load_font(bytes).unwrap();                       // Vec<u8> or &'static [u8]; None: not a font
+set_ui_font(f);                                         // text without a font uses it; what it lacks comes from Inter
 rich(Rich::new().text("Read ").link("the guide", url).text(" or press ").code("Ctrl+K").element(chip("New")))
 markdown(&source, &Markdown::new(ink))
 markdown(answer, &look)                                  // a signal, or a closure: text that is still arriving. Only its last block is made again
@@ -442,6 +443,7 @@ canvas(move |p| { p.fill(&area, tint); p.stroke(&line, 2.0, ink); p.text(x, y, (
 shader("fn pixel(at: vec2f) -> vec4f { ... }").params(move || [speed.get(), 0.5])
 el.blend(Blend::Multiply).blur(8.0).fade_edges(top, right, bottom, left)
 el.add_shadow(Shadow { .. }).inner_shadow(Shadow { .. })
+el.shadows(move || theme.get().raised())                 // the whole list, following signals; `inner_shadows` likewise
 ```
 
 * **Pictures** are read on up to four threads, the newest request first, and only up to the size they are shown at. The

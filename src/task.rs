@@ -279,11 +279,12 @@ impl Wake for Notify {
     }
 }
 
-/// Runs a future on the app thread. It may use signals and elements freely between its awaits.
+/// Runs a future on the app thread. It may use signals and elements freely between its awaits. It starts at once, and an
+/// effect that starts one does not follow what it reads.
 pub fn spawn(f: impl Future<Output = ()> + 'static) {
     let n = id();
     tasks(|t| t.futures.insert(n, Box::pin(f)));
-    poll(n);
+    crate::untrack(|| poll(n));
 }
 
 fn poll(n: u64) {
