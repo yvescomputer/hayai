@@ -150,6 +150,21 @@ fn whoever_follows_it_hears_how_far_it_is_scrolled() {
 }
 
 #[test]
+fn whoever_follows_it_hears_how_much_there_is_to_scroll() {
+    let (rows, high) = (signal(100usize), signal(50.0));
+    let mut app = crate::testing::TestApp::new(200.0, 200.0, move || {
+        row().child(list(rows, 50.0, |_| col()).label("list").w(100.0)).child(col().label("plain").w(100.0).pad(0.0, 10.0).scroll().child(col().h(high)))
+    });
+    let (list, plain) = (app.get("list").content_size(), app.get("plain").content_size());
+    app.update();
+    assert_eq!(list.peek().1, 5000.0);
+    rows.set(10);
+    high.set(400.0);
+    app.settle();
+    assert_eq!((list.peek().1, plain.peek().1), (500.0, 420.0));
+}
+
+#[test]
 fn keys_go_to_the_focus_and_bubble_and_tab_moves_on() {
     let log = Rc::new(RefCell::new(vec![]));
     let (a, b, c) = (log.clone(), log.clone(), log.clone());

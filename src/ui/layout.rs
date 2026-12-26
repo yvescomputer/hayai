@@ -646,6 +646,9 @@ impl Ui {
             if e.stick && e.exact[1] + r.h as f64 >= old.1 as f64 - 2.0 {
                 self.scroll_to.push((id, [None, Some(size.1 as f64)], old.1 > r.h));
             }
+            if let Some(s) = e.content {
+                self.resized.push((s, size));
+            }
             self.dirty_props.insert(id);
         }
     }

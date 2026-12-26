@@ -223,6 +223,8 @@ pub(crate) struct Ext {
     pub size: Option<Signal<(f32, f32)>>,
     /// Tells how far it is scrolled.
     pub scrolled: Option<Signal<(f32, f32)>>,
+    /// Follows `scroll_size`.
+    pub content: Option<Signal<(f32, f32)>>,
     pub widget: Option<Rc<RefCell<dyn Widget>>>,
     pub semantics: Semantics,
     /// Colour of widgets that have just one, such as icons.
@@ -980,6 +982,16 @@ impl El {
         }
         let s = signal(self.scroll_position());
         self.ext(|e| e.scrolled = Some(s));
+        s
+    }
+    /// Width and height of everything in it, with its padding: how far there is to scroll. Long lists guess what they
+    /// have not shown yet.
+    pub fn content_size(self) -> Signal<(f32, f32)> {
+        if let Some(s) = ui(|u| u.nodes[self.0 as usize].ext().content) {
+            return s;
+        }
+        let s = signal(ui(|u| u.nodes[self.0 as usize].ext().scroll_size));
+        self.ext(|e| e.content = Some(s));
         s
     }
 
