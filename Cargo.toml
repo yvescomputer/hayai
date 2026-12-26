@@ -11,13 +11,15 @@ members = ["apps/*"]
 exclude = ["bench", "tools"]
 
 [features]
-default = ["a11y", "shaders", "images", "svg"]
+default = ["a11y", "shaders", "images", "svg", "x11"]
 ## Custom shaders in WGSL.
 shaders = ["dep:naga"]
 ## Reading png, jpeg and webp.
 images = ["dep:png", "dep:zune-jpeg", "dep:image-webp"]
 ## Showing svg files as pictures. Icons do not need it.
 svg = ["dep:resvg"]
+## Linux desktops without Wayland.
+x11 = ["dep:x11rb", "dep:xim-ctext", "dep:xim-parser"]
 # Live reload, inspector and profiler. `hayai dev` turns it on; release builds must not.
 dev = ["images"]
 # Talks to screen readers and other assistive technology.
@@ -51,6 +53,9 @@ wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+x11rb = { version = "0.14", features = ["allow-unsafe-code", "dl-libxcb", "dri3", "present", "randr", "render", "shape", "shm", "sync", "xfixes", "xinput", "xkb"], optional = true }
+xim-ctext = { version = "0.5", optional = true }
+xim-parser = { version = "0.3", optional = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 accesskit = { version = "0.24", optional = true }

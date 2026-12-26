@@ -19,6 +19,8 @@ mod pool;
 pub mod shader;
 #[cfg(target_os = "linux")]
 mod shm;
+#[cfg(all(target_os = "linux", feature = "x11"))]
+pub mod ximage;
 
 use super::{Clip, ContentId, Draw, Frame, Glass, Group, LayerData, R, RawWindow, Renderer};
 use crate::scene::*;
@@ -132,6 +134,9 @@ enum Out {
     Memory(Vec<u32>, Vec<u64>, Option<Frame>),
     #[cfg(target_os = "linux")]
     Shared(shm::Screen),
+    /// And what is in the picture.
+    #[cfg(all(target_os = "linux", feature = "x11"))]
+    X(ximage::Picture, Vec<u64>),
     /// And what is in the bitmap.
     #[cfg(windows)]
     Window(gdi::Bitmap, Vec<u64>),
@@ -156,6 +161,8 @@ pub struct Soft {
     work: Work,
     #[cfg(target_os = "linux")]
     desktop: Option<shm::Shm>,
+    #[cfg(all(target_os = "linux", feature = "x11"))]
+    x: Option<ximage::Server>,
 }
 
 impl Soft {
@@ -168,12 +175,18 @@ impl Soft {
             targets: Default::default(), work: Work::default(),
             #[cfg(target_os = "linux")]
             desktop: None,
+            #[cfg(all(target_os = "linux", feature = "x11"))]
+            x: None,
         }
     }
     /// Can also draw to windows of this desktop.
     #[cfg(target_os = "linux")]
     pub fn on_wayland(conn: wayland_client::Connection, shm: wayland_client::protocol::wl_shm::WlShm) -> Soft {
         Soft { desktop: Some(shm::Shm::new(conn, shm)), ..Soft::new() }
+    }
+    #[cfg(all(target_os = "linux", feature = "x11"))]
+    pub fn on_x11(conn: Arc<x11rb::xcb_ffi::XCBConnection>) -> Soft {
+        Soft { x: Some(ximage::Server::new(conn)), ..Soft::new() }
     }
 }
 
@@ -401,7 +414,7 @@ impl Work {
     }
 
     /// The box around everything that has to be drawn.
-    #[cfg(windows)]
+    #[cfg(any(windows, all(target_os = "linux", feature = "x11")))]
     fn changed(&self, size: [i32; 2]) -> Option<Area> {
         let across = (size[0] + TILE[0] - 1) / TILE[0];
         (0..self.wanted.len() as i32).filter(|t| self.wanted[*t as usize]).map(|t| (t % across * TILE[0], t / across * TILE[1])).fold(None, |a: Option<Area>, (x, y)| {
@@ -596,6 +609,8 @@ impl Renderer for Soft {
                 }
                 Out::Shared(screen)
             }
+            #[cfg(all(target_os = "linux", feature = "x11"))]
+            RawWindow::Xcb { window, clear, .. } if self.x.is_some() => Out::X(self.x.as_ref().unwrap().picture(window, clear, w as i32, h as i32)?, vec![]),
             #[cfg(windows)]
             RawWindow::Win32 { hwnd, behind, .. } => Out::Window(gdi::Bitmap::new(hwnd, behind == super::Behind::Backdrop, w as i32, h as i32)?, vec![]),
             _ => return Err("the software renderer cannot draw to this kind of window".into()),
@@ -617,6 +632,11 @@ impl Renderer for Soft {
                 Out::Memory(_, hashes, _) => hashes.clear(),
                 #[cfg(target_os = "linux")]
                 Out::Shared(s) => s.resized(),
+                #[cfg(all(target_os = "linux", feature = "x11"))]
+                Out::X(p, hashes) => {
+                    p.resize(w as i32, h as i32)?;
+                    hashes.clear();
+                }
                 #[cfg(windows)]
                 Out::Window(b, hashes) => {
                     *b = gdi::Bitmap::new(b.hwnd, b.empty, w as i32, h as i32)?;
@@ -694,6 +714,18 @@ impl Renderer for Soft {
                 self.work.sort(t.size, screen.hashes(page));
                 self.work.draw(&self.pool, &self.atlas, &self.textures, t.size, to);
                 screen.show(page, &self.work.hashes, TILE, before_present);
+            }
+            #[cfg(all(target_os = "linux", feature = "x11"))]
+            Out::X(p, hashes) => {
+                let to = Surface { px: p.start()?, stride: t.size[0] as usize, x: 0, y: 0 };
+                self.work.list(f, &self.contents, &mut self.textures, &self.shaders, t.size, &self.glyphs);
+                self.work.sort(t.size, hashes);
+                self.work.draw(&self.pool, &self.atlas, &self.textures, t.size, to);
+                hashes.clone_from(&self.work.hashes);
+                before_present();
+                if let Some(a) = if p.was_lost() { Some([0, 0, t.size[0], t.size[1]]) } else { self.work.changed(t.size) } {
+                    p.show(a)?;
+                }
             }
             #[cfg(windows)]
             Out::Window(b, hashes) => {

@@ -21,4 +21,5 @@ one() {
   grep -E 'VUID|hayai:|panicked' $log | sort | uniq -c | sort -rn | head -${LINES_SHOWN:-4} | cut -c1-300
 }
 export -f one
-for r in "${@:-cpu}"; do bench/desk.sh bash -c "one $r"; done
+# TORTURE_ON=x11: on an X server.
+for r in "${@:-cpu}"; do bench/desk.sh ${TORTURE_ON:+bench/$TORTURE_ON.sh} bash -c "one $r"; done

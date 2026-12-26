@@ -171,6 +171,25 @@ fn sign_up() -> El {
   windows on top `dialog`.
 * `on_event` sees everything, if you need more. `.selectable()` lets people select and copy the text in an element.
 
+### Bars and overlays (Linux)
+
+A panel is a window that belongs to an edge of the screen. Menus and tooltips it opens may be larger than itself.
+
+```rust,no_run
+use hayai::*;
+
+fn main() {
+    let bar = Panel { edges: Edges::TOP_BAR, reserve: Reserve::Own, ..Default::default() };
+    run(WindowOptions { height: 32, kind: WindowKind::Panel(bar), ..Default::default() }, || {
+        row().fill().pad(12.0, 0.0).align(Align::Center).child(text("Hello from the top"))
+    });
+}
+```
+
+`level` puts it behind or above windows, `keys` says when it gets the keyboard, `click_through` lets clicks pass, `screen` picks one of
+`screens()`. `examples/panel.rs` has a bar, a launcher and a notice. It needs a desktop with layer shell (not GNOME) or X11; elsewhere it is a
+normal window.
+
 ## 6. Finished components
 
 You can make everything yourself, but need not. `hayai::kit` has buttons, fields, switches, sliders, choices and more, in several looks:
@@ -331,6 +350,9 @@ name = "Notes"
 id = "ch.example.notes"      # the same as the window's app_id
 icon = "assets/icon"         # icon-256.png and icon-512.png
 ```
+
+On Linux an app uses Wayland, or X11 where there is no Wayland; `HAYAI_PLATFORM=x11` makes it use X11 anyway. An app that does not need X11
+can leave it out with the feature `x11`.
 
 Before you give it away: use it with only the keyboard, call `assert_accessible()` in a test, make the window tiny and huge, and switch your desktop to light.
 

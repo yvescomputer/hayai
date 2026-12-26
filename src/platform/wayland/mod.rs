@@ -13,19 +13,18 @@ mod screens;
 mod window;
 
 use crate::{
-    app::{AppEvent, Wake, WindowKind, WindowOptions},
+    app::{AppEvent, WindowOptions},
     driver::{Driver, renderers::StandIn},
     input::{Input, PointerButton},
-    platform::linux_portal,
+    platform::{linux_data::{Payload, Want}, linux_frame::TitleBar, linux_keys::Keys, linux_loop::{WakeFd, clip, in_order}, linux_portal},
     render::{Renderer, soft::Soft, vulkan::Gpu},
     scene::{Request, WindowId},
 };
-use data::{Data, Payload, Want};
+use data::Data;
 use screens::Screen;
 use std::{
-    ffi::c_void,
     os::fd::{AsFd, AsRawFd},
-    sync::mpsc::{Sender, SyncSender},
+    sync::mpsc::Sender,
     time::{Duration, Instant},
 };
 use wayland_client::{
@@ -54,7 +53,7 @@ use wayland_protocols::{
     },
 };
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1;
-use window::{For, TitleBar, Win};
+use window::{For, Win};
 
 type Qh = QueueHandle<State>;
 
@@ -120,28 +119,9 @@ struct State {
     raw_fingers: Vec<super::touch::Raw>,
     title_bar: TitleBar,
     cursors: cursor::Cursors,
-    keys: keyboard::Keys,
+    keys: Keys,
     ime: ime::Method,
     data: Data,
-}
-
-/// Wakes the loop from another thread.
-struct WakeFd(i32);
-impl WakeFd {
-    fn new() -> Self {
-        WakeFd(unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) })
-    }
-    fn handle(&self) -> Wake {
-        let fd = self.0;
-        Wake::new(move || {
-            let one = 1u64;
-            unsafe { libc::write(fd, &one as *const u64 as *const c_void, 8) };
-        })
-    }
-    fn clear(&self) {
-        let mut n = 0u64;
-        unsafe { libc::read(self.0, &mut n as *mut u64 as *mut c_void, 8) };
-    }
 }
 
 impl State {
@@ -149,28 +129,6 @@ impl State {
         if let Some(id) = id {
             self.events.push((id, ev));
         }
-    }
-
-    /// Does what the app asked for, or puts it off: a popup waits until its parent is on screen, and everything
-    /// that is asked of the popup waits with it.
-    fn order(&mut self, driver: &mut Driver, r: Request, later: &mut Vec<Request>) {
-        let waits = |id: WindowId| later.iter().any(|l| matches!(l, Request::Open(w, _) if *w == id));
-        match &r {
-            Request::Close(id) => {
-                // The windows that go with it, or go without ever having been there.
-                let mut gone = vec![*id];
-                while let Some(i) = later.iter().position(|l| matches!(l, Request::Open(w, o) if gone.contains(w) || matches!(o.kind, WindowKind::Popup { parent, .. } if gone.contains(&parent)))) {
-                    let Request::Open(w, _) = later.remove(i) else { unreachable!() };
-                    later.retain(|l| l.window() != Some(w));
-                    gone.push(w);
-                    _ = self.app.send(AppEvent::Closed(w));
-                }
-            }
-            Request::Open(_, WindowOptions { kind: WindowKind::Popup { parent, .. }, .. }) if waits(*parent) => return later.push(r),
-            _ if r.window().is_some_and(waits) => return later.push(r),
-            _ => {}
-        }
-        later.extend(self.request(driver, r));
     }
 
     /// Does what the app asked for. Returns what has to wait.
@@ -222,10 +180,7 @@ impl State {
     }
 }
 
-pub(crate) fn run(mut driver: Driver, opts: WindowOptions, wake_out: SyncSender<Wake>) -> Result<(), String> {
-    let wake = WakeFd::new();
-    _ = wake_out.send(wake.handle());
-    let conn = Connection::connect_to_env().map_err(|e| format!("no Wayland display: {e}"))?;
+pub(super) fn run(mut driver: Driver, opts: WindowOptions, wake: WakeFd, conn: Connection) -> Result<(), String> {
     driver.step("connected");
     let (globals, mut queue) = registry_queue_init::<State>(&conn).map_err(|e| e.to_string())?;
     driver.step("desktop known");
@@ -263,7 +218,7 @@ pub(crate) fn run(mut driver: Driver, opts: WindowOptions, wake_out: SyncSender<
         screens: vec![], screens_changed: false, closing: vec![], pointer: None, keyboard: None, touch: None, shape: None, pinch: None,
         pinch_scale: 1.0, pointer_in: None, keys_in: None, focus_told: None, pointer_serial: 0, press_serial: 0, serial: 0, pointer_at: (0.0, 0.0),
         held: vec![], on_edge: None, axis: Default::default(), fingers: Default::default(), raw_fingers: vec![],
-        title_bar: Default::default(), cursors: Default::default(), keys: keyboard::Keys::new(wake.handle()), ime, data,
+        title_bar: Default::default(), cursors: Default::default(), keys: Keys::new(wake.handle()), ime, data,
     };
     globals.contents().with_list(|l| l.iter().filter(|g| g.interface == "wl_output").for_each(|g| st.screen_added(globals.registry(), g.name, g.version)));
     let soft = st.g.shm.clone().map(|shm| {
@@ -329,7 +284,9 @@ pub(crate) fn run(mut driver: Driver, opts: WindowOptions, wake_out: SyncSender<
         }
         st.settle(&mut driver)?;
         for r in std::mem::take(&mut later).into_iter().chain(driver.pump()?) {
-            st.order(&mut driver, r, &mut later);
+            if let Some(r) = in_order(r, &mut later, &st.app) {
+                later.extend(st.request(&mut driver, r));
+            }
         }
         // The app may have changed sizes or the background.
         st.settle(&mut driver)?;
@@ -371,11 +328,6 @@ pub(crate) fn run(mut driver: Driver, opts: WindowOptions, wake_out: SyncSender<
 
 /// Desktops cut off apps that send longer messages than 4 KB.
 const MOST_TEXT: usize = 4000;
-
-/// The beginning of `s`, at most `most` bytes.
-fn clip(s: &str, most: usize) -> &str {
-    &s[..(0..=s.len().min(most)).rev().find(|i| s.is_char_boundary(*i)).unwrap_or(0)]
-}
 
 /// Text as the protocol can carry it: not too long, and without zeros, which end a text there.
 fn wire(s: &str) -> String {

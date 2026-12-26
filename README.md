@@ -28,6 +28,7 @@ cargo run --release --example gallery            # all components; add hayai, om
 cargo run --release --example demo               # 100,000 rows under glass
 cargo run --release --example layout             # lists, tables, menus, gestures, motion
 cargo run --release --example graphics           # pictures, paths, shaders, blending
+cargo run --release --example panel              # a bar, a launcher and a notice (Linux)
 cargo run --release --example editor -- <file>   # code editor; a 100 MB file opens at once
 cargo run --release -p hayai-notes --example many /tmp/notes 10000   # makes sample notes ...
 cargo run --release -p hayai-notes /tmp/notes                        # ... for the notes app
@@ -44,6 +45,7 @@ cargo run --release -p hayai-notes /tmp/notes                        # ... for t
 - **Text.** Unicode line breaking, right-to-left, fallback fonts, rich text, Markdown, fields, an editor for huge files, input methods.
 - **Layout.** Flex, grid, wrapping, sticky, virtual lists and tables of any length, split panes, drag and drop.
 - **Desktop.** Several windows, popups, clipboard, files dropped in, dialogs, notifications, keyboard layouts, shortcuts.
+- **Panels** on Linux: bars, docks, wallpapers and overlays that windows make room for, on Wayland desktops with layer shell and on X11.
 - **Accessibility.** Own AT-SPI support on Linux, AccessKit on macOS and Windows, keyboard use everywhere.
 - **Tools** (`cargo install --path tools/hayai`): `hayai new`, `hayai dev` (live reload in about 0.2 s, keeps state; Linux),
   `hayai build`, `hayai doctor`. Ctrl+Shift+I opens the inspector and profiler in development builds.
@@ -95,8 +97,10 @@ Read them fairly:
 
 ## Where it has been tested
 
-- **Linux:** private Sway and Hyprland desktops with real input through the desktop's protocols, one NVIDIA card. Not yet: AMD, Intel, GNOME, KDE,
-  a real touch screen, a real input method service.
+- **Linux, Wayland:** private Sway and Hyprland desktops with real input through the desktop's protocols, one NVIDIA card. Not yet: AMD, Intel,
+  GNOME, KDE, a real touch screen, a real input method service.
+- **Linux, X11:** Xwayland with Openbox, picom and fcitx5, and a server without most extensions. Not yet: Xorg on a real screen, other window
+  managers, dragging to and from apps that are not made with Hayai.
 - **macOS:** all tests pass on a real Mac (M6, macOS 27), and the Mac look, Liquid Glass, light and dark, and idling were checked there with
   `bench/mac/run.sh`. Its screen was locked, so smoothness, latency and a real trackpad are still to be judged by eye.
 - **Windows:** only in Wine. Mica, acrylic, snap layouts, touch and input methods have never been seen working on a real PC.
@@ -106,7 +110,7 @@ Not there: spell checking, hyphenation dictionaries, word breaking for Thai and 
 
 ## Working on it
 
-`cargo test --workspace`, `bench/guard.sh`, `bench/desk.sh bench/check.sh` (GPU validation), `bench/platform.sh`, `bench/edit.sh`, `bench/a11y.sh`,
+`cargo test --workspace`, `bench/guard.sh`, `bench/desk.sh bench/check.sh` (GPU validation), `bench/platform.sh` (also with `PLATFORM_ON=hyprland` and `x11`), `bench/edit.sh`, `bench/a11y.sh`,
 `bench/torture.sh`. They use a private desktop, so nothing shows up on yours. `bench/compare.sh <scene>` needs GPUI
 (`bench/gpui`, Rust 1.100: `RUSTUP_HOME=~/.cache/hayai-dev/rustup rustup run 1.100.0-x86_64-unknown-linux-gnu cargo build --release`)
 and Electron (`npm install` in `bench/electron`). Run `shaders/build.sh` after editing a shader, `--profile fast` for quick builds.

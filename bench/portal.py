@@ -41,7 +41,7 @@ class Portal(dbus.service.Object):
 
     def choose(self, what, parent, title, options, sender):
         o = {k: (v if k != "filters" else [(n, [tuple(p) for p in ps]) for n, ps in v]) for k, v in options.items()}
-        say(what, "parent" if parent.startswith("wayland:") and len(parent) > 8 else "no-parent", title, sorted((str(k), str(v)) for k, v in o.items() if k != "handle_token"))
+        say(what, "parent" if parent.startswith(("wayland:", "x11:")) and len(parent) > 8 else "no-parent", title, sorted((str(k), str(v)) for k, v in o.items() if k != "handle_token"))
         path = "/org/freedesktop/portal/desktop/request/%s/%s" % (sender[1:].replace(".", "_"), options["handle_token"])
         r = Request(bus, path)
         uris = dbus.Array(["file:///tmp/a%20b.png", "file:///tmp/%C3%BC.png"], signature="s")

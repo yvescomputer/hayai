@@ -1,6 +1,6 @@
 #!/bin/bash
 # Checks the Linux platform from outside: typing, clipboard, input method, dragging, popups, windows, desktop services.
-# usage: bench/platform.sh [part...]     With PLATFORM_ON=hyprland in Hyprland instead of Sway. Runs in a private desktop with a private message bus. Needs
+# usage: bench/platform.sh [part...]     With PLATFORM_ON=hyprland in Hyprland instead of Sway, with x11 on an X server with Openbox. Runs in a private desktop with a private message bus. Needs
 #   cargo build --profile fast --example platform --example trouble; (cd bench/drive && cargo build --release)
 cd "$(dirname "$(realpath "$0")")/.."
 if [ -z "$PLATFORM_INSIDE" ]; then
@@ -13,7 +13,16 @@ if [ -z "$PLATFORM_INSIDE" ]; then
   export PLATFORM_INSIDE=$T PATH=$T/bin:$PATH REAL_HOME=$HOME HOME=$T/home DBUS_SESSION_BUS_ADDRESS=unix:path=$T/bus XCURSOR_PATH=${XCURSOR_PATH:-/usr/share/icons}
   unset XDG_STATE_HOME XDG_ACTIVATION_TOKEN
   dbus-daemon --config-file=$T/bus.conf --nofork & B=$!
-  if [ "$PLATFORM_ON" = hyprland ]; then HYPR_BUS=$DBUS_SESSION_BUS_ADDRESS bench/desk.sh bench/hypr.sh "$0" "$@"; else bench/desk.sh "$0" "$@"; fi; R=$?
+  if [ "$PLATFORM_ON" = x11 ]; then
+    # Some parts need a server of their own.
+    on() { bench/desk.sh bench/x11.sh "$0" "$@"; }; R=0
+    for p in ${@:-most fingers bare}; do case $p in
+      fingers) X_TOUCH=$T/touch on fingers || R=1;;
+      bare) X_ARGS="-extension RANDR -extension MIT-SHM -extension Present -extension SYNC -extension SHAPE -extension RENDER -extension DRI3" on bare_x || R=1;;
+      most) on || R=1;;
+      *) on $p || R=1;;
+    esac; done; (exit $R)
+  elif [ "$PLATFORM_ON" = hyprland ]; then HYPR_BUS=$DBUS_SESSION_BUS_ADDRESS bench/desk.sh bench/hypr.sh "$0" "$@"; else bench/desk.sh "$0" "$@"; fi; R=$?
   kill $B; wait $B 2>/dev/null; exit $R
 fi
 T=$PLATFORM_INSIDE; L=$T/log; OUT=bench/out; mkdir -p $OUT; FAILED=0
@@ -36,6 +45,22 @@ for c in json.load(sys.stdin): print(c["address"],c["class"],*c["at"],*c["size"]
   place() { [ -n "$4" ] && do_ resize $1 "x = $4, y = $5"; do_ move $1 "x = $2, y = $3"; }
   close_() { do_ close $1; }
   end_desktop() { kill $(pgrep -x Hyprland); } # alone in its box, see hypr.sh
+elif [ "$PLATFORM_ON" = x11 ]; then
+  SW=2560 SH=1440; xwin() { bench/drive/target/release/xwin "$@"; }
+  windows() { xwin list; }; place() { xwin place "$@"; }; close_() { xwin close $1; }; end_desktop() { kill $X_PID; }
+  repeat_() { swaymsg 'input type:keyboard repeat_rate 50' >/dev/null; swaymsg 'input type:keyboard repeat_delay 200' >/dev/null; }
+  # The same words for the clipboard as on Wayland.
+  cat > $T/bin/wl-copy <<'S'
+#!/bin/bash
+s=clipboard; t=UTF8_STRING; while [ $# -gt 0 ]; do case $1 in -p) s=primary;; -t) t=$2; shift;; esac; shift; done
+LD_LIBRARY_PATH=$X_TOOLS/lib exec $X_TOOLS/bin/xclip -i -selection $s -t "$t" >/dev/null 2>&1
+S
+  cat > $T/bin/wl-paste <<'S'
+#!/bin/bash
+s=clipboard; t=UTF8_STRING; while [ $# -gt 0 ]; do case $1 in -p) s=primary;; -t) t=$2; shift;; esac; shift; done
+LD_LIBRARY_PATH=$X_TOOLS/lib exec $X_TOOLS/bin/xclip -o -selection $s -t "$t" 2>/dev/null
+S
+  chmod +x $T/bin/wl-*
 else
   SW=2560 SH=1440
   # id, app, x y w h, title of every window
@@ -123,7 +148,7 @@ windows_() {
   drive "at 579 237" "click" "sleep 300"; sees "fullscreen" 'fullscreen: true'
   drive "at 479 137" "click" "sleep 300"; sees "and back" 'fullscreen: false'
   place $W 100 100 900 600; sleep .2
-  [ "$PLATFORM_ON" = hyprland ] || { swaymsg 'output HEADLESS-1 scale 2' >/dev/null; sleep .3; shot scale2; swaymsg 'output HEADLESS-1 scale 1.5' >/dev/null; }
+  [ -n "$PLATFORM_ON" ] || { swaymsg 'output HEADLESS-1 scale 2' >/dev/null; sleep .3; shot scale2; swaymsg 'output HEADLESS-1 scale 1.5' >/dev/null; }
   stop; start --confirm; close_ $W; sees "asks before closing" 'asked to close'; sleep .2; [ "$(windows | wc -l)" = 1 ]; ok "and stays open" $?; close_ $W; sees "unless told to" ended
 }
 
@@ -145,7 +170,8 @@ frame() {
   read -r _ _ x y w h _ <<< "$(windows)"
   drive "at $((x+300)) $((y+20))" "down" "at $((x+320)) $((y+40))" "sleep 50" "at $((x+400)) $((y+120))" "sleep 50" "up"; sleep .1
   read -r _ _ x2 y2 _ <<< "$(windows)"; [ $x2 -gt $((x+50)) ] && [ $y2 -gt $((y+50)) ]; ok "the title bar moves the window" $? "$x $y -> $x2 $y2"
-  drive "at $((x2+w+2)) $((y2+h/2))" "down" "sleep 80" "at $((x2+w+60)) $((y2+h/2))" "sleep 80" "at $((x2+w+102)) $((y2+h/2))" "sleep 80" "up"; sleep .15
+  local in=2; [ "$PLATFORM_ON" = x11 ] && in=-3 # no margin around the window there
+  drive "at $((x2+w+in)) $((y2+h/2))" "down" "sleep 80" "at $((x2+w+58+in)) $((y2+h/2))" "sleep 80" "at $((x2+w+100+in)) $((y2+h/2))" "sleep 80" "up"; sleep .15
   read -r _ _ x3 y3 w3 h3 _ <<< "$(windows)"; [ $w3 -ge $((w+90)) ] && [ $h3 = $h ]; [ $? = 0 ] || [ "$PLATFORM_ON" = hyprland ]; ok "an edge changes the size (Hyprland does that itself)" $? "$w x $h -> $w3 x $h3"
   drive "at $((x3+w3-21)) $((y3+20))" "sleep 500" & sleep .4; shot frame-hover; wait $!
   drive "at $((x3+w3-21)) $((y3+20))" "click"; sees "its close button ends the app" 'ended'; wait $P; ok "without an error" $?
@@ -171,18 +197,22 @@ desktop() {
 }
 
 # No desktop offers a way to play a touch screen, so the go-between does.
+finger() { local l; for l in "$@"; do case $l in down*|move*) set -- $l; echo "$1 $2 $(($3+o)) $(($4+o))";; *) echo "$l";; esac; done > $T/touch; }
 fingers() {
-  mkfifo $T/touch; python3 bench/wl_proxy.py $T/fingers "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" touch=$T/touch & X=$!
-  while [ ! -S $T/fingers ]; do sleep .02; done
+  local o=0; if [ "$PLATFORM_ON" = x11 ]; then X= o=100; else # there it is the whole desktop that is touched
+   
+    mkfifo $T/touch; python3 bench/wl_proxy.py $T/fingers "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" touch=$T/touch & X=$!
+    while [ ! -S $T/fingers ]; do sleep .02; done
+  fi
   : > $L; WAYLAND_DISPLAY=$T/fingers app >> $L 2>&1 & P=$!; W=$(wait_window); put $W 100 100 760 520; sleep .3
-  printf 'down 0 150 85\nsleep 40\nup 0\n' > $T/touch; sees "a tap is a click" 'down Left 150 85'
-  fresh; printf 'down 0 600 450\nsleep 700\nup 0\n' > $T/touch; sees "holding still is a right click" 'down Right 600 450'
-  fresh; printf 'down 0 55 137\nsleep 40\nup 0\nsleep 300\n' > $T/touch; sleep .5; printf 'down 0 700 450\nsleep 30\nup 0\n' > $T/touch; sees "a tap elsewhere closes a menu" 'popup 1 closed'
+  finger "down 0 150 85" "sleep 40" "up 0"; sees "a tap is a click" 'down Left 150 85'
+  fresh; finger "down 0 600 450" "sleep 700" "up 0"; sees "holding still is a right click" 'down Right 600 450'
+  fresh; finger "down 0 55 137" "sleep 40" "up 0" "sleep 300"; sleep .5; finger "down 0 700 450" "sleep 30" "up 0"; sees "a tap elsewhere closes a menu" 'popup 1 closed'
   drive "at 400 500"; fresh; printf 'pinch 1.25 1.5\n' > $T/touch; sees "two fingers on a touchpad" 'pinch 1.25'
   fresh; { echo "down 0 500 400"; echo "down 1 600 400"; for i in 10 20 30 40 50; do echo "move 0 $((500-i)) 400"; echo "move 1 $((600+i)) 400"; echo "sleep 8"; done; echo "up 0"; echo "up 1"; } > $T/touch
   sees "two fingers on the screen" 'pinch 1.[0-9]'
-  fresh; printf 'down 0 500 400\nmove 0 480 400\ncancel\ndown 0 150 85\nsleep 20\nup 0\n' > $T/touch; sees "goes on when the desktop takes the fingers" 'down Left 150 85'
-  stop; kill $X; wait $X 2>/dev/null; rm $T/touch
+  fresh; finger "down 0 500 400" "move 0 480 400" cancel "down 0 150 85" "sleep 20" "up 0"; sees "goes on when the desktop takes the fingers" 'down Left 150 85'
+  stop; [ -z "$X" ] || { kill $X; wait $X 2>/dev/null; rm $T/touch; }
 }
 
 # A desktop that can do little: everything optional is missing.
@@ -308,7 +338,8 @@ desks() {
 
 # Panels: what the desktop says is where. name level x y w h
 panels_() {
-  if [ "$PLATFORM_ON" = hyprland ]; then hyprctl layers -j | python3 -c '
+  if [ "$PLATFORM_ON" = x11 ]; then xwin panels
+  elif [ "$PLATFORM_ON" = hyprland ]; then hyprctl layers -j | python3 -c '
 import json,sys
 for m,v in json.load(sys.stdin).items():
     for l,all in v["levels"].items():
@@ -321,7 +352,7 @@ p=np.frombuffer(f.read(),np.uint8).reshape(h,w,3); s=w/int(sys.argv[1]); seen=(p
 seen[int(70*s):int(700*s),int(60*s):int(900*s)]=False
 if seen.any(): y,x=np.where(seen.any(1))[0],np.where(seen.any(0))[0]; print("hayai-trouble",*(round(v/s) for v in (x[0],y[0],x[-1]+1-x[0],y[-1]+1-y[0])))' $SW; fi; }
 # Where windows may be: x y w h
-room() { if [ "$PLATFORM_ON" = hyprland ]; then hyprctl monitors -j | python3 -c '
+room() { if [ "$PLATFORM_ON" = x11 ]; then xwin area; elif [ "$PLATFORM_ON" = hyprland ]; then hyprctl monitors -j | python3 -c '
 import json,sys
 m=json.load(sys.stdin)[0]; l,t,r,b=m["reserved"]; print(l,t,round(m["width"]/m["scale"])-l-r,round(m["height"]/m["scale"])-t-b)'
   else swaymsg -t get_workspaces | python3 -c 'import json,sys; r=json.load(sys.stdin)[0]["rect"]; print(r["x"],r["y"],r["width"],r["height"])'; fi; }
@@ -341,17 +372,65 @@ panels() {
   order "panel 300 200 - none always overlay"; n=$(sed -n 's/^panel //p' $L); is "in the middle" panels_ "hayai-trouble overlay $(((SW-300)/2)) $(((SH-200)/2)) 300 200"
   fresh; drive "press b"; sees "takes the keyboard without a click" "^$n key Char\\('b'\\) down=true"; order "close $n"; drive "at 700 400" "click" "press c"; sees "and gives it back" "^0 key Char\\('c'\\) down=true"
   order "panel 300 200 - none never overlay - through"; n=$(sed -n 's/^panel //p' $L); fresh; drive "at $((SW/2)) $((SH/2))" "click"; sleep .2; never "clicks go through it" "^$n "; order "close $n"
-  [ "$PLATFORM_ON" = hyprland ] || { fresh; swaymsg create_output >/dev/null; sees "a new screen" 'screens .*HEADLESS-2'; swaymsg output HEADLESS-2 unplug >/dev/null; sleep .2; }
+  [ -n "$PLATFORM_ON" ] || { fresh; swaymsg create_output >/dev/null; sees "a new screen" 'screens .*HEADLESS-2'; swaymsg output HEADLESS-2 unplug >/dev/null; sleep .2; }
   order "panel 300 40 trl own"; tell "close 0"; sleep .3; order "title 9 x"; is "a panel lives without a window" panels_ "hayai-trouble top 0 0 $SW 40"
-  if [ "$PLATFORM_ON" = hyprland ]; then
+  if [ "$PLATFORM_ON" = x11 ]; then
+    # One screen that says it is two.
+    fresh; { xrandr --setmonitor left 1280/300x1440/300+0+0 XWAYLAND0; xrandr --setmonitor right 1280/300x1440/300+1280+0 none; } >/dev/null 2>&1; sleep .2
+    is "stays on its own" panels_ "hayai-trouble top 0 0 1280 40"
+    fresh; tell "panel 300 40 trl own never top right"; sees "one on another screen" '^panel'; is "is there" panels_ "$(printf 'hayai-trouble top 0 0 1280 40\nhayai-trouble top 1280 0 1280 40')"
+    xrandr --delmonitor right 2>/dev/null; sees "goes with it" 'closed'; xrandr --delmonitor left 2>/dev/null; is "and the other one has it all" panels_ "hayai-trouble top 0 0 $SW 40"
+  elif [ "$PLATFORM_ON" = hyprland ]; then
     local one; one=$(hyprctl monitors -j | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["name"])'); hyprctl output create headless desk-2 >/dev/null; scale_ desk-2 2560x0 1; sleep .3
     fresh; tell "panel 300 40 trl own never top desk-2"; sees "one on another screen" '^panel'; is "is there" "panels_" "$(printf 'hayai-trouble top 0 0 2048 40\nhayai-trouble top 2560 0 1920 40')"
     hyprctl output remove desk-2 >/dev/null; sees "goes with it" 'closed'
-  else
+  elif [ -z "$PLATFORM_ON" ]; then
     swaymsg create_output >/dev/null; sleep .3; swaymsg output HEADLESS-1 disable >/dev/null; sleep .4; swaymsg output HEADLESS-1 enable >/dev/null; sleep .4; swaymsg output HEADLESS-3 unplug >/dev/null; sleep .2
     is "outlives its screen" room "$(swaymsg -t get_outputs | python3 -c 'import json,sys; r=json.load(sys.stdin)[0]["rect"]; print(r["x"],r["y"]+40,r["width"],r["height"]-40)')"
   fi
   alive "still runs"; calm
+}
+
+# ---- What only X11 does. ----
+
+# A real input method, with nothing of the user's: its own bus, home and settings.
+xim_() {
+  local f=$HOME/.config/fcitx5; mkdir -p $f; printf '[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=pinyin\n[Groups/0/Items/0]\nName=pinyin\n[GroupOrder]\n0=Default\n' > $f/profile
+  mkdir -p $f/conf; echo "UseOnTheSpot=$1" > $f/conf/xim.conf; printf '[Behavior]\nActiveByDefault=True\n' > $f/config
+  env -u WAYLAND_DISPLAY fcitx5 --disable=all --enable=xcb,xim,pinyin,punctuation,classicui > $T/fcitx 2>&1 & M=$!
+  for i in $(seq 60); do xprop -root XIM_SERVERS 2>/dev/null | grep -q fcitx && break; sleep .05; done
+  export XMODIFIERS=@im=fcitx; start; unset XMODIFIERS
+  drive "layout us" "at 250 185" "click" "sleep 200" "type nihao" "sleep 400" & D=$!; sleep .8; shot xim; wait $D
+  if [ $1 = True ]; then sees "shows what is being composed" 'preedit "ni ?hao"'; else never "lets it show what is being composed" 'preedit "'; fi
+  drive "layout us" "press space" "sleep 100"; sees "commits it" 'one = "你好"'; fresh
+  drive "layout us" "press ctrl+k" "press esc" "sleep 50"; sees "leaves other keys to the app" 'key Char\(.k.\) None ctrl=true'; sees "with names, too" 'key Escape'
+  fresh; drive "layout us" "type wo" "press space" "press enter" "type wo" "press space" "press enter"; sees "keeps the order" 'one = "你好我'; [ "$(grep -oE 'one =|key Enter .*down=true' $L | cut -c1-7 | tr '\n' ' ')" = "one = key Ent one = key Ent " ]; ok "of keys, too" $? "$(tail -8 $L)"
+  kill $M; wait $M 2>/dev/null; sleep .1; fresh; drive "layout us" "press x"; sees "types on without it" 'one = ".*x"'; [ $(grep -c "one =" $L) = 1 ]; ok "and nothing twice" $?
+  stop
+}
+xim() { xim_ True; xim_ False; }
+
+compositor() {
+  export HAYAI_DECORATIONS=client; : > $L; app >> $L 2>&1 & P=$!; W=$(wait_window); unset HAYAI_DECORATIONS; put $W 100 100; sleep .2
+  read -r _ _ _ _ w h _ <<< "$(windows)"; sees "no round corners without a compositor" 'tiled: \[true, true, true, true\], needs_frame: true'
+  fresh; LD_LIBRARY_PATH=$X_TOOLS/lib $X_TOOLS/bin/picom --config /dev/null --backend xrender > $T/picom 2>&1 & M=$!
+  sees "one starts" 'tiled: \[false, false, false, false\]'; sleep .3; shot compositor; read -r _ _ _ _ w2 h2 _ <<< "$(windows)"; [ ${w2:-0} -gt $((w+10)) ]; ok "then there is room for a shadow" $? "$w x $h -> $w2 x $h2"
+  xprop -id $W _GTK_FRAME_EXTENTS | grep -qE '= [1-9]'; ok "which the window manager knows about" $?
+  fresh; kill $M; wait $M 2>/dev/null; sees "and it ends" 'tiled: \[true, true, true, true\]'; sleep .2; read -r _ _ _ _ w3 h3 _ <<< "$(windows)"; [ "$w3 $h3" = "$w $h" ]; ok "and all is as before" $? "$w3 x $h3"
+  stop
+}
+
+scaled() {
+  xwin dpi 144; : > $L; app >> $L 2>&1 & P=$!; W=$(wait_window); sleep .3; read -r _ _ _ _ w h _ <<< "$(windows)"; [ "$w $h" = "1140 780" ]; ok "a window at 1.5x" $? "$w x $h"
+  put $W 100 100; drive "at 325 227" "click"; sees "and clicks in it" 'down Left 150 85'; drive "at 183 307" "click" "sleep 200"; shot scaled; drive "press esc"; sees "and menus" 'popup 1 closed'
+  xwin dpi 192; sleep .4; read -r _ _ _ _ w h _ <<< "$(windows)"; [ "$w $h" = "1520 1040" ]; ok "follows a change" $? "$w x $h"; xwin dpi 96; stop
+}
+
+# A server that can do little.
+bare_x() {
+  : > $L; app >> $L 2>&1 & P=$!; W=$(wait_window); put $W 100 100 760 520; sleep .3; sees "comes up" 'active: true'
+  drive "layout ch" "at 250 185" "click" "key 30 13 18" "sleep 300" & sleep .7; shot bare; wait $!; sees "typing" 'one = "aê"'
+  drive "at 155 237" "click" "sleep 250" "at 200 290" "click"; sees "menus" 'menu'; kill -0 $P; ok "still runs" $?; stop
 }
 
 # Last: takes the desktop away.
@@ -362,6 +441,8 @@ lost() {
 
 # A mouse and a keyboard that stay, as on a real PC, whatever the player does.
 bench/drive/target/release/drive "layout us" "sleep 1000000" & KEEP=$!; sleep .3
-for p in ${@:-typing clipboard method popups windows_ dragging frame desktop fingers bare crashes oddities early flood families storm desks panels lost}; do echo "$p"; $p; done
+ALL="typing clipboard method popups windows_ dragging frame desktop fingers bare crashes oddities early flood families storm desks panels lost"
+[ "$PLATFORM_ON" != x11 ] || ALL="typing clipboard popups windows_ dragging frame desktop xim compositor scaled crashes oddities early flood families storm panels lost"
+for p in ${@:-$ALL}; do echo "$p"; $p; done
 kill $KEEP 2>/dev/null; wait $KEEP 2>/dev/null
 [ $FAILED = 0 ] && echo "all fine" || { echo "something failed"; exit 1; }

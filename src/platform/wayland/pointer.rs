@@ -6,9 +6,6 @@ use std::time::Instant;
 use wayland_client::{Connection, Dispatch, Proxy, WEnum, delegate_noop, protocol::{wl_pointer, wl_seat, wl_touch}};
 use wayland_protocols::wp::pointer_gestures::zv1::client::{zwp_pointer_gesture_pinch_v1 as pinch, zwp_pointer_gestures_v1 as gestures};
 
-/// How far one step of a mouse wheel scrolls.
-const NOTCH: f32 = 90.0;
-
 /// What one pointer event group says about scrolling.
 #[derive(Default)]
 pub(super) struct Axis {

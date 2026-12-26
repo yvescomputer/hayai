@@ -6,6 +6,7 @@ publish = false
 [workspace]
 [dependencies]
 libc = "0.2"
+x11rb = "0.14"
 wayland-client = "0.31"
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }

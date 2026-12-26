@@ -366,6 +366,13 @@ unsafe fn open_one(instance: &ash::Instance, phys: vk::PhysicalDevice, props: vk
 impl Gpu {
     /// Needs no window, so it runs while the window is still being opened.
     pub fn new() -> R<Gpu> {
+        Gpu::with(if cfg!(target_os = "windows") { khr::win32_surface::NAME } else { khr::wayland_surface::NAME })
+    }
+    #[cfg(all(target_os = "linux", feature = "x11"))]
+    pub fn for_x11() -> R<Gpu> {
+        Gpu::with(khr::xcb_surface::NAME)
+    }
+    fn with(platform: &std::ffi::CStr) -> R<Gpu> {
         let started = Instant::now();
         let trace = std::env::var_os("HAYAI_TRACE").is_some();
         let step = |what: &str| {
@@ -376,7 +383,6 @@ impl Gpu {
         unsafe {
             let entry = ash::Entry::load().map_err(|e| format!("Vulkan is not installed: {e}"))?;
             let app = vk::ApplicationInfo::default().application_name(c"hayai").api_version(vk::API_VERSION_1_3);
-            let platform = if cfg!(target_os = "windows") { khr::win32_surface::NAME } else { khr::wayland_surface::NAME };
             let ext = [khr::surface::NAME.as_ptr(), platform.as_ptr()];
             let mut layers = vec![];
             if std::env::var_os("HAYAI_VALIDATE").is_some() {
@@ -715,6 +721,10 @@ impl Gpu {
                     let info = vk::WaylandSurfaceCreateInfoKHR::default().display(display as *mut _).surface(surface as *mut _);
                     f.create_wayland_surface(&info, None).map_err(e("window surface"))?
                 }
+                RawWindow::Xcb { connection, window, .. } => {
+                    let f = khr::xcb_surface::Instance::new(&self._entry, &self.instance);
+                    f.create_xcb_surface(&vk::XcbSurfaceCreateInfoKHR::default().connection(connection as *mut _).window(window), None).map_err(e("window surface"))?
+                }
                 RawWindow::Win32 { hinstance, hwnd, .. } => {
                     let f = khr::win32_surface::Instance::new(&self._entry, &self.instance);
                     let info = vk::Win32SurfaceCreateInfoKHR::default().hinstance(hinstance as _).hwnd(hwnd as _);
@@ -722,7 +732,7 @@ impl Gpu {
                 }
                 _ => return Err("Vulkan cannot draw to this kind of window".into()),
             };
-            let see_through = matches!(raw, RawWindow::Wayland { see_through: true, .. });
+            let see_through = matches!(raw, RawWindow::Wayland { see_through: true, .. } | RawWindow::Xcb { see_through: true, .. });
             let mut t = Target { surface, see_through, ..Target::default() };
             let ready = match self.surface_fn.get_physical_device_surface_support(self.phys, self.family, surface) {
                 Ok(true) => self.resize_target(&mut t, w, h),
@@ -822,11 +832,16 @@ impl Gpu {
             let can = |a| caps.supported_composite_alpha.contains(a);
             let alpha = if can(vk::CompositeAlphaFlagsKHR::OPAQUE) && !(t.see_through && can(vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED)) {
                 vk::CompositeAlphaFlagsKHR::OPAQUE
-            } else {
+            } else if can(vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED) {
                 vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED
+            } else {
+                // Then the window itself says whether it is see-through.
+                vk::CompositeAlphaFlagsKHR::INHERIT
             };
             t.readable = caps.supported_usage_flags.contains(vk::ImageUsageFlags::SAMPLED);
-            t.extent = vk::Extent2D { width: w.max(1), height: h.max(1) };
+            // X11 and Windows know the size themselves, and may be ahead of what this window has heard so far.
+            let (min, max) = (caps.min_image_extent, caps.max_image_extent);
+            t.extent = vk::Extent2D { width: w.max(1).min(max.width).max(min.width), height: h.max(1).min(max.height).max(min.height) };
             let max = if caps.max_image_count == 0 { u32::MAX } else { caps.max_image_count };
             let mut usage = vk::ImageUsageFlags::COLOR_ATTACHMENT;
             if t.readable {

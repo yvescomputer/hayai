@@ -1488,7 +1488,7 @@ fn touch(t: &mut [f32; 4], b: [f32; 4], s: Scissor) {
 }
 
 fn clear_color(raw: RawWindow, c: Color) -> [f32; 4] {
-    let c = if matches!(raw, RawWindow::Wayland { frosted: true, .. }) && c.f()[3] >= 1.0 { c.a(0.72) } else { c };
+    let c = if matches!(raw, RawWindow::Wayland { frosted: true, .. } | RawWindow::Xcb { frosted: true, .. }) && c.f()[3] >= 1.0 { c.a(0.72) } else { c };
     let c = c.f();
     [c[0] * c[3], c[1] * c[3], c[2] * c[3], c[3]]
 }

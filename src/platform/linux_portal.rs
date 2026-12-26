@@ -25,7 +25,7 @@ pub(crate) fn file_dialog(d: FileDialog, done: Chosen) {
     request(Request::Export(d.window, tx));
     helper(move || {
         // Without the window's name the dialog still works, it just does not stay with the window.
-        let parent = rx.recv_timeout(Duration::from_secs(1)).map(|h| format!("wayland:{h}")).unwrap_or_default();
+        let parent = rx.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
         done(choose(&d, &parent).unwrap_or_else(|e| {
             eprintln!("hayai: file dialog: {e}");
             vec![]

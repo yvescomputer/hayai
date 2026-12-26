@@ -21,6 +21,16 @@ pub(crate) type OnClick = Box<dyn FnOnce(Option<Clicked>) + Send>;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 pub(crate) mod glibc;
 #[cfg(target_os = "linux")]
+mod linux_cursor;
+#[cfg(target_os = "linux")]
+mod linux_data;
+#[cfg(target_os = "linux")]
+mod linux_frame;
+#[cfg(target_os = "linux")]
+mod linux_keys;
+#[cfg(target_os = "linux")]
+mod linux_loop;
+#[cfg(target_os = "linux")]
 mod linux_portal;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux_sched;
@@ -32,8 +42,10 @@ mod linux_watch;
 pub(crate) mod linux_dbus;
 #[cfg(target_os = "linux")]
 mod wayland;
+#[cfg(all(target_os = "linux", feature = "x11"))]
+mod x11;
 #[cfg(target_os = "linux")]
-pub(crate) use {linux_portal::{file_dialog, last_words, notify}, linux_prefs::preferences, linux_watch::watch, wayland::run};
+pub(crate) use {linux_portal::{file_dialog, last_words, notify}, linux_prefs::preferences, linux_watch::watch, linux_loop::run};
 
 #[cfg(any(target_os = "linux", windows))]
 mod touch;

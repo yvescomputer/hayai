@@ -232,6 +232,8 @@ pub enum RawWindow {
     /// `see_through`: parts of the window may let the desktop show. `frosted`: it blurs what is behind, so the
     /// background is only a tint. `crops`: the platform asks `Driver::roomy` and then shows only a part of the picture.
     Wayland { display: *mut c_void, surface: *mut c_void, see_through: bool, frosted: bool, crops: bool },
+    /// `clear`: the window has transparency at all. The others as above.
+    Xcb { connection: *mut c_void, window: u32, clear: bool, see_through: bool, frosted: bool },
     /// A `CAMetalLayer`.
     Metal { layer: *mut c_void },
     Win32 { hinstance: *mut c_void, hwnd: *mut c_void, behind: Behind },

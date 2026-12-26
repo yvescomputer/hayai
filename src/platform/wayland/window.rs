@@ -5,12 +5,12 @@ use crate::{
     app::{AppEvent, Backdrop, Icon, Panel, Place, Side, WindowKind, WindowOptions},
     driver::Driver,
     input::{FRAME_BAR, Input, WindowState},
-    platform::linux_portal,
+    platform::{linux_frame::{drags, edge}, linux_portal},
     render::RawWindow,
     scene::{Cursor, Edge, WindowId, Zone},
     ui::Align,
 };
-use std::{ffi::c_void, sync::mpsc::Sender, time::Instant};
+use std::{ffi::c_void, sync::mpsc::Sender};
 use wayland_client::{
     Connection, Dispatch, Proxy, WEnum, delegate_noop,
     protocol::{wl_output, wl_region, wl_surface},
@@ -148,28 +148,6 @@ impl Win {
             top.set_min_size(w as i32, h as i32 + bar);
         }
     }
-}
-
-/// `inside`: how far the edge reaches into the window. Outside it reaches as far as the window gets input.
-fn edge(x: f32, y: f32, w: f32, h: f32, inside: f32, tiled: [bool; 4]) -> Option<Edge> {
-    const CORNER: f32 = 14.0;
-    let (top, right) = (y < inside && !tiled[0], x >= w - inside && !tiled[1]);
-    let (bottom, left) = (y >= h - inside && !tiled[2], x < inside && !tiled[3]);
-    if !(top || right || bottom || left) {
-        return None;
-    }
-    let (near_top, near_right) = (y < CORNER && !tiled[0], x >= w - CORNER && !tiled[1]);
-    let (near_bottom, near_left) = (y >= h - CORNER && !tiled[2], x < CORNER && !tiled[3]);
-    Some(match (near_top, near_right, near_bottom, near_left) {
-        (true, _, _, true) => Edge::TopLeft,
-        (true, true, ..) => Edge::TopRight,
-        (_, _, true, true) => Edge::BottomLeft,
-        (_, true, true, _) => Edge::BottomRight,
-        _ if top => Edge::Top,
-        _ if right => Edge::Right,
-        _ if bottom => Edge::Bottom,
-        _ => Edge::Left,
-    })
 }
 
 fn raw(conn: &Connection, s: &wl_surface::WlSurface, see_through: bool, frosted: bool, crops: bool) -> RawWindow {
@@ -627,6 +605,7 @@ impl Dispatch<token::XdgActivationTokenV1, For> for State {
 impl Dispatch<exported::ZxdgExportedV2, WindowId> for State {
     fn event(s: &mut Self, _: &exported::ZxdgExportedV2, e: exported::Event, id: &WindowId, _: &Connection, _: &Qh) {
         if let (exported::Event::Handle { handle }, Some(x)) = (e, s.win(*id).and_then(|w| w.exported.as_mut())) {
+            let handle = format!("wayland:{handle}");
             x.2.drain(..).for_each(|t| _ = t.send(handle.clone()));
             x.1 = Some(handle);
         }
@@ -641,23 +620,9 @@ delegate_noop!(State: ignore exporter::ZxdgExporterV2);
 delegate_noop!(State: ignore icon_manager::XdgToplevelIconManagerV1);
 delegate_noop!(State: ignore toplevel_icon::XdgToplevelIconV1);
 
-/// A press in a title bar the app draws: a second one maximises, and moving the pointer moves the window.
-#[derive(Default)]
-pub(super) struct TitleBar {
-    pressed: Option<(WindowId, f32, f32)>,
-    last: Option<(WindowId, Instant)>,
-}
-impl TitleBar {
-    /// Returns whether it had been pressed.
-    pub fn release(&mut self) -> bool {
-        self.pressed.take().is_some()
-    }
-}
-
 impl State {
     fn in_title_bar(&self, id: WindowId, x: f32, y: f32) -> bool {
-        let hit = |z: &&(Zone, [f32; 4])| x >= z.1[0] && y >= z.1[1] && x < z.1[2] && y < z.1[3];
-        self.windows.iter().find(|w| w.id == id).and_then(|w| w.zones.iter().rev().find(hit)).is_some_and(|z| z.0 == Zone::Drag)
+        self.windows.iter().find(|w| w.id == id).is_some_and(|w| drags(&w.zones, x, y))
     }
     /// Returns whether the press belongs to the title bar and not to the app.
     pub(super) fn press_title_bar(&mut self, id: WindowId, (x, y): (f32, f32), left: bool) -> bool {
@@ -668,18 +633,14 @@ impl State {
             self.window_menu(id, x, y);
             return true;
         }
-        let again = self.title_bar.last.take().is_some_and(|(w, t)| w == id && t.elapsed().as_millis() < 400);
-        if again {
+        if self.title_bar.press(id, x, y) {
             self.toggle_maximize(id);
-        } else {
-            self.title_bar = TitleBar { pressed: Some((id, x, y)), last: Some((id, Instant::now())) };
         }
         true
     }
     pub(super) fn drag_title_bar(&mut self, x: f32, y: f32) -> bool {
-        let Some((id, px, py)) = self.title_bar.pressed else { return false };
-        if (x - px).hypot(y - py) > 3.0 {
-            self.title_bar = TitleBar::default();
+        let Some(far) = self.title_bar.drag(x, y) else { return false };
+        if let Some(id) = far {
             self.move_window(id);
         }
         true
@@ -707,15 +668,6 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn edges_and_corners() {
-        let e = |x, y| edge(x, y, 400.0, 300.0, 5.0, [false; 4]);
-        assert_eq!((e(200.0, 150.0), e(200.0, 2.0), e(2.0, 150.0)), (None, Some(Edge::Top), Some(Edge::Left)));
-        assert_eq!((e(3.0, 10.0), e(390.0, 298.0), e(398.0, 2.0)), (Some(Edge::TopLeft), Some(Edge::BottomRight), Some(Edge::TopRight)));
-        // Not where the window touches something.
-        assert_eq!(edge(200.0, 2.0, 400.0, 300.0, 5.0, [true, false, false, false]), None);
-        assert_eq!(edge(2.0, 2.0, 400.0, 300.0, 5.0, [true, false, false, false]), Some(Edge::Left));
-    }
     #[test]
     fn anchors_stay_inside_the_parent() {
         let p = Place { gap: 4.0, ..Default::default() };

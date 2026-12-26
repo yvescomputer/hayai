@@ -108,6 +108,10 @@ pub struct WindowState {
     pub needs_frame: bool,
 }
 
+/// How far one step of a mouse wheel scrolls.
+#[cfg(target_os = "linux")]
+pub(crate) const NOTCH: f32 = 90.0;
+
 /// Height of the title bar Hayai draws where the desktop does not.
 pub(crate) const FRAME_BAR: f32 = 38.0;
 

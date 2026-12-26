@@ -64,6 +64,7 @@ App code never runs on the thread that shows frames. Everything else follows fro
 | `src/render/soft.rs`, `soft/` | the renderer on the CPU: first picture, no GPU, tests |
 | `src/headless.rs` | an app without window and GPU, for counting what things cost |
 | `src/platform/` | one module per windowing system |
+| `src/platform/linux_*.rs` | what Wayland and X11 share: keyboard layouts, cursors, forms of copied data, the frame Hayai draws, D-Bus |
 | `src/platform/glibc.rs`, `linux_sched.rs` | what the C library and drivers keep in memory; how the scheduler treats our threads |
 | `src/dev/` | live reload, inspector, profiler: only with the feature `dev` |
 | `tools/hayai/` | the command line tool `hayai` |
@@ -605,6 +606,8 @@ To keep in mind:
 
 ## Linux
 
+`linux_loop.rs` picks Wayland if it is there, otherwise X11 (see [below](#x11)).
+
 `src/platform/wayland/`: `mod.rs` has the loop, the other files one subject each. Events of the desktop only write into
 `State`; the loop then reads it in a fixed order: input, sizes, what the app asked for, the next frame. What may take
 long runs on helper threads and answers through the wake-up handle or `task::ticket`: keyboard layouts (libxkbcommon, loaded
@@ -643,6 +646,32 @@ To keep in mind:
 * Texts for the desktop go through `wire()`: a zero in one ends the app, more than 4 KB the connection.
 * `src/platform/touch.rs` makes clicks, scrolling and zooming out of fingers, here and on Windows.
 * Tests must not reach the user's services: programs in `bench/desk.sh` find no message bus, `bench/platform.sh` has a message bus of its own, with `bench/portal.py` on it.
+
+### Panels
+
+`WindowKind::Panel` is a layer surface on Wayland and a dock, desktop or notification window with struts on X11. What a panel or a popup opens (menus,
+tooltips, selects) becomes a popup window of its own, since it would not fit (`Win::tight`, `ui/overlay.rs`). A panel for one screen closes with it;
+one without a screen comes back on another. `Request::Panel` changes all but the screen.
+
+### X11
+
+`src/platform/x11/`: `mod.rs` has the loop, in the same order as on Wayland; `window.rs`, `pointer.rs`, `keyboard.rs`, `cursor.rs`, `data.rs` (clipboard,
+dragging), `ime.rs` and `screens.rs` one subject each. libxcb is loaded at run time, so apps start on machines without it.
+
+* Everything inside is in pixels. The scale comes from `HAYAI_SCALE`, the desktop's settings (XSETTINGS) or `Xft.dpi`, is the same on all screens and
+  follows changes.
+* Vulkan drivers read the connection on threads of their own and could take an event from a loop that is about to sleep. So they get a second one
+  (`gpu_line`), and a window has to be known to the server before they hear of it.
+* The next frame is timed with `PresentNotifyMSC`, always one after the last refresh by number: servers answer "the next one" with the current one.
+* Mouse, touchpad and touch come through XInput 2 only. A grab for a menu belongs to one window; `regrab` moves it when menus open and close.
+* `ime.rs` speaks XIM itself. Most input methods do not say when they took a key, only when they have no use for it. A key is never typed twice
+  when they go away, but the last ones may be lost.
+* Large copies come and go in pieces, one step per event. Nothing waits for another app, except up to 0.7 s for a clipboard manager at the end.
+* Without a compositor nothing is see-through: windows lose shadow and round corners, popups are cut into shape. When one starts, windows grow by their shadow.
+* Software pictures go through shared memory (`soft/ximage.rs`), or in messages if the server is elsewhere.
+
+`PLATFORM_ON=x11 bench/platform.sh` tests it, `bench/desk.sh bench/x11.sh <command>` gives a private X desktop. Pitfalls: Xwayland crashes without the
+extensions Composite or XFIXES, and Xlib programs hang when their input method is killed (Openbox did).
 
 ## The notes app
 
