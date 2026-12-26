@@ -44,6 +44,21 @@ fn it_finds_a_place_that_fits() {
 }
 
 #[test]
+fn a_sparse_one_stops_the_pointer_only_where_it_is() {
+    let (n, open) = (signal(0), signal(0));
+    let (mut app, _) = app_with(move |b| col().child(b.on_click(move || n.update(|n| *n += 1))));
+    let button = app.get("button").bounds();
+    let (x, y) = (button.x + button.w / 2.0, button.y + button.h / 2.0);
+    let o = overlay(Anchor::Window).margin(0.0).sparse().stays().motion(None).open(move || {
+        col().size(400.0, 300.0).justify(Justify::End).child(col().h(50.0).on_click(move || open.update(|n| *n += 1)))
+    });
+    app.update();
+    app.click_at(x, y);
+    app.click_at(200.0, 280.0);
+    assert_eq!((n.peek(), open.peek(), o.is_open()), (1, 1, true));
+}
+
+#[test]
 fn it_is_limited_by_the_window_and_scrolls() {
     let (mut app, button) = app_with(|b| col().child(b));
     overlay(button).align(Align::Start).match_width().motion(None).open(|| col().scroll().label("box").child(col().size(30.0, 900.0)));

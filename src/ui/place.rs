@@ -146,6 +146,19 @@ impl Ui {
         self.into(id, x, y)
     }
 
+    /// Which of the elements whose place somebody wants to know have moved, and where to.
+    pub fn moved_to(&mut self) -> Vec<(Signal<Rect>, Rect)> {
+        let mut watched = std::mem::take(&mut self.placed);
+        watched.retain(|w| w.1.alive());
+        let moved = watched.iter_mut().filter_map(|w| {
+            let now = self.bounds(w.0);
+            (std::mem::replace(&mut w.2, now) != now).then_some((w.1, now))
+        });
+        let moved = moved.collect();
+        self.placed = watched;
+        moved
+    }
+
     /// The box around the element in its window.
     pub fn bounds(&self, id: NodeId) -> Rect {
         let r = self.n(id).rect;
@@ -225,6 +238,14 @@ impl El {
     /// Where the element is in its window, in logical pixels, as of the last layout.
     pub fn bounds(self) -> Rect {
         ui(|u| u.bounds(self.0))
+    }
+    /// [`El::bounds`] as a signal, kept up to date while things move and scroll. It is looked up for every change on
+    /// screen, so ask for it where something follows an element, not in every row.
+    pub fn placed(self) -> Signal<Rect> {
+        let now = self.bounds();
+        let s = signal(now);
+        ui(|u| u.placed.push((self.0, s, now)));
+        s
     }
     /// A point in the window, seen from the element's top left corner, whatever is scrolled, zoomed or turned.
     pub fn local(self, x: f32, y: f32) -> (f32, f32) {

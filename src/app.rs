@@ -753,17 +753,20 @@ pub(crate) fn produce(idle: bool, prefetch: &mut bool) -> Option<Commit> {
     settle_focus();
     crate::ui::settle_hover();
     span("effects", flush);
-    // Elements that watch their own size may change something in response. That usually ends soon, but two
+    // Elements that watch their own size, or where another one is, may change something in response. That usually ends soon, but two
     // that always answer each other must not stop everything.
     for _ in 0..16 {
-        let sized = span("layout", || ui(|u| {
+        let (sized, moved) = span("layout", || ui(|u| {
             u.layout();
-            std::mem::take(&mut u.resized)
+            (std::mem::take(&mut u.resized), u.moved_to())
         }));
-        if sized.is_empty() && !waiting() {
+        if sized.is_empty() && moved.is_empty() && !waiting() {
             break;
         }
         for (s, v) in sized {
+            s.set(v);
+        }
+        for (s, v) in moved {
             s.set(v);
         }
         span("effects", flush);

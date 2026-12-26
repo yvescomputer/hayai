@@ -10,6 +10,27 @@ fn xywh(e: El) -> [f32; 4] {
 }
 
 #[test]
+fn a_place_is_followed() {
+    let slot = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (s, above) = (slot.clone(), signal(30.0));
+    let mut app = TestApp::new(200.0, 100.0, move || {
+        let el = col().h(40.0);
+        s.set(Some((el, el.placed())));
+        col().scroll().children([col().h(above).shrink(0.0), el.shrink(0.0), col().h(500.0).shrink(0.0)])
+    });
+    let (el, place) = slot.get().unwrap();
+    assert_eq!(place.peek(), Rect { x: 0.0, y: 30.0, w: 200.0, h: 40.0 });
+    above.set(50.0);
+    app.settle();
+    assert_eq!(place.peek().y, 50.0);
+    app.move_to(20.0, 20.0);
+    app.wheel(0.0, 15.0);
+    app.settle();
+    assert_ne!(place.peek().y, 50.0);
+    assert_eq!(place.peek(), el.bounds());
+}
+
+#[test]
 fn words_stay_whole_in_a_narrow_row() {
     let app = TestApp::new(120.0, 100.0, || row().align(Align::Start).children([
         text("A name with many words").font(14.0, 400.0).label("name"),

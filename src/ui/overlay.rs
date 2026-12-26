@@ -82,6 +82,7 @@ pub struct OverlayPlace {
     above: bool,
     through: bool,
     passive: bool,
+    sparse: bool,
     outside: bool,
     focuses: bool,
     motion: Option<Motion>,
@@ -97,7 +98,7 @@ pub struct OverlayPlace {
 pub fn overlay(anchor: impl Into<Anchor>) -> OverlayPlace {
     OverlayPlace {
         anchor: anchor.into(), window: None, side: Side::Below, align: Align::Center, gap: 6.0, shift: 0.0, margin: 8.0, wide: false, modal: false, backdrop: None, spot: (Align::Center, Align::Center), part: None, behind: None,
-        blocks: false, stays: false, above: false, through: false, passive: false, outside: false, focuses: true, motion: Some(Motion::FADE.scale(0.96)), on_close: None, may_close: None, parent: None,
+        blocks: false, stays: false, above: false, through: false, passive: false, sparse: false, outside: false, focuses: true, motion: Some(Motion::FADE.scale(0.96)), on_close: None, may_close: None, parent: None,
     }
 }
 
@@ -160,6 +161,11 @@ impl OverlayPlace {
     pub fn passive(self) -> OverlayPlace {
         OverlayPlace { passive: true, focuses: false, stays: true, ..self }
     }
+    /// Only what is in it takes the pointer. Where it is empty, everything reaches what is behind: for a layer over the
+    /// whole window with room in it.
+    pub fn sparse(self) -> OverlayPlace {
+        OverlayPlace { sparse: true, ..self }
+    }
     /// May reach beyond the window: it gets a small window of its own. The system then finds the place and closes it
     /// after a click elsewhere, nothing behind it shines through, and it stays where it is when its element moves. Not
     /// for `Anchor::Window`.
@@ -215,7 +221,7 @@ impl OverlayPlace {
             }
             b.0
         });
-        el.z(self.above as i16).props(|p| p.shield = !self.passive).style(|s| {
+        el.z(self.above as i16).props(|p| p.shield = !self.passive && !self.sparse).style(|s| {
             s.floating = true;
             s.ghost |= self.passive;
         });

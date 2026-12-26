@@ -450,6 +450,8 @@ pub(crate) struct Ui {
     pub ops: Vec<Op>,
     pub requests: Vec<Request>,
     pub resized: Vec<(Signal<(f32, f32)>, (f32, f32))>,
+    /// Elements somebody wants to know the place of, and where they were last.
+    pub placed: Vec<(NodeId, Signal<Rect>, Rect)>,
     zones: zone::Zones,
     /// Working memory of the layout.
     items: Vec<layout::Item>,
@@ -472,7 +474,7 @@ fn empty() -> Ui {
         nodes: Default::default(), next_layer: 1, free_layers: vec![], next_id: 0, text: TextSystem::new(), waiting: Default::default(), windows: vec![], reserved: vec![],
         picked: None, selection_color: rgb(0x3B82F6).a(0.35),
         dirty_content: Default::default(), dirty_paint: vec![], relayout: vec![], epoch: 0, spill: 0.0, scratch: Content::default(), passed: vec![], batcher: Default::default(), dirty_props: Default::default(),
-        lists: vec![], scroll_to: vec![], ready: vec![], layer_nodes: vec![], chunks: vec![], cutting: false, calm: false, zoom: 1.0, floats: vec![], active: None, drifting: None, moved: false, zooming: 0, ops: vec![], requests: vec![], resized: vec![], items: vec![],
+        lists: vec![], scroll_to: vec![], ready: vec![], layer_nodes: vec![], chunks: vec![], cutting: false, calm: false, zoom: 1.0, floats: vec![], active: None, drifting: None, moved: false, zooming: 0, ops: vec![], requests: vec![], resized: vec![], placed: vec![], items: vec![],
         a11y: None, a11y_next: 0, ring: Default::default(), scopes: vec![], autofocus: vec![], shortcuts: vec![], want_row: None,
         zones: Default::default(),
     }
@@ -1369,6 +1371,7 @@ impl Ui {
                 continue;
             }
             self.anchor_gone(id);
+            self.placed.retain(|p| p.0 != id);
             self.forget_focus(id);
             self.unpick_removed(id);
             if let Some(t) = &mut self.a11y {
