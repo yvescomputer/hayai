@@ -482,6 +482,15 @@ impl Ui {
         }
         let mut calls = self.focus_calls(old, false);
         calls.extend(self.focus_calls(id, true));
+        let inside = |of: NodeId| {
+            let up = std::iter::successors(Some(of).filter(|i| *i != NONE), |i| Some(self.n(*i).parent).filter(|p| *p != NONE));
+            up.filter_map(|i| Some((i, self.n(i).ext.as_ref()?.key_inside?))).collect::<Vec<_>>()
+        };
+        let (left, now) = (inside(old), inside(id));
+        let left = left.into_iter().filter(|l| now.iter().all(|n| n.0 != l.0)).map(|l| (l.1, false));
+        for (s, on) in left.chain(now.iter().map(|n| (n.1, by_key))) {
+            calls.push((Rc::new(move |on| s.set(on)), on));
+        }
         // A window that is not in use tells nobody until it is.
         if !active {
             calls.clear();

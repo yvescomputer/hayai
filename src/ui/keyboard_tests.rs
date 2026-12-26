@@ -458,6 +458,28 @@ fn assistive_technology_can_act() {
 }
 
 #[test]
+fn what_appears_under_the_pointer_can_also_appear_for_the_keyboard() {
+    let seen: Rc<Cell<Option<Signal<bool>>>> = Rc::default();
+    let s = seen.clone();
+    let mut app = crate::testing::TestApp::new(200.0, 100.0, move || {
+        let r = row().size(100.0, 20.0).label("row").on_click(|| ());
+        let on = r.focused_by_key();
+        s.set(Some(on));
+        col().child(r.child_if(on, || col().size(20.0, 20.0).label("more").on_click(|| ()))).child(col().size(20.0, 20.0).label("other").on_click(|| ()))
+    });
+    let on = seen.get().unwrap();
+    app.key(Key::Tab);
+    assert!(on.get());
+    app.update();
+    app.key(Key::Tab);
+    assert_eq!(app.focused(), app.find("more"), "still there with the keyboard on it");
+    app.click(app.get("other"));
+    assert!(!on.get() && app.find("more").is_none());
+    app.click(app.get("row"));
+    assert!(app.get("row").is_focused() && !on.get());
+}
+
+#[test]
 fn links_in_text_icons_and_tooltips() {
     let tip = signal("Delete".to_string());
     open(col().children([

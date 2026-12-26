@@ -257,6 +257,8 @@ pub(crate) struct Ext {
     pub enter_later: Option<Box<crate::motion::Motion>>,
     pub leave: Option<anim::Leave>,
     pub gestures: Option<Box<gesture::Gestures>>,
+    /// Is true while the keyboard is in it.
+    pub key_inside: Option<Signal<bool>>,
     pub tooltip: Option<Signal<String>>,
     pub tip_side: crate::Side,
     /// What a component of the kit knows about itself.

@@ -219,6 +219,13 @@ impl El {
         self.on_focus(move |h| s.set(h));
         s
     }
+    /// Whether the keyboard is on this element or on something in it, and came with Tab or the arrows rather than with a
+    /// click. For what otherwise only appears under the pointer.
+    pub fn focused_by_key(self) -> Signal<bool> {
+        let s = signal(false);
+        self.ext(|e| e.key_inside = Some(s));
+        s
+    }
 }
 
 pub(crate) type Calls = Vec<(Rc<dyn Fn(bool)>, bool)>;
