@@ -20,7 +20,10 @@ pub fn submenu(title: impl Into<String>, items: impl IntoIterator<Item = AppMenu
 impl El {
     /// A click opens a menu below the element. `items` is asked each time.
     pub fn menu(self, items: impl Fn() -> Vec<AppMenuItem> + 'static) -> El {
-        let open = signal(false);
+        self.menu_while(signal(false), items)
+    }
+    /// The same, and `open` is true while the menu is there: for elements that look pressed as long.
+    pub fn menu_while(self, open: Signal<bool>, items: impl Fn() -> Vec<AppMenuItem> + 'static) -> El {
         // The look of the element is also the one of its menu.
         let start = crate::reactive::carry(move |()| {
             open.set(true);
@@ -30,7 +33,14 @@ impl El {
     }
     /// The right button opens a menu where the pointer is.
     pub fn context_menu(self, items: impl Fn() -> Vec<AppMenuItem> + 'static) -> El {
-        let start = crate::reactive::carry(move |at: (f32, f32)| _ = menu_at(at, items()));
+        self.context_menu_while(signal(false), items)
+    }
+    /// The same, and `open` is true while the menu is there: for rows that show which one it is about.
+    pub fn context_menu_while(self, open: Signal<bool>, items: impl Fn() -> Vec<AppMenuItem> + 'static) -> El {
+        let start = crate::reactive::carry(move |at: (f32, f32)| {
+            open.set(true);
+            show(overlay(at).align(Align::Start).gap(1.0).on_close(move || open.set(false)), items(), Tree::new(None));
+        });
         self.on_right_click(move |p| start((p.wx, p.wy)))
     }
 }

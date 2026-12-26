@@ -279,6 +279,27 @@ fn menus_show_names_and_more_between_items() {
 }
 
 #[test]
+fn elements_know_that_their_menu_is_open() {
+    let below = Rc::new(Cell::new(None));
+    let b = below.clone();
+    let (mut app, button) = app_with(move |el| {
+        let (left, right) = (signal(false), signal(false));
+        b.set(Some((left, right)));
+        let one = || vec![item("One", || {})];
+        col().child(el.menu_while(left, one).context_menu_while(right, one))
+    });
+    let (left, right) = below.get().unwrap();
+    for (at, press) in [(left, TestApp::click as fn(&mut TestApp, El)), (right, TestApp::right_click)] {
+        press(&mut app, button);
+        app.settle();
+        assert!(at.get() && app.find("One").is_some());
+        app.key(Key::Escape);
+        app.settle();
+        assert!(!left.get() && !right.get() && app.find("One").is_none());
+    }
+}
+
+#[test]
 fn menus_work_with_the_keyboard() {
     let log = Rc::new(RefCell::new(vec![]));
     let (mut app, button) = menu_app(log.clone());
