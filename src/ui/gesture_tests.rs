@@ -527,3 +527,27 @@ fn a_list_that_changes_while_it_is_reordered_calls_it_off() {
     let el = app.get("0");
     assert_eq!(ui(|u| (u.n(el.0).st.z, u.n(el.0).layer.as_ref().unwrap().1.follow.is_some())), (0, false));
 }
+
+#[test]
+fn a_change_can_glide_once() {
+    let slot = Rc::new(Cell::new(None));
+    let s = slot.clone();
+    let mut app = TestApp::new(400.0, 100.0, move || {
+        let w = signal(200.0);
+        let rest = col().grow().label("rest");
+        s.set(Some((w, rest)));
+        row().child(col().w(w)).child(rest)
+    });
+    let (w, rest) = slot.get().unwrap();
+    app.update();
+    w.set(100.0);
+    rest.glide_once(crate::Spring::SMOOTH);
+    app.advance_ms(50);
+    let x = app.on_screen(rest).x;
+    assert!(x > 105.0 && x < 200.0, "on its way: {x}");
+    app.advance_ms(2000);
+    assert_eq!(app.on_screen(rest).x, 100.0);
+    w.set(150.0);
+    app.advance_ms(20);
+    assert_eq!(app.on_screen(rest).x, 150.0);
+}

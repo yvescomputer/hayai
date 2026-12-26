@@ -361,6 +361,48 @@ impl Ui {
         (self.dirty_paint, self.scratch) = (todo, new);
     }
 
+    /// The layer of an element as the render thread wants to know it, with the place it has now.
+    pub(super) fn layer_props(&self, id: NodeId, window: WindowId, s: f32) -> (LayerId, Box<Props>) {
+        let s = s * self.density(id);
+        let n = self.n(id);
+        // Position relative to the nearest layer above.
+        let (mut x, mut y, mut p) = (n.rect.x, n.rect.y, n.parent);
+        while p != NONE && self.n(p).layer.is_none() {
+            x += self.n(p).rect.x;
+            y += self.n(p).rect.y;
+            p = self.n(p).parent;
+        }
+        let (l, props) = n.layer.as_ref().unwrap();
+        let mut q = props.clone();
+        q.window = window;
+        (q.x, q.y) = ((x * s).round(), (y * s).round());
+        (q.w, q.h) = (((x + n.rect.w) * s).round() - q.x, ((y + n.rect.h) * s).round() - q.y);
+        (q.dx, q.dy, q.blur) = (sane(q.dx * s, 1e6), sane(q.dy * s, 1e6), sane(q.blur * s, 1e4).max(0.0));
+        (q.scale, q.rotate) = (sane(q.scale, 1e4), sane(q.rotate, 1e6));
+        q.fade = q.fade.map(|v| sane(v * s, 1e6).max(0.0));
+        q.radius = (n.radii[0] * s).min(q.w.min(q.h) / 2.0);
+        q.smoothing = n.curve();
+        q.picture = n.ext.as_ref().and_then(|e| e.widget.as_ref()).is_some_and(|w| w.borrow().scales());
+        if let Some(m) = &mut q.material {
+            m.blur *= s;
+            m.refraction *= s;
+            q.shadow = n.shadow.map(|h| Shadow { x: h.x * s, y: h.y * s, blur: h.blur * s, spread: h.spread * s, ..h });
+        }
+        if let Some(e) = n.ext.as_ref().filter(|e| e.scrolls != [false; 2]) {
+            let (w, h) = self.scroll_size(id);
+            let s = s as f64;
+            q.scroll = Some((if e.scrolls[0] { (w * s).round() } else { 0.0 }, if e.scrolls[1] { (h * s).round() } else { 0.0 }));
+            q.origin = e.origin.map(|o| (o * s).round());
+            if q.zoom.is_some() {
+                q.density = e.density;
+            }
+        }
+        if let Some(edge) = n.ext.as_ref().and_then(|e| e.sticky) {
+            q.sticky = Some(Sticky { edge: edge.map(|e| e.map(|e| (e * s).round())), room: self.sticky_room(id).map(|r| (r * s).round()) });
+        }
+        (*l, q)
+    }
+
     /// Puts everything that changed since the last time into `commit`.
     pub fn paint(&mut self, commit: &mut Commit) {
         // Numbers of removed layers are used again, so what happened since the last time comes first, in its order.
@@ -428,44 +470,8 @@ impl Ui {
                 }
                 continue;
             };
-            let s = s * self.density(id);
-            let n = self.n(id);
-            // Position relative to the nearest layer above.
-            let (mut x, mut y, mut p) = (n.rect.x, n.rect.y, n.parent);
-            while p != NONE && self.n(p).layer.is_none() {
-                x += self.n(p).rect.x;
-                y += self.n(p).rect.y;
-                p = self.n(p).parent;
-            }
-            let (l, props) = n.layer.as_ref().unwrap();
-            let mut q = props.clone();
-            q.window = window;
-            (q.x, q.y) = ((x * s).round(), (y * s).round());
-            (q.w, q.h) = (((x + n.rect.w) * s).round() - q.x, ((y + n.rect.h) * s).round() - q.y);
-            (q.dx, q.dy, q.blur) = (sane(q.dx * s, 1e6), sane(q.dy * s, 1e6), sane(q.blur * s, 1e4).max(0.0));
-            (q.scale, q.rotate) = (sane(q.scale, 1e4), sane(q.rotate, 1e6));
-            q.fade = q.fade.map(|v| sane(v * s, 1e6).max(0.0));
-            q.radius = (n.radii[0] * s).min(q.w.min(q.h) / 2.0);
-            q.smoothing = n.curve();
-            q.picture = n.ext.as_ref().and_then(|e| e.widget.as_ref()).is_some_and(|w| w.borrow().scales());
-            if let Some(m) = &mut q.material {
-                m.blur *= s;
-                m.refraction *= s;
-                q.shadow = n.shadow.map(|h| Shadow { x: h.x * s, y: h.y * s, blur: h.blur * s, spread: h.spread * s, ..h });
-            }
-            if let Some(e) = n.ext.as_ref().filter(|e| e.scrolls != [false; 2]) {
-                let (w, h) = self.scroll_size(id);
-                let s = s as f64;
-                q.scroll = Some((if e.scrolls[0] { (w * s).round() } else { 0.0 }, if e.scrolls[1] { (h * s).round() } else { 0.0 }));
-                q.origin = e.origin.map(|o| (o * s).round());
-                if q.zoom.is_some() {
-                    q.density = e.density;
-                }
-            }
-            if let Some(edge) = n.ext.as_ref().and_then(|e| e.sticky) {
-                q.sticky = Some(Sticky { edge: edge.map(|e| e.map(|e| (e * s).round())), room: self.sticky_room(id).map(|r| (r * s).round()) });
-            }
-            let (l, later) = (*l, n.ext.as_ref().and_then(|e| e.enter_later.as_ref()).map(|m| Box::new(Props { enter: Some(**m), ..(*q).clone() })));
+            let (l, q) = self.layer_props(id, window, s);
+            let later = self.n(id).ext.as_ref().and_then(|e| e.enter_later.as_ref()).map(|m| Box::new(Props { enter: Some(**m), ..(*q).clone() }));
             commit.ops.push(Op::Props(l, q));
             if let Some(p) = later {
                 let n = &mut self.nodes[id as usize];

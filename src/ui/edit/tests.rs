@@ -226,6 +226,27 @@ fn secrets_stay_secret() {
 }
 
 #[test]
+fn a_secret_can_be_shown_for_a_while() {
+    let shown = signal(false);
+    let mut t = Test::sized(300.0, 60.0, move || input(TextBuffer::from("päss")).password().reveal_password(shown));
+    t.focus();
+    t.app.key(Key::End);
+    t.app.key(Key::Left);
+    shown.set(true);
+    t.app.update();
+    assert_eq!(t.e.0.st.borrow().doc.text(), "päss");
+    t.app.type_text("ö");
+    assert_eq!(t.show(), "päsö|s");
+    assert_eq!(t.e.0.st.borrow().doc.text(), "päsös");
+    t.app.key_with(Key::Char('a'), CTRL);
+    t.app.key_with(Key::Char('c'), CTRL);
+    assert_eq!(t.app.clipboard, "");
+    shown.set(false);
+    t.app.update();
+    assert_eq!(t.e.0.st.borrow().doc.text(), "•••••");
+}
+
+#[test]
 fn what_may_be_typed_is_up_to_the_app() {
     let sent = Rc::new(RefCell::new(String::new()));
     let s = sent.clone();

@@ -44,6 +44,32 @@ impl El {
     pub fn glide(self, s: Spring) -> El {
         self.props(|p| p.glide = Some(s))
     }
+    /// Glides because of what changes right now, such as a sidebar that opens, and not because of what changes later,
+    /// such as the same sidebar while its border is dragged. Elements that always `glide` go on doing that.
+    pub fn glide_once(self, s: Spring) -> El {
+        let id = self.0;
+        ui(|u| {
+            if u.n(id).layer.is_none() && u.n(id).spot.epoch != 0 && let Some((window, scale)) = u.window_of(id).map(|w| (w.id, w.scale)) {
+                // The render thread has to hear where it was before.
+                u.ensure_layer(id);
+                let (l, before) = u.layer_props(id, window, scale);
+                u.ops.push(Op::Props(l, before));
+            }
+            u.ensure_layer(id);
+            let l = &mut u.nodes[id as usize].layer.as_mut().unwrap().1;
+            if l.glide.is_none() {
+                l.glide = Some(s);
+                u.dirty_props.insert(id);
+            }
+        });
+        after(Duration::from_secs_f32(s.seconds()), move || ui(|u| {
+            if u.n(id).live && let Some(l) = &mut u.nodes[id as usize].layer {
+                l.1.glide = l.1.glide.filter(|g| *g != s);
+                u.dirty_props.insert(id);
+            }
+        }));
+        self
+    }
     /// How it looks at the moment it appears; from there it goes to its normal look.
     pub fn enter(self, m: Motion) -> El {
         self.props(|p| p.enter = Some(m))

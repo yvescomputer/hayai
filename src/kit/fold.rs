@@ -1,8 +1,8 @@
 //! What opens and closes in place: disclosures, accordions, trees.
 
 use super::*;
-use crate::{input::*, reactive::{Scope, scope}, scene::Cursor, task::after};
-use std::{cell::RefCell, collections::{HashMap, HashSet}, hash::Hash, time::Duration};
+use crate::{input::*, reactive::{Scope, scope}, scene::Cursor};
+use std::{cell::RefCell, collections::{HashMap, HashSet}, hash::Hash};
 
 /// What lies below `el`, and what it is in, glides to its new place for a moment instead of jumping there.
 fn smooth(el: El) {
@@ -19,22 +19,11 @@ fn smooth(el: El) {
             out.extend(kids[at..].iter().copied().filter(|k| u.n(*k).st.in_flow()));
             id = p;
         }
-        out.retain(|i| u.n(*i).layer.as_ref().is_none_or(|l| l.1.glide.is_none()));
-        for i in &out {
-            u.ensure_layer(*i);
-            u.nodes[*i as usize].layer.as_mut().unwrap().1.glide = Some(spring);
-            u.dirty_props.insert(*i);
-        }
         out
     });
-    after(Duration::from_secs_f32(spring.seconds()), move || ui(|u| for i in ids {
-        if u.n(i).live {
-            if let Some(l) = &mut u.nodes[i as usize].layer {
-                l.1.glide = l.1.glide.filter(|g| *g != spring);
-                u.dirty_props.insert(i);
-            }
-        }
-    }));
+    for i in ids {
+        El(i).glide_once(spring);
+    }
 }
 
 /// Shows `inside` while `open` is true. It opens downwards, and what is below moves along.

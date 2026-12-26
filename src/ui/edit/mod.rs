@@ -136,6 +136,8 @@ struct State {
     typing: bool,
     one_line: bool,
     secret: bool,
+    /// A secret that is shown for now, without dots.
+    bare: bool,
     read_only: bool,
     numbers: bool,
     code: Option<Code>,
@@ -196,13 +198,16 @@ struct State {
 }
 
 impl State {
+    fn dotted(&self) -> bool {
+        self.secret && !self.bare
+    }
     /// A place in the buffer as a place in what is shown.
     fn out(&self, byte: usize) -> usize {
         let b = match &self.preedit {
             Some(p) if byte > p.at => byte + p.text.len(),
             _ => byte,
         };
-        if !self.secret {
+        if !self.dotted() {
             return b;
         }
         // One dot for each character.
@@ -216,7 +221,7 @@ impl State {
     }
     /// The other way around.
     fn back(&self, byte: usize) -> usize {
-        let b = if self.secret {
+        let b = if self.dotted() {
             (0..byte / DOT.len()).fold(0, |at, _| crate::text::next_grapheme(&self.shown, at))
         } else {
             byte
@@ -261,7 +266,7 @@ impl Widget for Outer {
         }
         let sel = st.sels[st.main];
         let t = TextContent {
-            text: st.doc.text(), anchor: st.out(sel.anchor), caret: st.head_out(st.main).byte, multiline: !st.one_line, password: st.secret, lines: vec![],
+            text: st.doc.text(), anchor: st.out(sel.anchor), caret: st.head_out(st.main).byte, multiline: !st.one_line, password: st.dotted(), lines: vec![],
         };
         s.text = Some(Box::new(st.meaning(&t, self.0.area.get())));
     }
@@ -276,7 +281,7 @@ fn field(buffer: TextBuffer, one_line: bool) -> El {
     let f = Rc::new_cyclic(|me| Field {
         me: me.clone(), _scope: keep, outer: Cell::new(NONE), inner: Cell::new(NONE), area: Cell::default(), buffer, hooks: Default::default(), moved, error,
         st: RefCell::new(State {
-            doc: Document::new(rope, style), sels: vec![Sel::at(0)], main: 0, preedit: None, plain: String::new(), shown: String::new(), typing: false, one_line, secret: false, read_only: false,
+            doc: Document::new(rope, style), sels: vec![Sel::at(0)], main: 0, preedit: None, plain: String::new(), shown: String::new(), typing: false, one_line, secret: false, bare: false, read_only: false,
             numbers: false, code: None, let_out: false, max_len: None, rows: (1, 200), placeholder: String::new(), style,
             colors: Colors { caret: None, caret_width: 1.5, selection: None, placeholder: None, line: None, numbers: None, find: rgb(0xEAB308).a(0.28), found: rgb(0xF97316).a(0.6) },
             back: Fill::default(), glides: true, focused: false, in_menu: false, active: true, pressed: None, pad: [0.0; 4], width: 0.0, wished: 0.0, scale: 1.0, view: [0.0; 2], at: [0.0; 2], gutter: 0.0,
@@ -349,6 +354,19 @@ impl El {
             st.secret = true;
             st.cover_up(Some(text));
         })
+    }
+    /// Shows a password without its dots while `on` is true, for a button with an eye.
+    #[track_caller]
+    pub fn reveal_password<M>(self, on: impl Prop<bool, M>) -> El {
+        on.bind(move |on| {
+            _ = self.edits(|st| {
+                st.bare = on;
+                if st.secret {
+                    st.cover_up(None);
+                }
+            })
+        });
+        self
     }
     /// The text can be selected and copied, but not changed.
     #[track_caller]

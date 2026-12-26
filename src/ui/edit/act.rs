@@ -134,8 +134,9 @@ impl State {
             at = crate::text::next_grapheme(&s, at);
             n += 1;
         }
+        let shown = if self.dotted() { DOT.repeat(n) } else { s.clone() };
         self.shown = s;
-        self.doc.replace(0..self.doc.len(), DOT.repeat(n));
+        self.doc.replace(0..self.doc.len(), shown);
     }
 }
 

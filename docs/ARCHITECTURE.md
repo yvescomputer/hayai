@@ -363,7 +363,7 @@ d.set_spans(paragraph, highlights);                      // colours cost nothing
 input(name).hint("Name").max_len(40).on_submit(|t| save(t));      // name: Signal<String>
 input(mail).filter(|c| c != ' ').validate(|s| (!s.contains('@')).then(|| "No address".into()));   // .editing().error()
 input(card).format(|s| groups_of_four(s));                         // the cursor stays with its digit
-input("").password();
+input("").password().reveal_password(eye);                        // eye: Signal<bool>
 number(amount, 0.0..=500.0, 1.0);                                  // Signal<f64>: typing, arrows, dragging
 editor("").lines(3, 8);                                            // grows, then scrolls
 

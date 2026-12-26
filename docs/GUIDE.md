@@ -243,6 +243,7 @@ fn heart(liked: Signal<bool>) -> El {
 ```
 
 * `enter` and `exit` are for coming and going, `glide` for changes of the layout.
+* `glide_once` is for a single change: a sidebar that slides open, but whose border follows the pointer at once.
 * `shared("photo 7")` on two elements: when one goes as the other comes, it flies there.
 * People who asked their desktop for less motion get none, without any work of yours.
 
