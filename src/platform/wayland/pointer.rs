@@ -98,6 +98,8 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     0x110 => PointerButton::Left,
                     0x111 => PointerButton::Right,
                     0x112 => PointerButton::Middle,
+                    0x113 | 0x116 => PointerButton::Back,
+                    0x114 | 0x115 => PointerButton::Forward,
                     b => PointerButton::Other(b as u16),
                 };
                 if down {

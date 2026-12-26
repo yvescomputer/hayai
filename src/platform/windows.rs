@@ -978,7 +978,7 @@ unsafe fn handle(s: &Shared, w: &Win, msg: u32, wp: WPARAM, lp: LPARAM) -> Optio
                     WM_LBUTTONDOWN | WM_LBUTTONUP => (PointerButton::Left, 1),
                     WM_RBUTTONDOWN | WM_RBUTTONUP => (PointerButton::Right, 2),
                     WM_MBUTTONDOWN | WM_MBUTTONUP => (PointerButton::Middle, 4),
-                    _ => (PointerButton::Other((wp >> 16) as u16 + 2), 8 << (wp >> 16)),
+                    _ => (if wp >> 16 == 1 { PointerButton::Back } else { PointerButton::Forward }, 8 << (wp >> 16)),
                 };
                 moved(s, w, lo(lp), hi(lp), false);
                 pressed(s, w, button, bit, matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN));

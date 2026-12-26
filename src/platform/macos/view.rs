@@ -654,6 +654,8 @@ impl View {
 fn other_button(e: &NSEvent) -> PointerButton {
     match e.buttonNumber() {
         2 => PointerButton::Middle,
+        3 => PointerButton::Back,
+        4 => PointerButton::Forward,
         n => PointerButton::Other(n as u16),
     }
 }

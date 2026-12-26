@@ -68,6 +68,11 @@ pub enum PointerButton {
     Left,
     Right,
     Middle,
+    /// The side button that goes to the page before.
+    Back,
+    /// The side button that goes to the page after.
+    Forward,
+    /// Any more there are, by the number the desktop gives them.
     Other(u16),
 }
 

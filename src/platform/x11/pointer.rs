@@ -172,7 +172,9 @@ impl State {
                 }
                 return;
             }
-            // As on Wayland: back is the first of the side buttons.
+            8 => PointerButton::Back,
+            9 => PointerButton::Forward,
+            // As on Wayland.
             n => PointerButton::Other((0x113 + n.saturating_sub(8)) as u16),
         };
         if down {
