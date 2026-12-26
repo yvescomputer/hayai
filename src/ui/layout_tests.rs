@@ -269,6 +269,27 @@ fn what_comes_later_is_in_front_of_a_layer() {
 }
 
 #[test]
+fn what_an_offset_moves_stays_behind_what_comes_later() {
+    let at = signal(0);
+    let mut app = TestApp::new(200.0, 60.0, move || {
+        let cells = ["one", "two", "three"].map(|s| row().h(24.0).pad(10.0, 0.0).radius(3.0).role(Role::Tab).child(text(s).color(rgb(0)).one_line()).on_click(|| ()));
+        let sizes = cells.map(|c| c.measured());
+        let place = move || (sizes[..at.get()].iter().map(|s| s.get().0 + 2.0).sum::<f32>(), sizes[at.get()].get().0);
+        let thumb = col().pin(Some(0.0), None, None, Some(0.0)).h(24.0).w(move || place().1).radius(3.0).bg(rgb(0xFFFFFF)).shadows(|| vec![Shadow { color: rgb(0).a(0.2), y: 1.0, blur: 2.0, x: 0.0, spread: 0.0 }])
+            .spring(Spring::SNAPPY).offset(move || (place().0, 0.0)).click_through();
+        col().align(Align::Start).bg(rgb(0xEEEEEE)).child(row().shrink(0.0).pad(3.0, 3.0).radius(6.0).bg(rgb(0xDDDDDD)).child(row().gap(2.0).child(thumb).children(cells)))
+    });
+    for i in [1, 2, 0] {
+        at.set(i);
+        app.settle();
+        let r = app.get(["one", "two", "three"][i]).bounds();
+        let p = app.picture();
+        let dark = (0..r.w as u32).flat_map(|x| (0..r.h as u32).map(move |y| (x, y))).filter(|(x, y)| p.pixel(r.x as u32 + x, r.y as u32 + y)[0] < 100).count();
+        assert!(dark > 5, "{i}: {dark}");
+    }
+}
+
+#[test]
 fn round_clips_cut_glass_too() {
     let glass = Material { blur: 4.0, tint: rgb(0xFF0000), saturation: 1.0, refraction: 0.0, rim: 0.0 };
     let mut app = TestApp::new(120.0, 120.0, move || {

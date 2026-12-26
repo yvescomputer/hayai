@@ -258,6 +258,9 @@ pub(crate) struct Ext {
     /// Its `enter`, from the second time on: it was there when the window opened.
     pub enter_later: Option<Box<crate::motion::Motion>>,
     pub leave: Option<anim::Leave>,
+    /// Everywhere its `offset` has put it so far, in its parent, and how often that grew. What comes after it and is
+    /// in there has a layer too, so that it stays in front.
+    pub reach: Option<(Rect, u8)>,
     pub gestures: Option<Box<gesture::Gestures>>,
     /// Is true while the keyboard is in it.
     pub key_inside: Option<Signal<bool>>,

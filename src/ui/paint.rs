@@ -127,7 +127,10 @@ impl Ui {
                 layers.push((n.st.z, *l));
                 if n.st.z <= 0 {
                     let r = n.place(parent, false);
-                    self.passed.push(r);
+                    self.passed.push(match n.ext.as_ref().and_then(|e| e.reach) {
+                        Some((a, _)) => Rect { x: parent.x + a.x, y: parent.y + a.y, ..a },
+                        None => r,
+                    });
                 }
                 return;
             }
@@ -403,6 +406,36 @@ impl Ui {
         (*l, q)
     }
 
+    /// Notes where offsets put layers. One that goes where it has not been may come under something without a layer.
+    fn follow_offsets(&mut self) {
+        // Something that keeps going somewhere new does not have everything around it painted again each time.
+        const OFTEN: u8 = 8;
+        let mut grown = vec![];
+        for &id in &self.dirty_props {
+            let Some(n) = self.nodes.get(id as usize).filter(|n| n.live) else { continue };
+            let Some((_, p)) = &n.layer else { continue };
+            let old = n.ext.as_ref().and_then(|e| e.reach);
+            if n.st.z > 0 || n.parent == NONE || old.is_none() && (p.dx, p.dy) == (0.0, 0.0) {
+                continue;
+            }
+            let r = Rect { x: n.rect.x + p.dx, y: n.rect.y + p.dy, ..n.rect };
+            let new = match old {
+                // It glides over everything in between.
+                Some((a, times)) if times < OFTEN => (both(a, r), times + 1),
+                Some(_) => continue,
+                None => (both(n.rect, r), 0),
+            };
+            let new = if new.1 == OFTEN { (Rect { x: -1e9, y: -1e9, w: 2e9, h: 2e9 }, OFTEN) } else { new };
+            if old.is_none_or(|o| o.0 != new.0) {
+                grown.push((id, new));
+            }
+        }
+        for (id, reach) in grown {
+            self.nodes[id as usize].ext().reach = Some(reach);
+            self.mark_structure(self.n(id).parent);
+        }
+    }
+
     /// Puts everything that changed since the last time into `commit`.
     pub fn paint(&mut self, commit: &mut Commit) {
         // Numbers of removed layers are used again, so what happened since the last time comes first, in its order.
@@ -421,6 +454,7 @@ impl Ui {
             }
         }
         self.place_ring();
+        self.follow_offsets();
         // Elements that are in no window (yet) stay on the list.
         let mut elsewhere = vec![];
         self.text.atlas.start_frame();
@@ -543,6 +577,12 @@ impl Node {
         let r = self.rect;
         if top { Rect { x: 0.0, y: 0.0, ..r } } else { Rect { x: parent.x + r.x, y: parent.y + r.y, ..r } }
     }
+}
+
+/// The smallest one with both in it.
+fn both(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    Rect { x, y, w: (a.x + a.w).max(b.x + b.w) - x, h: (a.y + a.h).max(b.y + b.h) - y }
 }
 
 fn pixels(r: Rect, s: f32) -> batch::Area {
