@@ -561,6 +561,17 @@ impl El {
         });
         self
     }
+    /// Rows of a list that are at least this wide, for content with a width of its own, such as pages that can be
+    /// zoomed. Where that is more than the list has, it scrolls sideways as well.
+    pub fn row_width<M>(self, width: impl Prop<f32, M>) -> El {
+        ui(|u| u.nodes[self.0 as usize].ext().scrolls = [true, true]);
+        width.bind(move |v| ui(|u| {
+            let Some(ix) = u.n(self.0).ext.as_ref().and_then(|e| e.list) else { return };
+            u.lists[ix].as_mut().unwrap().across = v.max(0.0).min(1e6);
+            u.mark_inside(self.0);
+        }));
+        self
+    }
     /// For `list_of`: rows glide to their new place when the items change. Those that come and go look like `m` before
     /// and after. Without it, all of that happens at once.
     pub fn moving(self, s: Spring, m: Motion) -> El {
@@ -970,6 +981,26 @@ mod tests {
         app.update();
         assert_eq!((app.on_screen(app.get("r1000")).y, app.get("r1001").bounds().y - app.get("r1000").bounds().y), (0.0, 32.0));
         assert_eq!(l.scroll_position().1, 32_000.0);
+    }
+
+    #[test]
+    fn rows_wider_than_the_list_scroll_sideways() {
+        let width = signal(100.0f32);
+        let mut app = TestApp::new(200.0, 200.0, move || {
+            let pages = crate::memo(move || (0..500).map(|i| (i, width.get())).collect::<Vec<_>>());
+            list_of(move || pages.get(), |p| p.0, |p| p.1, |p| text(format!("p{}", p.peek().0))).row_width(move || width.get()).label("list")
+        });
+        let l = app.get("list");
+        l.scroll_to(Some(50.0), Some(30_000.0), false);
+        app.settle();
+        assert_eq!((app.get("p300").bounds().w, l.scroll_position()), (200.0, (0.0, 30_000.0)));
+        // Twice as large, and the same spot stays in the middle.
+        width.set(200.0 * 2.0);
+        l.scroll_to(Some(100.0), Some(30_100.0 * 4.0 - 100.0), false);
+        app.settle();
+        app.update();
+        assert_eq!((app.get("p301").bounds().w, l.scroll_position()), (400.0, (100.0, 120_300.0)));
+        assert_eq!(app.on_screen(app.get("p301")), Rect { x: -100.0, y: 100.0, w: 400.0, h: 400.0 });
     }
 
     #[test]
