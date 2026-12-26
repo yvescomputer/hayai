@@ -257,7 +257,19 @@ fn bubble(path: &[NodeId], mut ev: impl FnMut(NodeId) -> Event) -> Option<NodeId
     })
 }
 
+/// Places and ways as the app counts them.
+fn zoomed(input: Input) -> Input {
+    let z = ui(|u| u.zoom);
+    match input {
+        Input::Pointer(Some((x, y))) => Input::Pointer(Some((x / z, y / z))),
+        Input::Wheel { dx, dy } => Input::Wheel { dx: dx / z, dy: dy / z },
+        Input::Finger { dx, dy } => Input::Finger { dx: dx / z, dy: dy / z },
+        i => i,
+    }
+}
+
 pub(crate) fn handle_input(win: WindowId, input: Input) {
+    let input = zoomed(input);
     if crate::dev::input(win, &input) {
         return;
     }

@@ -618,6 +618,9 @@ For apps, on every platform that has it:
 * `system()`: signals `dark`, `accent`, `high_contrast`, `reduced_motion`, `text_scale` and `theme` (the colours of the
   Omarchy theme by name, `None` elsewhere). The theme is known before the first frame, the rest a moment later; all follow
   changes. Without anyone asking, less movement is applied to Hayai's own animations 0.3 s after the start.
+* `zoom()` and `set_zoom(z)`: everything larger or smaller, as in a browser. A window is laid out in `size / zoom` pixels at
+  `scale * zoom`, so app code never notices. What the desktop says and hears (pointer, popup anchors, text cursor, zones,
+  screen readers, saved window sizes) is translated where it enters and leaves: `input.rs`, `Request::zoom`, `a11y`.
 * `FileDialog::open()/folder()/save(name)...show(|files| ..)`, `Notification::new(title, text)...show()/on_click(|c| ..)`.
 * `window_state(id)`: signal with `active`, `maximized`, `fullscreen`, `tiled`, `needs_frame`. `this_window()` while building.
 * `Request`s: `CopyText`, `PasteText` (answer: `Event::Paste`), `CopyImage`/`PasteImage` (PNG and the like, as they are),

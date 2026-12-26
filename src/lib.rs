@@ -46,7 +46,7 @@ mod ui;
 
 pub use a11y::{Can, Item, Items, accessibility_problems, announce, semantic_tree};
 pub use app::{
-    Backdrop, Edges, Icon, Level, Panel, PanelKeys, Place, Reserve, Screen, ScreenId, Side, WindowKind, WindowOptions, close_window, open_window, post, request, run, screens, set_background, this_window, window_state,
+    Backdrop, Edges, Icon, Level, Panel, PanelKeys, Place, Reserve, Screen, ScreenId, Side, WindowKind, WindowOptions, close_window, open_window, post, request, run, screens, set_background, set_zoom, this_window, window_state, zoom,
 };
 pub use base::*;
 pub use driver::FrameStats;

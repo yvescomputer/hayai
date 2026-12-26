@@ -547,6 +547,20 @@ pub enum Request {
 }
 
 impl Request {
+    /// Places in a window, from the app's pixels to those of the desktop. Sizes of windows are the desktop's already.
+    pub(crate) fn zoom(&mut self, z: f32) {
+        use crate::app::WindowKind;
+        match self {
+            Request::Open(_, o) => if let WindowKind::Popup { anchor, .. } = &mut o.kind {
+                anchor.iter_mut().for_each(|v| *v *= z);
+                (o.place.gap, o.place.margin) = (o.place.gap * z, o.place.margin * z);
+            },
+            Request::Anchor(_, a) | Request::Ime(_, Some(a)) => a.iter_mut().for_each(|v| *v *= z),
+            Request::WindowMenu(_, x, y) => (*x, *y) = (*x * z, *y * z),
+            Request::Zones(_, all) => all.iter_mut().flat_map(|a| &mut a.1).for_each(|v| *v *= z),
+            _ => {}
+        }
+    }
     /// The window it is about, if there is one.
     #[cfg(target_os = "linux")]
     pub(crate) fn window(&self) -> Option<WindowId> {

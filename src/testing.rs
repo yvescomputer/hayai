@@ -109,6 +109,7 @@ impl TestApp {
     }
     pub(crate) fn with_renderer(opts: WindowOptions, scale: f32, renderer: Box<dyn Renderer>, build: impl FnOnce() -> El) -> TestApp {
         ui::reset();
+        crate::app::zoom().set(1.0);
         let now = Instant::now();
         clock::hold(Some(now));
         let (to_app, events) = channel();
@@ -261,7 +262,8 @@ impl TestApp {
     }
     /// Moves the pointer.
     pub fn move_to(&mut self, x: f32, y: f32) {
-        self.input(Input::Pointer(Some((x, y))));
+        let z = ui(|u| u.zoom);
+        self.input(Input::Pointer(Some((x * z, y * z))));
     }
     /// Presses the left button where the pointer is.
     pub fn press(&mut self) {

@@ -24,6 +24,16 @@ pub(crate) fn start(wake: &Wake) {
     _ = wake;
 }
 
+/// The zoom of the app: items count in its pixels, the desktop in its own.
+static ZOOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3F80_0000);
+pub(crate) fn set_zoomed(z: f32) {
+    ZOOM.store(z.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+#[allow(dead_code)]
+fn zoomed() -> f32 {
+    f32::from_bits(ZOOM.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// One element as assistive technology sees it.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Item {

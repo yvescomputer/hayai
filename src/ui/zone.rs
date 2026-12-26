@@ -8,7 +8,7 @@ use crate::{app::request, input::PointerButton};
 #[derive(Default)]
 pub(crate) struct Zones {
     nodes: Vec<NodeId>,
-    told: Vec<(WindowId, Vec<(Zone, [f32; 4])>)>,
+    pub(super) told: Vec<(WindowId, Vec<(Zone, [f32; 4])>)>,
 }
 
 impl El {

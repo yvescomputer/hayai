@@ -216,6 +216,8 @@ elements, so every method from above works on it. `theme()` gives you its colour
 Without the kit, `system()` tells what the user prefers, as signals: `dark`, `accent`, `reduced_motion`, `text_scale`. Where macOS and Windows
 have glass, `.native()` on any element uses theirs. Elsewhere `.material(..)` draws it.
 
+`set_zoom(1.25)` makes the whole app larger, `zoom()` is the signal with it: all a "text size" setting or Ctrl and + need.
+
 ## 7. Motion
 
 Say where things are; springs bring them there. `opacity`, `scale`, `offset`, `rotate`, `blur` and scrolling are done by the render thread

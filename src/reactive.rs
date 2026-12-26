@@ -556,8 +556,9 @@ impl Scope {
 }
 impl Drop for Scope {
     fn drop(&mut self) {
-        // At thread exit the runtime may already be gone, and everything it owned with it.
-        if RT.try_with(|_| ()).is_ok() {
+        // At thread exit the runtime may already be gone, and everything it owned with it. What cleans up
+        // may also want the tree and the timers, as an open popover does.
+        if RT.try_with(|_| ()).is_ok() && crate::ui::alive() && crate::task::alive() {
             free(self.0, true);
         }
     }

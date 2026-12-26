@@ -280,7 +280,8 @@ impl Memory {
         }
         let (state, now) = (window_state(win), window_size(win));
         effect(move || {
-            let (s, (w, h)) = (state.get(), now.get());
+            let (s, (w, h), z) = (state.get(), now.get(), crate::app::zoom().get());
+            let (w, h) = (w * z, h * z);
             // Only what the user chose: not what the desktop made of it by tiling. Windows that are not active may still be on their way.
             if w > 0.0 && s.active && !s.fullscreen {
                 me.set(&full, &s.maximized);

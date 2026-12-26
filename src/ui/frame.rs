@@ -37,7 +37,9 @@ pub(crate) fn frame(win: WindowId, state: WindowState) -> Option<Scope> {
 
 fn build(win: WindowId, content: El, f: Frame) -> El {
     let state = crate::app::window_state(win);
-    let margin = memo(move || state.get().margin());
+    // The shadow and the bar are as large as the desktop thinks, whatever the app's zoom.
+    let zoom = crate::app::zoom();
+    let margin = memo(move || state.get().margin() / zoom.get());
     let round = move || if margin.get() > 0.0 { 12.0 } else { 0.0 };
     let active = memo(move || state.get().active);
     let dark = memo(move || luma(f.background.get()) < 0.5);
@@ -49,7 +51,7 @@ fn build(win: WindowId, content: El, f: Frame) -> El {
         button("Maximise", ink, active, square(ink, state)).title_zone(Zone::Maximize),
         button("Close", ink, active, cross(ink)).title_zone(Zone::Close),
     ]);
-    let bar = row().h(FRAME_BAR).center().pad(118.0, 0.0).child(label).child(buttons).visible(move || !state.get().fullscreen).title_zone(Zone::Drag);
+    let bar = row().h(move || Len::Px(FRAME_BAR / zoom.get())).center().pad(118.0, 0.0).child(label).child(buttons).visible(move || !state.get().fullscreen).title_zone(Zone::Drag);
     // A shade apart from the content, with a hairline below.
     let line = col().pin(Some(0.0), None, Some(0.0), Some(0.0)).h(1.0).bg(move || ink(0.06));
     let bar = bar.child(line).bg(move || ink(0.035));

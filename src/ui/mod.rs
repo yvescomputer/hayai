@@ -364,9 +364,11 @@ pub(crate) struct Win {
     pub over: NodeId,
     /// The element overlays are in, once there was one.
     pub host: NodeId,
-    /// Logical pixels.
+    /// Logical pixels, in which the app counts.
     pub size: (f32, f32),
     pub scale: f32,
+    /// Size and scale as the desktop has them, without `Ui::zoom`.
+    pub real: ((f32, f32), f32),
     pub serial: u32,
     pub told: u32,
     pub is_new: bool,
@@ -436,6 +438,8 @@ pub(crate) struct Ui {
     pub moved: bool,
     /// Less movement, please.
     calm: bool,
+    /// The desktop's logical pixels per logical pixel of the app.
+    pub zoom: f32,
     /// How many elements can be zoomed.
     zooming: u32,
     /// Textures, shaders and so on, sent with the next commit.
@@ -464,7 +468,7 @@ fn empty() -> Ui {
         nodes: Default::default(), next_layer: 1, free_layers: vec![], next_id: 0, text: TextSystem::new(), waiting: Default::default(), windows: vec![], reserved: vec![],
         picked: None, selection_color: rgb(0x3B82F6).a(0.35),
         dirty_content: Default::default(), dirty_paint: vec![], relayout: vec![], epoch: 0, spill: 0.0, scratch: Content::default(), passed: vec![], batcher: Default::default(), dirty_props: Default::default(),
-        lists: vec![], scroll_to: vec![], ready: vec![], layer_nodes: vec![], chunks: vec![], cutting: false, calm: false, floats: vec![], active: None, drifting: None, moved: false, zooming: 0, ops: vec![], requests: vec![], resized: vec![], items: vec![],
+        lists: vec![], scroll_to: vec![], ready: vec![], layer_nodes: vec![], chunks: vec![], cutting: false, calm: false, zoom: 1.0, floats: vec![], active: None, drifting: None, moved: false, zooming: 0, ops: vec![], requests: vec![], resized: vec![], items: vec![],
         a11y: None, a11y_next: 0, ring: Default::default(), scopes: vec![], autofocus: vec![], shortcuts: vec![], want_row: None,
         zones: Default::default(),
     }
@@ -474,6 +478,11 @@ fn empty() -> Ui {
 pub(crate) fn reset() {
     // Dropped outside the borrow: elements may own things that want the tree.
     let _old = UI.with(|u| std::mem::replace(&mut *u.borrow_mut(), empty()));
+}
+
+/// False while the thread ends and its tree is gone.
+pub(crate) fn alive() -> bool {
+    UI.try_with(|_| ()).is_ok()
 }
 
 /// Short access to the tree. Never call app code inside: it would want the tree too.
@@ -1044,7 +1053,7 @@ impl Ui {
         }
         self.ensure_layer(root);
         self.windows.push(Win {
-            id, root, over: NONE, host: NONE, size: (0.0, 0.0), scale: 1.0, serial: 0, told: 0, is_new: true, focused: true, input: Default::default(), title: String::new(), focus: NONE,
+            id, root, over: NONE, host: NONE, size: (0.0, 0.0), scale: self.zoom, real: ((0.0, 0.0), 1.0), serial: 0, told: 0, is_new: true, focused: true, input: Default::default(), title: String::new(), focus: NONE,
             by_key: false, ring: false, lost: None, chord: Default::default(), popup: None, tight: false, content: root, frame: None, background: Color::CLEAR, follows: None,
         });
         self.mark_layout(root);
@@ -1060,7 +1069,7 @@ impl Ui {
             crate::app::WindowKind::Popup { parent, .. } => Some(parent),
             _ => None,
         };
-        let scale = self.windows.iter().find(|w| Some(w.id) == parent).or(self.windows.first()).map_or(1.0, |w| w.scale);
+        let scale = self.windows.iter().find(|w| Some(w.id) == parent).or(self.windows.first()).map_or(self.zoom, |w| w.scale);
         let follows = (o.width == 0 || o.height == 0).then_some((o.width, o.height));
         if follows.is_some() {
             (o.width, o.height) = self.window_size(root, (o.width, o.height), scale);
@@ -1077,15 +1086,16 @@ impl Ui {
     pub fn fit_content(&mut self, id: WindowId, given: (u32, u32)) {
         if given.0 == 0 || given.1 == 0 {
             let root = self.win(id).unwrap().root;
-            let size = self.window_size(root, given, 1.0);
+            let size = self.window_size(root, given, self.zoom);
             self.win(id).unwrap().follows = Some((given, size));
         }
     }
-    /// How large the content wants to be; a length that is not 0 is given.
+    /// How large the content wants to be, for the desktop; a length that is not 0 is given.
     fn window_size(&mut self, root: NodeId, given: (u32, u32), scale: f32) -> (u32, u32) {
-        let room = if given.0 > 0 { given.0 as f32 } else { f32::INFINITY };
+        let zoom = self.zoom;
+        let room = if given.0 > 0 { given.0 as f32 / zoom } else { f32::INFINITY };
         let (w, h) = self.size_in(root, room, given.0 > 0, scale);
-        let pick = |given: u32, own: f32| crate::app::side(if given > 0 { given } else { own.ceil() as u32 });
+        let pick = |given: u32, own: f32| crate::app::side(if given > 0 { given } else { (own * zoom).ceil() as u32 });
         (pick(given.0, w), pick(given.1, h))
     }
     /// Windows that are as large as their content ask for a new size when that changes.
@@ -1146,8 +1156,28 @@ impl Ui {
         }
     }
 
+    /// Everything in all windows becomes this many times as large as it says.
+    pub fn set_zoom(&mut self, zoom: f32) {
+        self.zoom = zoom;
+        for i in 0..self.windows.len() {
+            let Win { id, real: ((w, h), scale), serial, .. } = self.windows[i];
+            if w > 0.0 {
+                self.resize(id, w, h, scale, serial);
+                // The driver has to hear of it, though the window is as large as before.
+                self.windows[i].told = serial.wrapping_sub(1);
+            } else {
+                self.windows[i].scale = zoom;
+            }
+        }
+        self.zones.told.clear();
+    }
+
+    /// `w` and `h` as the desktop counts them.
     pub fn resize(&mut self, id: WindowId, w: f32, h: f32, scale: f32, serial: u32) {
+        let zoom = self.zoom;
         let Some(win) = self.win(id) else { return };
+        win.real = ((w, h), scale);
+        let (w, h, scale) = (w / zoom, h / zoom, scale * zoom);
         let (root, over, rescaled) = (win.root, win.over, win.scale != scale);
         (win.size, win.scale, win.serial) = ((w, h), scale, serial);
         if rescaled {

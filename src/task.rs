@@ -29,6 +29,10 @@ pub(crate) struct Tasks {
 }
 thread_local!(static TASKS: RefCell<Tasks> = RefCell::default());
 
+/// False while the thread ends and its timers are gone.
+pub(crate) fn alive() -> bool {
+    TASKS.try_with(|_| ()).is_ok()
+}
 fn tasks<R>(f: impl FnOnce(&mut Tasks) -> R) -> R {
     TASKS.with(|t| f(&mut t.borrow_mut()))
 }

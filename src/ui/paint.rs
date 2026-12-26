@@ -481,6 +481,9 @@ impl Ui {
         image::tidy();
         res::take(&mut commit.ops);
         self.tell_zones(commit);
+        if self.zoom != 1.0 {
+            commit.requests.iter_mut().for_each(|r| r.zoom(self.zoom));
+        }
         for (id, to, animate) in std::mem::take(&mut self.scroll_to) {
             let Some(s) = self.window_of(id).map(|w| w.scale) else { continue };
             if let Some((layer, _)) = &self.n(id).layer {

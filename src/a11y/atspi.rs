@@ -600,7 +600,9 @@ impl App {
         } else {
             r
         };
-        let (x, y) = (arg(m, 0) as f32, arg(m, 1) as f32);
+        let z = super::zoomed();
+        let (x, y) = (arg(m, 0) as f32 / z, arg(m, 1) as f32 / z);
+        let int = |v: f32| int(v * z);
         Ok(Ok(match m.member.as_str() {
             "GetExtents" => vec![V::Struct(vec![int(r.x), int(r.y), int(r.w), int(r.h)])],
             "GetPosition" => vec![int(r.x), int(r.y)],
@@ -623,7 +625,8 @@ impl App {
         let (from, to) = (byte(&s, arg(m, 0)), byte(&s, arg(m, 1)));
         let place = self.items.place(i.id).0;
         let whole = Rect { x: 0.0, y: 0.0, w: place.w, h: place.h };
-        let shown = |r: Rect| vec![int(r.x + place.x), int(r.y + place.y), int(r.w), int(r.h)];
+        let z = super::zoomed();
+        let shown = |r: Rect| vec![int((r.x + place.x) * z), int((r.y + place.y) * z), int(r.w * z), int(r.h * z)];
         let piece = |unit| if secret(i) && unit != 0 { (0, s.len()) } else { piece(&s, from, unit, lines) };
         let part = |(a, b): (usize, usize)| vec![say(i, &s[a..b]), V::I32(chars(&s, a)), V::I32(chars(&s, b))];
         let chosen = t.map(|t| (t.anchor.min(t.caret), t.anchor.max(t.caret))).filter(|(a, b)| a != b);
@@ -640,7 +643,7 @@ impl App {
             }
             "GetRangeExtents" => shown(extent(&s, lines, from, to).unwrap_or(whole)),
             "GetOffsetAtPoint" => {
-                let (x, y) = (arg(m, 0) as f32 - place.x, arg(m, 1) as f32 - place.y);
+                let (x, y) = (arg(m, 0) as f32 / z - place.x, arg(m, 1) as f32 / z - place.y);
                 let hit = lines.iter().find(|l| y >= l.rect.y && y < l.rect.y + l.rect.h).and_then(|l| {
                     s[l.range.clone()].char_indices().map(|(b, c)| (l.range.start + b, l.range.start + b + c.len_utf8()))
                         .find(|(a, b)| extent(&s, lines, *a, *b).is_some_and(|r| x >= r.x && x < r.x + r.w))

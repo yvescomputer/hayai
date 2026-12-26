@@ -533,6 +533,41 @@ pub(crate) fn size_of(id: WindowId) -> Signal<(f32, f32)> {
     s
 }
 
+fn tell_sizes(id: WindowId) {
+    if let Some(s) = SIZES.with(|s| s.borrow().iter().find(|s| s.0 == id).map(|s| s.1)) {
+        s.set(ui(|u| u.win(id).map_or((0.0, 0.0), |w| w.size)));
+    }
+}
+
+/// How large everything in the app's windows is drawn, see [`set_zoom`]. Follow it to show it in a menu.
+pub fn zoom() -> Signal<f32> {
+    thread_local!(static ZOOM: Cell<Option<Signal<f32>>> = const { Cell::new(None) });
+    // Tests run several apps on one thread, one after the other.
+    ZOOM.get().filter(|z| z.alive()).unwrap_or_else(|| {
+        let s = global(1.0);
+        ZOOM.set(Some(s));
+        s
+    })
+}
+
+/// Draws everything in all windows this many times as large: text, spaces, corners, pictures. A logical pixel of the app is
+/// then so many of the desktop's, so a window has room for less, and all stays sharp. For a "text size" setting or Ctrl and +.
+///
+/// The sizes in `WindowOptions` and `Request::Size` are those of the desktop and stay as they are.
+pub fn set_zoom(z: f32) {
+    let z = if z.is_finite() { z.clamp(0.2, 8.0) } else { 1.0 };
+    if ui(|u| std::mem::replace(&mut u.zoom, z)) == z {
+        return;
+    }
+    let ids: Vec<WindowId> = ui(|u| {
+        u.set_zoom(z);
+        u.windows.iter().map(|w| w.id).collect()
+    });
+    crate::a11y::set_zoomed(z);
+    ids.into_iter().for_each(tell_sizes);
+    zoom().set(z);
+}
+
 /// Closes a window at the end of the current event. The app ends with its last one.
 pub fn close_window(id: WindowId) {
     request(Request::Close(id));
@@ -667,9 +702,7 @@ pub(crate) fn handle(e: AppEvent) {
     match e {
         AppEvent::Resize { window, w, h, scale, serial } => {
             ui(|u| u.resize(window, w, h, scale, serial));
-            if let Some(s) = SIZES.with(|s| s.borrow().iter().find(|s| s.0 == window).map(|s| s.1)) {
-                s.set((w, h));
-            }
+            tell_sizes(window);
         }
         AppEvent::Input(w, i) => {
             // Presses, releases and keys arriving in one go: each meets the elements as the one before left them.

@@ -239,7 +239,7 @@ fn push(items: &Items, i: &Item, scale: f32, out: &mut Vec<(Id, Node)>) {
     let [sx, sy] = i.scroll;
     let mut t = Affine::translate(Vec2::new((i.rect.x - sx) as f64, (i.rect.y - sy) as f64));
     if i.parent.is_none() {
-        t = Affine::scale(scale as f64) * t;
+        t = Affine::scale((scale * super::zoomed()) as f64) * t;
     }
     n.set_transform(t);
     n.set_bounds(rect(Rect { x: sx, y: sy, ..i.rect }));
