@@ -79,8 +79,8 @@ RTX 5090, 4K at 240 Hz (latency at 1000 Hz), private headless desktop, medians o
 | Open 10,000 elements (PC busy) | 8.2 ms | 69 ms | 91 ms |
 | Close them (PC busy) | 4.0 ms | 8.2 ms | 15 ms |
 | Resize to pixels (slowest 5%) | 4.2 (4.5) ms | 8.4 (8.6) ms | 8.2 (21) ms |
-| Memory, list | 63 MB | 111 MB | 367 MB |
-| Video memory, list | 126 MB | 208 MB | 471 MB |
+| Memory, list | 63 MB | 111 MB | 471 MB |
+| Video memory, list | 126 MB | 208 MB | 367 MB |
 | Program size | 5.6 MB | 23 MB | about 275 MB |
 
 Read them fairly:
