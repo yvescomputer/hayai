@@ -522,6 +522,23 @@ fn several_cursors() {
 }
 
 #[test]
+fn the_focused_field_is_known() {
+    let slot = Rc::new(Cell::new(None));
+    let s = slot.clone();
+    let mut app = TestApp::new(200.0, 100.0, move || {
+        let (field, button) = (input(""), col().size(20.0, 20.0).on_click(|| ()));
+        s.set(Some((field, button)));
+        col().children([field, button])
+    });
+    let (field, button) = slot.get().unwrap();
+    assert!(focused_field().is_none());
+    app.click(field);
+    assert!(focused_field().is_some_and(|f| f == field));
+    app.click(button);
+    assert!(focused_field().is_none());
+}
+
+#[test]
 fn two_editors_can_show_the_same_text() {
     let b = TextBuffer::from("one\ntwo");
     let (c, slot) = (b.clone(), Rc::new(Cell::new(None)));

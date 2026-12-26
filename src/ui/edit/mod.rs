@@ -495,10 +495,14 @@ pub struct Editing(Rc<Field>);
 /// Does something in the text field that has the keyboard, such as undoing, and says whether it did. For menus: an entry
 /// runs after focus went back to where it was before the menu, if what opens the menu has `keep_focus`.
 pub fn edit_focused(c: EditCommand) -> bool {
+    focused_field().and_then(Field::of).is_some_and(|f| f.run(c))
+}
+
+/// The text field that has the keyboard, if one has it.
+pub fn focused_field() -> Option<El> {
     focus::settle_focus();
     let win = crate::app::this_window();
-    let field = ui(|u| u.win(win).map(|w| w.focus)).filter(|f| *f != NONE).and_then(|f| Field::of(El(f)));
-    field.is_some_and(|f| f.run(c))
+    ui(|u| u.win(win).map(|w| w.focus)).filter(|f| *f != NONE).map(El).filter(|f| Field::of(*f).is_some())
 }
 
 impl Editing {
