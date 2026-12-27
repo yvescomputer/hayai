@@ -330,6 +330,25 @@ fn round_clips_cut_glass_too() {
 }
 
 #[test]
+fn what_cuts_its_content_keeps_its_shadow() {
+    let picture = |clip: bool| {
+        let mut app = TestApp::new(120.0, 120.0, move || {
+            let card = col().size(60.0, 60.0).radius(12.0).bg(rgb(0xFFFFFF)).shadow(rgb(0x000000).a(0.5), 4.0, 16.0);
+            let inside = col().size(90.0, 90.0).shrink(0.0).bg(rgb(0xFF0000));
+            let card = if clip { card.clip().child(inside) } else { card.layer() };
+            col().fill().bg(rgb(0xFFFFFF)).pad(30.0, 30.0).child(card)
+        });
+        app.picture()
+    };
+    let (cut, free) = (picture(true), picture(false));
+    for (x, y) in [(60, 94), (60, 100), (94, 60), (26, 60), (60, 27)] {
+        assert_eq!(cut.pixel(x, y), free.pixel(x, y), "{x} {y}");
+    }
+    assert!(cut.pixel(60, 94)[0] < 220, "there is a shadow");
+    assert!(cut.pixel(60, 80)[1] < 10 && cut.pixel(31, 31)[1] > 100, "the content is still cut");
+}
+
+#[test]
 fn sizes_worked_out_before_are_only_used_where_they_are_right() {
     let resize = |w: f32| {
         ui(|u| u.resize(u.windows[0].id, w, 200.0, 1.0, 1));

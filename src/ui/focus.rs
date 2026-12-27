@@ -564,21 +564,19 @@ impl Ui {
             }
         }
     }
-    /// Called for every element that is taken out.
-    pub fn forget_focus(&mut self, id: NodeId) {
+    /// Called once a branch was taken out.
+    pub fn forget_focus(&mut self) {
+        let nodes = &self.nodes;
         for s in &mut self.scopes {
-            if let Some(o) = s.open.as_mut().filter(|o| o.1 == id) {
+            if let Some(o) = s.open.as_mut().filter(|o| nodes.is_gone(o.1)) {
                 o.1 = NONE;
             }
-            if s.node == id {
+            if nodes.is_gone(s.node) {
                 s.node = NONE;
             }
         }
-        self.autofocus.retain(|a| *a != id);
-        self.want_row = self.want_row.filter(|w| w.0 != id);
-        if self.n(id).ext.as_ref().is_some_and(|e| !e.keys.shortcuts.is_empty()) {
-            self.shortcuts.retain(|s| *s != id);
-        }
+        self.autofocus.retain(|a| !nodes.is_gone(*a));
+        self.want_row = self.want_row.filter(|w| !nodes.is_gone(w.0));
     }
 
     fn focus_is_settled(&self) -> bool {

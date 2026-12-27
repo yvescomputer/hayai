@@ -568,10 +568,10 @@ pub(crate) fn panes(outer: El, first: El, second: El, size: Signal<f32>, least: 
 // ---- Following the pointer ----
 
 impl Press {
-    /// An element is gone, and with it what its handlers use.
-    pub fn forget(&mut self, id: NodeId) {
-        self.who.retain(|w| *w != id);
-        self.done |= self.active == id && !CARGO.with(|c| c.borrow().as_ref().is_some_and(|c| c.source == id));
+    /// Elements are gone, and with them what their handlers use.
+    pub fn forget(&mut self, gone: impl Fn(NodeId) -> bool) {
+        self.who.retain(|w| !gone(*w));
+        self.done |= gone(self.active) && !CARGO.with(|c| c.borrow().as_ref().is_some_and(|c| c.source == self.active));
     }
     fn drag(&self, phase: Phase, at: (f32, f32), mods: Mods) -> Drag {
         // Speed over the last moments, not the last step.

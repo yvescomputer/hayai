@@ -105,13 +105,12 @@ impl Pointing {
     fn joins(&self, b: PointerButton) -> bool {
         self.button.is_some_and(|f| f != b) && (self.held.is_some() || self.pressed.is_some() || self.press.is_some())
     }
-    pub fn forget(&mut self, id: NodeId) {
-        self.path.retain(|p| *p != id);
-        self.held = self.held.filter(|h| *h != id);
-        self.pressed = self.pressed.filter(|h| *h != id);
-        self.key_pressed = self.key_pressed.filter(|h| *h != id);
-        self.drag = self.drag.filter(|h| *h != id);
-        self.press.iter_mut().chain(&mut self.swipe).for_each(|p| p.forget(id));
+    pub fn forget(&mut self, gone: impl Fn(NodeId) -> bool) {
+        self.path.retain(|p| !gone(*p));
+        for e in [&mut self.held, &mut self.pressed, &mut self.key_pressed, &mut self.drag] {
+            *e = e.filter(|e| !gone(*e));
+        }
+        self.press.iter_mut().chain(&mut self.swipe).for_each(|p| p.forget(&gone));
     }
 }
 

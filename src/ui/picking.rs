@@ -357,11 +357,12 @@ impl Ui {
             }
         }
     }
-    /// An element goes away, and a selection that starts or ends in it as well.
-    pub(super) fn unpick_removed(&mut self, id: NodeId) {
+    /// Elements went away, and a selection that starts or ends in one of them as well.
+    pub(super) fn unpick_removed(&mut self) {
+        let nodes = &self.nodes;
         if let Some(p) = &mut self.picked {
-            p.ranges.remove(&id);
-            if [p.area, p.anchor.0, p.head.0].contains(&id) {
+            p.ranges.retain(|id, _| !nodes.is_gone(*id));
+            if [p.area, p.anchor.0, p.head.0].into_iter().any(|id| nodes.is_gone(id)) {
                 let area = p.area;
                 self.unpick(area);
             }

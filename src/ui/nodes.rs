@@ -45,6 +45,10 @@ impl Nodes {
         let touched = g.ext.is_some() || g.layer.is_some() || g.text.is_some() || !g.children.is_empty() || g.parent != NONE;
         touched.then(|| std::mem::replace(&mut self.gone, Node { id: NONE, parent: NONE, ..Default::default() }))
     }
+    /// It was there once.
+    pub fn is_gone(&self, id: NodeId) -> bool {
+        id != NONE && self.get(id as usize).is_none()
+    }
     #[inline]
     pub fn get(&self, id: usize) -> Option<&Node> {
         self.slots.get(id & MOST).filter(|n| n.id as usize == id)
