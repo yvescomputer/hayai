@@ -68,8 +68,13 @@ pub(super) fn show(bars: Vec<Bar>, mtm: MainThreadMarker) {
     let add = |m: &NSMenu, title: &str, act: Sel, key: &str, mods: F| m.addItem(&item(title, Some(act), key, mods, mtm));
     let line = |m: &NSMenu| m.addItem(&NSMenuItem::separatorItem(mtm));
 
+    // A menu that is called like the app is the application menu: what it has comes first, the system's entries after it.
+    let (own, bars): (Vec<_>, Vec<_>) = bars.into_iter().partition(|b| b.title == *name);
     let m = submenu(&bar, name, mtm);
-    add(&m, &format!("About {name}"), sel!(orderFrontStandardAboutPanel:), "", cmd);
+    if own.is_empty() {
+        add(&m, &format!("About {name}"), sel!(orderFrontStandardAboutPanel:), "", cmd);
+    }
+    own.into_iter().for_each(|b| fill(&m, b.entries, mtm));
     line(&m);
     let services = submenu(&m, "Services", mtm);
     app.setServicesMenu(Some(&services));

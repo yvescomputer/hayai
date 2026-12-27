@@ -128,6 +128,12 @@ impl Ui {
     }
 }
 
+/// Whether the pointer turns into a hand only over links and stays an arrow over buttons, as is usual on a Mac.
+/// It is for the whole app; `cursor(Cursor::Hand)` on a button then has no effect.
+pub fn hands_only_on_links(on: bool) {
+    ui(|u| u.hands_on_links = on);
+}
+
 impl El {
     /// Runs when it is clicked, or Enter or Space is pressed while it has the keyboard.
     pub fn on_click(self, f: impl Fn() + 'static) -> El {
@@ -664,7 +670,9 @@ impl Ui {
         let Some(w) = self.windows.iter().find(|w| w.id == win) else { return };
         let cursor = w.input.path.iter().rev().find_map(|&i| {
             let e = self.n(i).ext.as_ref()?;
-            e.cursor.or(e.on_click.as_ref().map(|_| Cursor::Hand))
+            let c = e.cursor.or(e.on_click.as_ref().map(|_| Cursor::Hand))?;
+            let link = e.over_link || self.meaning(i).role == Role::Link;
+            Some(if c == Cursor::Hand && self.hands_on_links && !link { Cursor::Arrow } else { c })
         }).unwrap_or_default();
         self.show_cursor(win, cursor);
     }

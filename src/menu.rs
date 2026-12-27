@@ -100,7 +100,8 @@ impl AppMenuItem {
 }
 
 /// Puts menus into the menu bar, between the app's own menu and the Window menu. The Edit menu is there anyway,
-/// so copy and paste work; one called "Edit" or "Window" replaces it.
+/// so copy and paste work; one called "Edit" or "Window" replaces it. What is in one called like the app comes first in the
+/// app's own menu, in place of its "About".
 ///
 /// To keep it up to date, call it in an `effect`: it then changes with the signals it reads.
 /// Call on the app thread.
