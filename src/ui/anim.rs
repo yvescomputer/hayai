@@ -275,7 +275,7 @@ impl Ui {
             at += 1;
         }
         for w in &mut self.windows {
-            ids.iter().for_each(|i| w.input.forget(*i));
+            w.input.forget(|i| ids.contains(&i));
             if ids.contains(&w.focus) {
                 w.focus = NONE;
             }

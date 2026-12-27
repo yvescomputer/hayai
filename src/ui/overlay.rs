@@ -428,9 +428,10 @@ fn inside(r: &Rect, (x, y): (f32, f32)) -> bool {
 }
 
 impl Ui {
-    /// An element is gone, and what is next to it has to go too.
-    pub(super) fn anchor_gone(&mut self, id: NodeId) {
-        for f in self.floats.iter_mut().filter(|f| f.place.anchor == Anchor::El(El(id))) {
+    /// Elements are gone, and what is next to them has to go too.
+    pub(super) fn anchors_gone(&mut self) {
+        let nodes = &self.nodes;
+        for f in self.floats.iter_mut().filter(|f| matches!(f.place.anchor, Anchor::El(e) if nodes.is_gone(e.0))) {
             f.place.window = Some(LOST);
         }
     }

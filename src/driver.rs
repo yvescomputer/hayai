@@ -1356,6 +1356,26 @@ impl Driver {
                 touch(&mut self.touched, grown(e), [0, 0, vp[0] as i32, vp[1] as i32]);
             }
         }
+        // The layer's own box is drawn from here instead of its stored content while its size changes, and when it casts a
+        // shadow: what cuts off its content must not cut that.
+        let scaled = p.picture && grown != [0.0; 2] && p.w > 0.0 && p.h > 0.0;
+        let own = l.content.as_ref().map_or(&[][..], |c| &c.own);
+        let apart = !scaled && (grown != [0.0; 2] || p.clip && own.iter().any(|s| s.shadow_color >> 24 != 0));
+        let own = if apart { own } else { &[] };
+        if !own.is_empty() {
+            let (first, layer, start) = (f.runs.len() as u32, f.layers.len() as u32, f.shapes.len());
+            f.shapes.extend(own.iter().map(|s| resized(s, grown)));
+            let box_ = here.bounds(shapes_and_glyphs(&f.shapes[start..], &[]));
+            if empty(cut(here.scissor, [box_[0].floor(), box_[1].floor(), box_[2].ceil(), box_[3].ceil()].map(|v| v as i32))) {
+                f.shapes.truncate(start);
+            } else {
+                f.runs.push(Run { kind: RunKind::Shapes, start: start as u32, count: own.len() as u32 });
+                f.layers.push(LayerData { m: here.m, t: here.t, opacity: here.opacity, lcd: 0.0, clip: here.clip });
+                f.draws.push(Draw::Runs { content: None, first, count: 1, layer, scissor: here.scissor, box_ });
+                touch(&mut self.touched, box_, here.scissor);
+            }
+        }
+        let own = own.len();
         let mut visible = true;
         if p.clip {
             here.scissor = cut(here.scissor, b.map(|v| v.round() as i32));
@@ -1366,9 +1386,7 @@ impl Driver {
         }
         if visible {
             let mut data = LayerData { m: here.m, t: here.t, opacity: here.opacity, lcd: (here.flat && here.lcd) as u32 as f32, clip: here.clip };
-            // While the size changes, the layer's own box is drawn from here instead of its stored content.
             let mut content = (here, here.scissor);
-            let scaled = p.picture && grown != [0.0; 2] && p.w > 0.0 && p.h > 0.0;
             if scaled {
                 // A picture grows as a whole, and what does not fit the shape of the box is cut off.
                 let k = (pw / p.w).max(ph / p.h);
@@ -1377,17 +1395,6 @@ impl Driver {
                 content.1 = cut(here.scissor, b.map(|v| v.round() as i32));
                 (data.m, data.t, data.lcd) = (content.0.m, content.0.t, 0.0);
                 data.clip = here.clip_to([pw, ph], p).unwrap_or(Clip::NONE);
-            }
-            let own = if grown == [0.0; 2] || scaled { 0 } else { l.content.as_ref().map_or(0, |c| c.own.len()) };
-            if own > 0 {
-                let shapes = l.content.as_ref().unwrap().own.iter().map(|s| resized(s, grown));
-                let (first, layer, start) = (f.runs.len() as u32, f.layers.len() as u32, f.shapes.len());
-                f.runs.push(Run { kind: RunKind::Shapes, start: start as u32, count: own as u32 });
-                f.layers.push(data);
-                f.shapes.extend(shapes);
-                let box_ = here.bounds(shapes_and_glyphs(&f.shapes[start..], &[]));
-                f.draws.push(Draw::Runs { content: None, first, count: 1, layer, scissor: here.scissor, box_ });
-                touch(&mut self.touched, box_, here.scissor);
             }
             if let Some(c) = l.content.as_ref().filter(|c| c.id.is_some()) {
                 let (b, s) = (content.0.bounds(c.bounds), content.1);

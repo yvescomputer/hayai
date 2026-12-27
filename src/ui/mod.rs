@@ -1421,10 +1421,6 @@ impl Ui {
             if !self.n(id).live {
                 continue;
             }
-            self.anchor_gone(id);
-            self.placed.retain(|p| p.0 != id);
-            self.forget_focus(id);
-            self.unpick_removed(id);
             if let Some(t) = &mut self.a11y {
                 t.forget(id);
             }
@@ -1434,16 +1430,10 @@ impl Ui {
                 self.drop_layer(l);
                 self.dirty_content.remove(&id);
             }
-            for w in &mut self.windows {
-                if w.host == id {
-                    w.host = NONE;
-                }
-                w.input.forget(id);
-                if w.focus == id {
-                    w.focus = NONE;
-                }
-            }
             if let Some(e) = &n.ext {
+                if !e.keys.shortcuts.is_empty() {
+                    self.shortcuts.retain(|s| *s != id);
+                }
                 e.chunks.iter().for_each(|c| self.drop_layer(c.0));
                 if let Some(l) = e.list {
                     self.lists[l] = None;
@@ -1451,6 +1441,20 @@ impl Ui {
                 out.push(n);
             }
         }
+        // Few things remember elements. They are asked once, not for each of the elements that went.
+        let nodes = &self.nodes;
+        self.placed.retain(|p| !nodes.is_gone(p.0));
+        for w in &mut self.windows {
+            for e in [&mut w.host, &mut w.focus] {
+                if nodes.is_gone(*e) {
+                    *e = NONE;
+                }
+            }
+            w.input.forget(|e| nodes.is_gone(e));
+        }
+        self.anchors_gone();
+        self.forget_focus();
+        self.unpick_removed();
         out
     }
 }
