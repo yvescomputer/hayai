@@ -379,7 +379,8 @@ impl Ui {
         let mut q = props.clone();
         q.window = window;
         (q.x, q.y) = ((x * s).round(), (y * s).round());
-        (q.w, q.h) = (((x + n.rect.w) * s).round() - q.x, ((y + n.rect.h) * s).round() - q.y);
+        // As its content is painted, which begins at 0 and does not know where the layer is. Else the last pixel could be cut off.
+        (q.w, q.h) = ((n.rect.w * s).round(), (n.rect.h * s).round());
         (q.dx, q.dy, q.blur) = (sane(q.dx * s, 1e6), sane(q.dy * s, 1e6), sane(q.blur * s, 1e4).max(0.0));
         (q.scale, q.rotate) = (sane(q.scale, 1e4), sane(q.rotate, 1e6));
         q.fade = q.fade.map(|v| sane(v * s, 1e6).max(0.0));
