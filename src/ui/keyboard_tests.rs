@@ -643,3 +643,28 @@ fn a_key_for_a_list_that_has_just_become_empty() {
     key(Key::Tab);
     key(Key::End);
 }
+
+#[test]
+fn enter_on_a_button_belongs_to_the_button() {
+    let log = Rc::new(RefCell::new(vec![]));
+    let (a, b) = (log.clone(), log.clone());
+    let made = Rc::new(Cell::new(None));
+    let keep = made.clone();
+    let mut t = crate::testing::TestApp::new(200.0, 200.0, move || {
+        let (button, card) = (col().size(20.0, 20.0).focusable().on_click(move || a.borrow_mut().push("button")), col().size(100.0, 100.0).focusable());
+        keep.set(Some((button, card)));
+        col().child(card.child(button).on_key(move |k| {
+            if k.down {
+                b.borrow_mut().push(if k.key == Key::Enter { "card" } else { "other" });
+            }
+            k.key == Key::Enter
+        }))
+    });
+    let (button, card) = made.get().unwrap();
+    button.focus();
+    t.key(Key::Enter);
+    t.key(Key::Down);
+    card.focus();
+    t.key(Key::Enter);
+    assert_eq!(*log.borrow(), ["button", "other", "card"]);
+}
