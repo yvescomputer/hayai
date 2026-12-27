@@ -46,6 +46,7 @@ pub(crate) use gesture::{let_go, panes, slide_along};
 use focus::navigate;
 pub(crate) use focus::settle_focus;
 pub use focus::{Arrows, FocusRing, assist, set_focus_ring};
+pub use input::hands_only_on_links;
 pub use grid::{Columns, Track, grid};
 pub(crate) use frame::frame;
 pub use icon::icon;
@@ -226,6 +227,8 @@ pub(crate) struct Ext {
     pub on_focus: Vec<Rc<dyn Fn(bool)>>,
     pub focusable: bool,
     pub cursor: Option<Cursor>,
+    /// `cursor` is for a link in its text.
+    pub over_link: bool,
     pub click_through: bool,
     /// Wants to see everything that is pasted.
     pub pastes: bool,
@@ -478,6 +481,8 @@ pub(crate) struct Ui {
     pub a11y: Option<Box<crate::a11y::Tree>>,
     pub a11y_next: u32,
     pub ring: focus::Ring,
+    /// Buttons keep the arrow, as on a Mac.
+    pub hands_on_links: bool,
     scopes: Vec<focus::Scope>,
     autofocus: Vec<NodeId>,
     /// Elements with shortcuts, in the order they got them.
@@ -494,7 +499,7 @@ fn empty() -> Ui {
         picked: None, selection_color: rgb(0x3B82F6).a(0.35),
         dirty_content: Default::default(), dirty_paint: vec![], relayout: vec![], epoch: 0, spill: 0.0, scratch: Content::default(), passed: vec![], batcher: Default::default(), dirty_props: Default::default(),
         lists: vec![], scroll_to: vec![], ready: vec![], layer_nodes: vec![], chunks: vec![], cutting: false, calm: false, zoom: 1.0, floats: vec![], active: None, drifting: None, moved: false, zooming: 0, ops: vec![], requests: vec![], resized: vec![], placed: vec![], items: vec![],
-        a11y: None, a11y_next: 0, ring: Default::default(), scopes: vec![], autofocus: vec![], shortcuts: vec![], want_row: None,
+        a11y: None, a11y_next: 0, ring: Default::default(), hands_on_links: false, scopes: vec![], autofocus: vec![], shortcuts: vec![], want_row: None,
         zones: Default::default(),
     }
 }

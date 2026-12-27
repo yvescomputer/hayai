@@ -165,8 +165,9 @@ impl Skin {
         self
     }
 
-    /// The finished look. Reads the desktop's preferences, so it follows them inside an effect.
-    pub(super) fn tokens(&self) -> Tokens {
+    /// The finished look, for apps that draw parts themselves and want its values without giving the app this look.
+    /// Reads the desktop's preferences, so it follows them inside an effect: `memo(|| Rc::new(Look::Mac.dark(true).tokens()))`.
+    pub fn tokens(&self) -> Tokens {
         let sys = crate::system::system();
         let theme = self.theme.clone().or_else(|| sys.theme.get().filter(|_| self.look == Look::Omarchy));
         let dark = self.dark.unwrap_or_else(|| theme.as_ref().filter(|_| self.look == Look::Omarchy).map_or_else(|| sys.dark.get(), |t| t.dark));
@@ -713,6 +714,10 @@ impl Tokens {
     pub fn redraw(&mut self, f: impl Fn(&Tokens, Part, State, Face) -> Face + 'static) {
         let old = self.draw.clone();
         self.draw = Rc::new(move |t, p, s| f(t, p, s, old(t, p, s)));
+    }
+    /// How menus and tooltips look with it, for [`set_menu_look`](crate::set_menu_look).
+    pub fn menus(&self) -> crate::MenuLook {
+        super::menu_colors(self)
     }
     /// The colours of a mood.
     pub fn mood(&self, m: Mood) -> Tone {

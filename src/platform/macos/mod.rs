@@ -288,9 +288,10 @@ pub(crate) fn run(mut driver: Driver, opts: WindowOptions, wake_out: SyncSender<
     mac.open(WindowId(0), &opts)?;
     mac.driver.step("window made");
     MAC.with(|m| *m.borrow_mut() = Some(mac));
-    turn(); // The first picture is usually ready by now; AppKit still has things to do before it asks for it.
+    // Before the first turn, which brings the app's own menus if it has some.
     menu::set_name(&opts.title);
     menu::show(vec![], mtm);
+    turn(); // The first picture is usually ready by now; AppKit still has things to do before it asks for it.
     let _tests = pretend_display(&main);
     if !background {
         app.activate();

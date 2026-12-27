@@ -10,7 +10,7 @@ fn text_without_a_font_uses_the_apps_own() {
         t.on_screen(el).w
     };
     let view = || {
-        row().align(Align::Start).child(text("iiiiWWWW").label("a"))
+        row().align(Align::Start).child(text("iiiiiiii").label("a"))
     };
     let inter = wide(&mut TestApp::new(300.0, 60.0, view));
     set_ui_font(Font::MONO);

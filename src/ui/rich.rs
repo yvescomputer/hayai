@@ -399,7 +399,8 @@ fn hover_link(el: El, k: Option<usize>) {
             let own = spans[i.links[k].1.clone()].iter_mut().map(|s| s.style.underline.replace(s.style.underline.unwrap_or_default()));
             (k, own.collect())
         });
-        u.nodes[el.0 as usize].ext().cursor = k.map(|_| Cursor::Hand);
+        let e = u.nodes[el.0 as usize].ext();
+        (e.cursor, e.over_link) = (k.map(|_| Cursor::Hand), k.is_some());
         u.mark_paint(el.0);
         if let Some(w) = u.window_of(el.0).map(|w| w.id) {
             u.refresh_cursor(w);

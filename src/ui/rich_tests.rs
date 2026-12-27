@@ -54,7 +54,7 @@ fn an_element_can_stand_on_the_letters_line_and_be_copied_as_words() {
     assert!(middle.y + 20.0 < line && middle.y + 40.0 > line);
     let (x, y) = at(el, 0);
     t.click_at(x, y);
-    t.key_with(Key::Char('a'), Mods { ctrl: true, ..Default::default() });
+    t.key_with(Key::Char('a'), Mods { ctrl: !cfg!(target_os = "macos"), meta: cfg!(target_os = "macos"), ..Mods::default() });
     assert_eq!(crate::selected_text().as_deref(), Some("so x² is  here"));
 }
 
