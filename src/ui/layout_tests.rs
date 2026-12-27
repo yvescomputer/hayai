@@ -170,6 +170,20 @@ fn grid_tracks_with_limits_and_fixed_places() {
 }
 
 #[test]
+fn columns_of_a_table_share_the_room_there_is() {
+    // Three columns that want 40, 100 and 300, in a view of `room` that scrolls sideways.
+    let widths = |room: f32| {
+        let kids = [40.0, 100.0, 300.0].map(|w| col().max_w(w).child(col().w(w).h(10.0)));
+        let kids = kids.map(|k| col().child(k));
+        show(col().scroll_x().child(grid(vec![Track::Fit(120.0); 3]).min_w(Len::Part(1.0)).children(kids)), room, 100.0);
+        kids.map(|k| k.bounds().w)
+    };
+    assert_eq!(widths(200.0), [40.0, 100.0, 120.0], "too narrow: it scrolls");
+    assert_eq!(widths(300.0), [40.0, 100.0, 160.0], "what is cut grows first");
+    assert_eq!(widths(500.0), [60.0, 120.0, 320.0], "then all do");
+}
+
+#[test]
 fn tall_grid_children_stretch_the_last_row_they_cover() {
     let (tall, a, b) = (col().h(100.0).span(1, 2), col().h(30.0), col().h(30.0));
     let g = grid(2).children([tall, a, b]);

@@ -13,6 +13,8 @@ pub enum Track {
     Fr(f32),
     /// As big as what is in it.
     Auto,
+    /// The same, but at most this many pixels as long as the others need the room.
+    Fit(f32),
     /// Between two sizes in pixels: grows before shares are given out.
     MinMax(f32, f32),
     /// A share, but at least this many pixels.
@@ -50,6 +52,7 @@ impl Track {
             Track::Part(a) => Track::Part(v(a)),
             Track::Fr(a) => Track::Fr(share(a)),
             Track::Auto => Track::Auto,
+            Track::Fit(a) => Track::Fit(v(a)),
             Track::MinMax(a, b) => Track::MinMax(v(a), v(b)),
             Track::MinFr(a, b) => Track::MinFr(v(a), share(b)),
         }
@@ -147,6 +150,7 @@ fn size_tracks(tracks: &[Track], want: &[f32], avail: f32, gap: f32, stretch: bo
         Track::Px(v) => v,
         Track::Part(p) if known => avail * p,
         Track::MinMax(min, max) => want.clamp(min, max.max(min)),
+        Track::Fit(max) => want.min(max),
         Track::MinFr(min, _) if known => min,
         Track::MinFr(min, _) => want.max(min),
         Track::Fr(_) if known => 0.0,
@@ -155,21 +159,26 @@ fn size_tracks(tracks: &[Track], want: &[f32], avail: f32, gap: f32, stretch: bo
     if known {
         let mut free = avail - gaps - size.iter().sum::<f32>();
         // Too much content: automatic tracks give way, so text wraps instead of leaving the grid.
-        let auto: f32 = tracks.iter().zip(&size).filter(|t| *t.0 == Track::Auto).map(|t| t.1).sum();
+        let gives = |t: &Track| matches!(t, Track::Auto | Track::Fit(_));
+        let auto: f32 = tracks.iter().zip(&size).filter(|t| gives(t.0)).map(|t| t.1).sum();
         if free < 0.0 && auto > 0.0 && stretch {
             let k = (1.0 + free / auto).max(0.0);
-            size.iter_mut().zip(tracks).filter(|t| *t.1 == Track::Auto).for_each(|t| *t.0 *= k);
+            size.iter_mut().zip(tracks).filter(|t| gives(t.1)).for_each(|t| *t.0 *= k);
         }
         // Tracks with an upper limit grow first, evenly.
+        let most = |i: usize| match tracks[i] {
+            Track::MinMax(_, max) => max,
+            Track::Fit(_) => want[i],
+            _ => 0.0,
+        };
         while free > 0.01 {
-            let open: Vec<usize> = (0..size.len()).filter(|&i| matches!(tracks[i], Track::MinMax(_, max) if size[i] < max - 0.01)).collect();
+            let open: Vec<usize> = (0..size.len()).filter(|&i| size[i] < most(i) - 0.01).collect();
             if open.is_empty() {
                 break;
             }
             let each = free / open.len() as f32;
             for i in open {
-                let Track::MinMax(_, max) = tracks[i] else { continue };
-                let add = each.min(max - size[i]);
+                let add = each.min(most(i) - size[i]);
                 size[i] += add;
                 free -= add;
             }
@@ -196,8 +205,8 @@ fn size_tracks(tracks: &[Track], want: &[f32], avail: f32, gap: f32, stretch: bo
             }
         }
         if !shared && stretch && free > 0.0 {
-            let n = tracks.iter().filter(|t| **t == Track::Auto).count() as f32;
-            size.iter_mut().zip(tracks).filter(|t| *t.1 == Track::Auto).for_each(|t| *t.0 += free / n);
+            let n = tracks.iter().filter(|t| gives(t)).count() as f32;
+            size.iter_mut().zip(tracks).filter(|t| gives(t.1)).for_each(|t| *t.0 += free / n);
         }
     }
     let mut at = 0.0;
@@ -273,7 +282,7 @@ impl Ui {
         let mut want = vec![0.0f32; tracks.len()];
         for Placed(id, [x, _, n, _]) in &items {
             let ask = match tracks[*x] {
-                Track::Auto | Track::MinMax(..) => true,
+                Track::Auto | Track::Fit(_) | Track::MinMax(..) => true,
                 Track::Fr(_) | Track::MinFr(..) => !w.is_finite() || !fits,
                 _ => false,
             };
