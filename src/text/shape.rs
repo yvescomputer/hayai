@@ -287,7 +287,8 @@ impl TextSystem {
             self.words.styles.len() - 1
         }) as u32;
         let (mut above, mut below) = (above + rise, line - above - rise);
-        let object = sp.object.map(|(w, h)| ((w * scale).round(), (h * scale).round()));
+        // Never less room than asked for, or text in the object would be cut off.
+        let object = sp.object.map(|(w, h)| ((w * scale - 0.01).ceil(), (h * scale).round()));
         if let Some((_, h)) = object {
             // Pictures sit on the middle of the capital letters.
             above = sp.stand.map_or((h / 2.0 + m.cap * px / 2.0).ceil(), |a| (a * scale).round()) + rise;

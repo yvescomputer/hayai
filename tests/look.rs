@@ -58,3 +58,23 @@ fn an_effect_does_not_follow_what_its_future_reads() {
     t.update();
     assert_eq!(runs.get(), 2);
 }
+
+#[test]
+fn text_in_a_line_of_text_has_the_room_it_needs() {
+    for size in [10.5, 11.0, 11.5, 12.0, 12.5, 13.0] {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let words = move || text("insider-gaming.com").font(size, 500.0).max_lines(1).max_w(220.0);
+            let both = Rc::new(Cell::new(None));
+            let b = both.clone();
+            let mut t = TestApp::with(WindowOptions { width: 400, height: 100, ..Default::default() }, scale, move || {
+                let (alone, inside) = (words(), words());
+                b.set(Some((alone, inside)));
+                col().align(Align::Start).child(alone).child(rich(Rich::new().text("See ").element(inside).text(" for more.")))
+            });
+            t.settle();
+            let (alone, inside) = both.get().unwrap();
+            let (alone, inside) = (alone.bounds().w, inside.bounds().w);
+            assert!(inside >= alone - 0.02 && inside < alone + 1.01, "{size} at {scale}: {inside} instead of {alone}");
+        }
+    }
+}
