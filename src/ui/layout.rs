@@ -185,8 +185,9 @@ impl Ui {
             let (w, h) = self.grid_size(id, st, inner, exact, scale);
             return (w, h, true);
         }
-        // What scrolls sideways can be as wide as it likes.
-        let (inner, exact) = if self.scrolls(id)[0] { (INF, false) } else { (inner, exact) };
+        // What scrolls sideways can be as wide as it likes, and is at least as wide as there is room.
+        let room = if self.scrolls(id)[0] { Some(if exact { inner } else { 0.0 }) } else { None };
+        let (inner, exact) = if room.is_some() { (INF, false) } else { (inner, exact) };
         let kids = std::mem::take(&mut self.nodes.at_mut(id).children);
         let first = self.items.len();
         let mut fluid = st.wrap;
@@ -213,13 +214,18 @@ impl Ui {
                     a = b;
                 }
             } else {
-                if exact || w > inner {
+                if let Some(room) = room.filter(|r| *r > w) {
+                    self.fit_row(first, first + n, st, room, room - gaps, scale);
+                } else if exact || w > inner {
                     self.fit_row(first, first + n, st, inner, inner - gaps, scale);
                     w = self.items[first..].iter().map(|i| i.main).sum::<f32>() + gaps;
                 }
                 h = self.line_height(first, first + n, scale);
             }
         } else {
+            // Wider than they want to be, they may be lower.
+            let wide = room.map(|room| self.widest(&kids, room, scale));
+            let (inner, exact) = wide.map_or((inner, exact), |w| (w, true));
             let mut gap = 0.0;
             for &c in &kids {
                 let cs = self.nodes.at(c).st;
@@ -235,6 +241,17 @@ impl Ui {
         self.items.truncate(first);
         self.nodes.at_mut(id).children = kids;
         (w, h, fluid)
+    }
+
+    /// Room a column that scrolls sideways has: as much as its widest child wants.
+    fn widest(&mut self, kids: &[NodeId], room: f32, scale: f32) -> f32 {
+        let mut wide = room;
+        for &c in kids {
+            if self.nodes.at(c).st.in_flow() {
+                wide = wide.max(self.size_in(c, INF, false, scale).0);
+            }
+        }
+        wide
     }
 
     /// Width a column gives a child, and the height it then wants.
@@ -569,15 +586,7 @@ impl Ui {
 
     fn arrange_col(&mut self, kids: &[NodeId], st: &Style, inner: Rect, scrolls: [bool; 2], scale: f32) {
         let first = self.items.len();
-        let mut wide = inner.w;
-        if scrolls[0] {
-            // Sideways there is as much room as the widest child wants.
-            for &c in kids.iter() {
-                if self.nodes.at(c).st.in_flow() {
-                    wide = wide.max(self.size_in(c, INF, false, scale).0);
-                }
-            }
-        }
+        let wide = if scrolls[0] { self.widest(kids, inner.w, scale) } else { inner.w };
         for &c in kids {
             let cs = self.nodes.at(c).st;
             if !cs.in_flow() {

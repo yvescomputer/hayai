@@ -184,6 +184,20 @@ fn columns_of_a_table_share_the_room_there_is() {
 }
 
 #[test]
+fn a_view_that_scrolls_sideways_is_as_high_as_what_it_shows() {
+    // Boxes twice as wide as high: how high they are follows from the width they get.
+    let table = || grid(vec![Track::Fit(120.0); 2]).min_w(Len::Part(1.0)).children([100.0, 300.0].map(|w| row().wrap().children([w / 2.0; 2].map(|w| col().size(w, 10.0)))));
+    for (room, high) in [(200.0, 20.0), (400.0, 10.0)] {
+        let (g, view) = (table(), col().scroll_x());
+        show(col().child(view.child(g)), room, 500.0);
+        assert_eq!((view.bounds().h, g.bounds().h), (high, high), "{room}");
+    }
+    let (a, view) = (row().wrap().grow().min_w(60.0).children([50.0; 2].map(|w| col().size(w, 10.0))), row().scroll_x());
+    show(col().child(view.child(a)), 200.0, 500.0);
+    assert_eq!((view.bounds().h, a.bounds().h), (10.0, 10.0));
+}
+
+#[test]
 fn tall_grid_children_stretch_the_last_row_they_cover() {
     let (tall, a, b) = (col().h(100.0).span(1, 2), col().h(30.0), col().h(30.0));
     let g = grid(2).children([tall, a, b]);
