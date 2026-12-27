@@ -744,6 +744,9 @@ impl Ui {
             self.ops.push(Op::ScrollShift(layer, by));
             let e = self.nodes[id as usize].ext();
             e.exact[ax] += shift;
+            if ax == 1 {
+                e.told += shift;
+            }
             e.scroll_at = e.exact.map(|v| v as f32);
             self.tell_scrolled(id);
         }

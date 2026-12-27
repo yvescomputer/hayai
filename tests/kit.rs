@@ -815,3 +815,43 @@ fn overlays_side_by_side() {
         }
     }
 }
+
+#[test]
+fn it_stays_at_the_end_while_more_comes_faster_than_it_glides() {
+    let made = Rc::new(Cell::new(None));
+    let keep = made.clone();
+    let mut t = TestApp::new(200.0, 300.0, move || {
+        let (rows, tall) = (signal(30usize), signal(20.0f32));
+        let list = list_of(move || (0..rows.get()).collect::<Vec<_>>(), |i| *i, |_| about(30.0), move |i| {
+            let i = i.peek();
+            let el = col();
+            effect(move || _ = el.h(20.0 + (i % 3) as f32 * 25.0 + if i == 29 { tall.get() } else { 0.0 }));
+            el
+        });
+        keep.set(Some((rows, tall, list.stick_to_end().grow())));
+        col().child(list)
+    });
+    let (rows, tall, list) = made.get().unwrap();
+    let gap = move || list.content_size().peek().1 - list.scroll_position().1 - list.bounds().h;
+    t.settle();
+    assert!(gap() < 1.0, "it starts at the end, {} away", gap());
+    // The last row grows and new ones come while it glides.
+    for i in 0..40 {
+        tall.update(|h| *h += 24.0);
+        if i % 8 == 0 {
+            rows.update(|n| *n += 1);
+        }
+        t.advance_ms(30);
+    }
+    t.settle();
+    assert!(gap() < 1.0, "it is {} away from the end", gap());
+    // Whoever scrolls up while it glides stays there.
+    tall.update(|h| *h += 400.0);
+    t.advance_ms(30);
+    t.hover(list);
+    t.wheel(0.0, -600.0);
+    t.advance_ms(30);
+    tall.update(|h| *h += 24.0);
+    t.settle();
+    assert!(gap() > 200.0, "it went back to the end, {} away", gap());
+}

@@ -252,6 +252,10 @@ pub(crate) struct Ext {
     pub sticky_end: Option<f32>,
     /// Stays at the end when content is added.
     pub stick: bool,
+    /// On its way to the end, whatever is added until it is there, and whether it glides or jumps.
+    pub heading: Option<(f64, bool)>,
+    /// Where the render thread said it was the last time, up and down.
+    pub told: f64,
     /// What scrolls is painted into several layers, so what is out of view costs nothing: number, fingerprint.
     pub chunks: Vec<(LayerId, u64)>,
     pub exit: Option<crate::motion::Motion>,
