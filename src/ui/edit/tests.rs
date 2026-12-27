@@ -1042,7 +1042,7 @@ fn what_is_around_a_field_sees_first_what_is_pasted() {
         })
     });
     t.focus();
-    t.app.key_with(Key::Char('v'), Mods { ctrl: true, ..Default::default() });
+    t.app.key_with(Key::Char('v'), Mods { ctrl: !MAC, meta: MAC, ..Default::default() });
     assert!(t.app.requests.iter().any(|r| matches!(r, Request::Paste(_))));
     got.set(vec![]);
     let png: std::sync::Arc<[u8]> = [1, 2].into();
