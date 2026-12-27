@@ -150,6 +150,22 @@ fn whoever_follows_it_hears_how_far_it_is_scrolled() {
 }
 
 #[test]
+fn it_scrolls_by_itself_until_it_is_told_to_stop() {
+    let tall = || col().size(100.0, 100.0).scroll().label("area").child(col().size(100.0, 1000.0).shrink(0.0));
+    let mut app = crate::testing::TestApp::new(100.0, 100.0, tall);
+    let area = app.get("area");
+    area.drift(0.0, 200.0);
+    app.advance_ms(500);
+    let y = area.scroll_position().1;
+    assert!((60.0..140.0).contains(&y), "{y}");
+    area.drift(0.0, 0.0);
+    app.settle();
+    let y = area.scroll_position().1;
+    app.advance_ms(500);
+    assert_eq!(area.scroll_position().1, y);
+}
+
+#[test]
 fn whoever_follows_it_hears_how_much_there_is_to_scroll() {
     let (rows, high) = (signal(100usize), signal(50.0));
     let mut app = crate::testing::TestApp::new(200.0, 200.0, move || {

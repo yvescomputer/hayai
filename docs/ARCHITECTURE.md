@@ -349,6 +349,9 @@ d.replace(a..b, "typed");                                // costs its paragraph
 d.set_spans(paragraph, highlights);                      // colours cost nothing, fonts and sizes its layout
 ```
 
+An element that edits text itself asks `EditCommand::of_key(&key, code)` what a key means on this platform, gets the entries of an Edit menu
+as `Event::Edit`, and scrolls with `drift` while a selection is dragged beyond the edge.
+
 ### Pitfalls
 
 * `TextLayout` and `Document` are in physical pixels, `TextStyle` in logical ones. `max_w` as well: multiply with the scale.

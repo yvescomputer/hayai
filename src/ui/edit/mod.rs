@@ -492,10 +492,13 @@ impl El {
 #[derive(Clone)]
 pub struct Editing(Rc<Field>);
 
-/// Does something in the text field that has the keyboard, such as undoing, and says whether it did. For menus: an entry
-/// runs after focus went back to where it was before the menu, if what opens the menu has `keep_focus`.
+/// Does something in the text field that has the keyboard, such as undoing, and says whether it did. An element that edits
+/// text without being a field gets it as `Event::Edit`. For menus: an entry runs after focus went back to where it was before the menu, if what opens the menu has `keep_focus`.
 pub fn edit_focused(c: EditCommand) -> bool {
-    focused_field().and_then(Field::of).is_some_and(|f| f.run(c))
+    match focused_field().and_then(Field::of) {
+        Some(f) => f.run(c),
+        None => super::input::edit(crate::app::this_window(), c),
+    }
 }
 
 /// The text field that has the keyboard, if one has it.

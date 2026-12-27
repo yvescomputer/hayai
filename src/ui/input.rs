@@ -45,6 +45,8 @@ pub enum Event {
     PasteImage(std::sync::Arc<[u8]>),
     /// Files that were copied in a file manager.
     PasteFiles(Vec<std::path::PathBuf>),
+    /// Something from the Edit menu, for elements that edit text without being a field: see `edit_focused`.
+    Edit(super::edit::EditCommand),
     /// Something from another app is held over the element. Return true to take it.
     DragOver(Dragged),
     /// Sent to who took `DragOver` when the drag went elsewhere or ended.
@@ -303,6 +305,11 @@ fn bubble(path: &[NodeId], mut ev: impl FnMut(NodeId) -> Event) -> Option<NodeId
         let has = ui(|u| u.nodes[id as usize].ext.as_ref().is_some_and(|e| e.widget.is_some() || !e.on_event.is_empty()));
         has && deliver(id, &ev(id))
     })
+}
+
+/// Hands what a menu asks for to who has the keyboard.
+pub(super) fn edit(win: WindowId, c: super::edit::EditCommand) -> bool {
+    bubble(&focus_path(win), |_| Event::Edit(c)).is_some()
 }
 
 /// Places and ways as the app counts them.

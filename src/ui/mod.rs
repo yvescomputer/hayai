@@ -973,6 +973,16 @@ impl El {
     pub fn scroll_to(self, x: Option<f32>, y: Option<f32>, animate: bool) {
         ui(|u| u.scroll_to.push((self.0, [x, y].map(|v| v.map(f64::from)), animate)));
     }
+    /// Scrolls by itself until told otherwise, so many logical pixels a second and no further than there is something:
+    /// while something is dragged beyond the edge. `drift(0.0, 0.0)` ends it.
+    pub fn drift(self, x: f32, y: f32) {
+        ui(|u| {
+            let Some(scale) = u.window_of(self.0).map(|w| w.scale) else { return };
+            if let Some(l) = u.n(self.0).layer.as_ref().map(|l| l.0) {
+                u.ops.push(Op::Drift(l, [x * scale, y * scale]));
+            }
+        });
+    }
     /// How far it is scrolled, in logical pixels.
     pub fn scroll_position(self) -> (f32, f32) {
         ui(|u| u.nodes[self.0 as usize].ext.as_ref().map_or((0.0, 0.0), |e| (e.scroll_at[0], e.scroll_at[1])))

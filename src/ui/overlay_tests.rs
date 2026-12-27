@@ -546,6 +546,22 @@ fn a_menu_edits_the_field_that_had_the_keyboard() {
 }
 
 #[test]
+fn a_menu_edits_what_is_no_field_as_well() {
+    let heard = Rc::new(Cell::new(None));
+    let h = heard.clone();
+    let mut app = TestApp::new(100.0, 100.0, move || {
+        col().size(50.0, 50.0).focusable().autofocus().on_event(move |e| match e {
+            Event::Edit(c) => h.replace(Some(*c)).is_none(),
+            _ => false,
+        })
+    });
+    app.settle();
+    assert!(edit_focused(EditCommand::Undo));
+    assert_eq!(heard.get(), Some(EditCommand::Undo));
+    assert!(!edit_focused(EditCommand::Undo));
+}
+
+#[test]
 fn quitting_closes_every_window() {
     let (mut app, _) = app_with(|b| b);
     open_window(WindowOptions { width: 50, height: 50, confirm_close: true, ..Default::default() }, || text("other"));

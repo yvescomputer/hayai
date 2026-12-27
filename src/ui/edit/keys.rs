@@ -71,6 +71,13 @@ pub enum EditCommand {
 
 use EditCommand::*;
 
+impl EditCommand {
+    /// What a key means in text on this platform, for editors of one's own. `code` also has the keys of code editors.
+    pub fn of_key(k: &KeyEvent, code: bool) -> Option<EditCommand> {
+        command(cfg!(target_os = "macos"), code, k)
+    }
+}
+
 /// `code` also has the keys of code editors.
 pub(crate) fn command(mac: bool, code: bool, k: &KeyEvent) -> Option<EditCommand> {
     let Mods { shift, ctrl, alt, meta } = k.mods;
