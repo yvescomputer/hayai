@@ -291,6 +291,11 @@ impl Overlay {
     pub fn is_open(self) -> bool {
         ui(|u| u.floats.iter().any(|f| f.id == self.0))
     }
+    /// What it shows, to point at it or to know its size. Nothing once it is closed or while it has a
+    /// window of its own.
+    pub fn el(self) -> Option<El> {
+        ui(|u| u.floats.iter().find(|f| f.id == self.0 && f.popup.is_none() && f.node != NONE).map(|f| El(f.node)))
+    }
 }
 
 pub(crate) struct Float {

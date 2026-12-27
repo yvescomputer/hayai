@@ -300,6 +300,17 @@ fn elements_know_that_their_menu_is_open() {
 }
 
 #[test]
+fn code_opens_a_menu_and_knows_where_it_is() {
+    let (mut app, button) = app_with(|el| col().child(el));
+    let menu = menu_at(button, vec![item("One", || {})]);
+    app.settle();
+    let (list, one) = (menu.el().unwrap(), app.get("One"));
+    assert!(list.bounds().w >= one.bounds().w && list.bounds().y >= button.bounds().y + button.bounds().h);
+    menu.close();
+    assert!(menu.el().is_none());
+}
+
+#[test]
 fn menus_work_with_the_keyboard() {
     let log = Rc::new(RefCell::new(vec![]));
     let (mut app, button) = menu_app(log.clone());
