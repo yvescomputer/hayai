@@ -226,7 +226,7 @@ impl OverlayPlace {
             s.ghost |= self.passive;
         });
         if self.focuses {
-            el.focus_scope();
+            el.scope_at(self.above);
         }
         if self.modal {
             el.semantics(|s| s.modal = true);

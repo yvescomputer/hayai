@@ -495,6 +495,28 @@ fn overlays_in_a_window_without_room() {
 }
 
 #[test]
+fn what_opens_beneath_a_guide_leaves_it_the_keyboard() {
+    let (mut app, button) = app_with(|b| col().child(b));
+    let guide = overlay(Anchor::Window).stays().above().motion(None).open(|| col().size(200.0, 100.0).children(["next", "skip"].map(|l| col().size(60.0, 20.0).label(l).focusable())));
+    app.settle();
+    let next = app.get("next");
+    assert_eq!(app.focused(), Some(next));
+    // Neither a menu nor a dialog that asks for it.
+    let menu = menu_at(button, vec![item("One", || {})]);
+    let form = overlay(button).open(|| col().child(col().size(20.0, 20.0).label("field").focusable().autofocus()));
+    app.settle();
+    assert_eq!(app.focused(), Some(next));
+    app.key(Key::Tab);
+    app.key(Key::Tab);
+    assert_eq!(app.focused(), Some(next));
+    menu.close();
+    form.close();
+    app.settle();
+    assert_eq!(app.focused(), Some(next));
+    guide.close();
+}
+
+#[test]
 fn windows_as_large_as_their_content_follow_it() {
     let wide = signal(300.0f32);
     let mut app = crate::testing::TestApp::with(WindowOptions { width: 0, height: 90, ..Default::default() }, 1.0, move || col().child(col().w(wide).h(500.0)));
