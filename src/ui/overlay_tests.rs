@@ -311,6 +311,17 @@ fn code_opens_a_menu_and_knows_where_it_is() {
 }
 
 #[test]
+fn menus_are_as_wide_as_what_they_belong_to() {
+    for (field, menu) in [(260.0, 260.0), (60.0, 190.0)] {
+        let (mut app, button) = app_with(move |el| col().child(el.w(field).menu(|| vec![item("One", || {})])));
+        app.click(button);
+        app.settle();
+        let list = app.get_role(Role::Menu, "button");
+        assert_eq!(list.bounds().w, menu);
+    }
+}
+
+#[test]
 fn menus_work_with_the_keyboard() {
     let log = Rc::new(RefCell::new(vec![]));
     let (mut app, button) = menu_app(log.clone());
