@@ -828,13 +828,13 @@ fn it_stays_at_the_end_while_more_comes_faster_than_it_glides() {
             effect(move || _ = el.h(20.0 + (i % 3) as f32 * 25.0 + if i == 29 { tall.get() } else { 0.0 }));
             el
         });
-        keep.set(Some((rows, tall, list.stick_to_end().grow())));
+        keep.set(Some((rows, tall, list.stick_to_end().grow(), list.content_size())));
         col().child(list)
     });
-    let (rows, tall, list) = made.get().unwrap();
-    let gap = move || list.content_size().peek().1 - list.scroll_position().1 - list.bounds().h;
+    let (rows, tall, list, content) = made.get().unwrap();
+    let gap = move || content.peek().1 - list.scroll_position().1 - list.bounds().h;
     t.settle();
-    assert!(gap() < 1.0, "it starts at the end, {} away", gap());
+    assert!(gap().abs() < 1.0, "it starts at the end, {} away", gap());
     // The last row grows and new ones come while it glides.
     for i in 0..40 {
         tall.update(|h| *h += 24.0);
@@ -844,7 +844,7 @@ fn it_stays_at_the_end_while_more_comes_faster_than_it_glides() {
         t.advance_ms(30);
     }
     t.settle();
-    assert!(gap() < 1.0, "it is {} away from the end", gap());
+    assert!(gap().abs() < 1.0, "it is {} away from the end", gap());
     // Whoever scrolls up while it glides stays there.
     tall.update(|h| *h += 400.0);
     t.advance_ms(30);
@@ -854,4 +854,36 @@ fn it_stays_at_the_end_while_more_comes_faster_than_it_glides() {
     tall.update(|h| *h += 24.0);
     t.settle();
     assert!(gap() > 200.0, "it went back to the end, {} away", gap());
+}
+
+#[test]
+fn it_starts_at_the_end_also_when_its_size_is_only_known_later() {
+    for late in [40.0, 90.0, 300.0] {
+        let made = Rc::new(Cell::new(None));
+        let keep = made.clone();
+        let mut t = TestApp::new(200.0, 300.0, move || {
+            let (open, place) = (signal(false), Rc::new(Cell::new(None)));
+            let bar = col().h(late).pin(Some(0.0), None, Some(0.0), Some(0.0));
+            let high = bar.measured();
+            keep.set(Some((open, place.clone())));
+            col().child(col().fill().child_if(move || open.get(), move || {
+                let list = list_of(|| (0..30).collect::<Vec<_>>(), |i| *i, |_| about(30.0), |i| {
+                    // As text that is only measured once it is there.
+                    let (el, first) = (col(), col().h(20.0 + (i.peek() % 3) as f32 * 25.0));
+                    let size = first.measured();
+                    el.child(first).child_if(move || size.get().1 > 40.0, || col().h(60.0))
+                });
+                effect(move || _ = list.pad_each(0.0, 0.0, 0.0, high.get().1));
+                place.set(Some((list, list.content_size())));
+                list.stick_to_end().grow()
+            })).child(bar)
+        });
+        let (open, place) = made.take().unwrap();
+        t.settle();
+        open.set(true);
+        t.settle();
+        let (list, content) = place.get().unwrap();
+        let gap = content.peek().1 - list.scroll_position().1 - list.bounds().h;
+        assert!(gap.abs() < 1.0, "{gap} away from the end with {late} below");
+    }
 }
