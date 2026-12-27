@@ -1061,15 +1061,6 @@ impl Ui {
                 self.mark_structure(p);
                 self.loosen(p);
             }
-            // Layers in it have a new layer to count their place from. What is still being built has no places yet.
-            let fresh = p == NONE && self.n(id).spot.epoch == 0;
-            let mut inside = if fresh { vec![] } else { self.n(id).children.to_vec() };
-            while let Some(c) = inside.pop() {
-                match self.n(c).layer {
-                    Some(_) => _ = self.dirty_props.insert(c),
-                    None => inside.extend(self.n(c).children.iter()),
-                }
-            }
         }
     }
     /// Something in `id` can now be outside of it, and so outside of what it is in.
@@ -1087,6 +1078,15 @@ impl Ui {
         self.layer_nodes[i] = id;
         self.nodes[id as usize].layer = Some((l, Box::default()));
         self.dirty_content.insert(id);
+        // Layers in it have a new layer to count their place from. What is still being built has no places yet.
+        let fresh = self.n(id).parent == NONE && self.n(id).spot.epoch == 0;
+        let mut inside = if fresh { vec![] } else { self.n(id).children.to_vec() };
+        while let Some(c) = inside.pop() {
+            match self.n(c).layer {
+                Some(_) => _ = self.dirty_props.insert(c),
+                None => inside.extend(self.n(c).children.iter()),
+            }
+        }
     }
     fn new_layer(&mut self) -> LayerId {
         self.free_layers.pop().unwrap_or_else(|| {
