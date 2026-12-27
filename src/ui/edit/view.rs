@@ -306,7 +306,7 @@ impl State {
         if e.full != size || rebased {
             e.full = size;
             e.scroll_size = size.map(|s| (s.0 as f32, s.1 as f32)).unwrap();
-            u.dirty_props.insert(id);
+            u.mark_props(id);
         }
 
         self.retile(f, u, id, &lines);

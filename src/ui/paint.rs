@@ -379,7 +379,8 @@ impl Ui {
         let mut q = props.clone();
         q.window = window;
         (q.x, q.y) = ((x * s).round(), (y * s).round());
-        (q.w, q.h) = (((x + n.rect.w) * s).round() - q.x, ((y + n.rect.h) * s).round() - q.y);
+        // As its content is painted, which begins at 0 and does not know where the layer is. Else the last pixel could be cut off.
+        (q.w, q.h) = ((n.rect.w * s).round(), (n.rect.h * s).round());
         (q.dx, q.dy, q.blur) = (sane(q.dx * s, 1e6), sane(q.dy * s, 1e6), sane(q.blur * s, 1e4).max(0.0));
         (q.scale, q.rotate) = (sane(q.scale, 1e4), sane(q.rotate, 1e6));
         q.fade = q.fade.map(|v| sane(v * s, 1e6).max(0.0));
@@ -415,14 +416,16 @@ impl Ui {
             let Some(n) = self.nodes.get(id as usize).filter(|n| n.live) else { continue };
             let Some((_, p)) = &n.layer else { continue };
             let old = n.ext.as_ref().and_then(|e| e.reach);
+            if old.is_some_and(|o| o.1 == OFTEN) {
+                continue;
+            }
             if n.st.z > 0 || n.parent == NONE || old.is_none() && (p.dx, p.dy) == (0.0, 0.0) {
                 continue;
             }
             let r = Rect { x: n.rect.x + p.dx, y: n.rect.y + p.dy, ..n.rect };
             let new = match old {
                 // It glides over everything in between.
-                Some((a, times)) if times < OFTEN => (both(a, r), times + 1),
-                Some(_) => continue,
+                Some((a, times)) => (both(a, r), times + 1),
                 None => (both(n.rect, r), 0),
             };
             let new = if new.1 == OFTEN { (Rect { x: -1e9, y: -1e9, w: 2e9, h: 2e9 }, OFTEN) } else { new };
@@ -486,7 +489,7 @@ impl Ui {
                 crate::dev::painted(id, l, self.n(id).site, &c);
                 commit.ops.push(Op::Content(l, c));
                 commit.ops.push(Op::Children(l, kids));
-                self.dirty_props.insert(id);
+                self.mark_props(id);
             }
             // The glyph atlas was full, and glyphs of some layers had to go.
             let robbed = std::mem::take(&mut self.text.atlas.robbed);
@@ -497,10 +500,12 @@ impl Ui {
         }
         self.text.end_painting();
         self.dirty_content.extend(elsewhere);
-        for id in std::mem::take(&mut self.dirty_props) {
+        let mut due = std::mem::take(&mut self.dirty_props);
+        for id in due.drain(..) {
+            self.nodes[id as usize].props_due = false;
             let Some((window, s)) = self.window_of(id).map(|w| (w.id, w.scale)) else {
                 if self.n(id).live {
-                    self.dirty_props.insert(id);
+                    self.mark_props(id);
                 }
                 continue;
             };
@@ -513,6 +518,9 @@ impl Ui {
                 n.ext().enter_later = None;
                 commit.ops.push(Op::Props(l, p));
             }
+        }
+        if self.dirty_props.is_empty() {
+            self.dirty_props = due;
         }
         self.paint_ring(commit);
         commit.ops.append(&mut self.text.atlas.ops);

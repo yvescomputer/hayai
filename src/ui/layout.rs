@@ -407,7 +407,7 @@ impl Ui {
         for i in 0..if self.nodes.at(id).text.is_some() { 0 } else { self.nodes.at(id).children.len() } {
             let c = self.nodes.at(id).children[i];
             if self.nodes.at(c).layer.is_some() {
-                self.dirty_props.insert(c);
+                self.mark_props(c);
             } else {
                 self.layers_moved(c);
             }
@@ -428,7 +428,7 @@ impl Ui {
             self.moved = true;
             self.mark_meaning(id);
             if layer {
-                self.dirty_props.insert(id);
+                self.mark_props(id);
                 if (old.w, old.h) != (r.w, r.h) {
                     self.mark_paint(id);
                 }
@@ -489,7 +489,7 @@ impl Ui {
             let cs = self.nodes.at(c).st;
             if cs.sticky {
                 // How far it may be pushed depends on its parent.
-                self.dirty_props.insert(c);
+                self.mark_props(c);
             }
             if let Some(pin) = cs.abs.filter(|_| !cs.hidden && !cs.leaving && !cs.floating) {
                 let pin = if st.mirror { [pin[2], pin[1], pin[0], pin[3]] } else { pin };
@@ -643,18 +643,17 @@ impl Ui {
         let e = self.nodes[id as usize].ext();
         if e.scroll_size != size {
             let old = std::mem::replace(&mut e.scroll_size, size);
-            if e.stick && (e.heading.is_some() || e.exact[1] + r.h as f64 >= old.1 as f64 - 2.0) {
+            if let Some(t) = e.stick.as_mut().filter(|t| t.heading.is_some() || e.exact[1] + r.h as f64 >= old.1 as f64 - 2.0) {
                 let end = (size.1 - r.h).max(0.0) as f64;
                 // More came while it was still jumping: it goes on with that and does not start to glide.
-                let glides = e.heading.map_or(old.1 > r.h, |h| h.1);
-                e.heading = (end > 0.0).then_some((end, glides));
+                let glides = t.heading.map_or(old.1 > r.h, |h| h.1);
+                t.heading = (end > 0.0).then_some((end, glides));
                 self.scroll_to.push((id, [None, Some(size.1 as f64)], glides));
             }
-            let e = self.nodes[id as usize].ext();
             if let Some(s) = e.content {
                 self.resized.push((s, size));
             }
-            self.dirty_props.insert(id);
+            self.mark_props(id);
         }
     }
 

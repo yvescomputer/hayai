@@ -107,7 +107,7 @@ pub fn range_slider(from: Signal<f64>, to: Signal<f64>, limits: RangeInclusive<f
         // Right behind the thumb while that is dragged, together with it when it moves by itself.
         ui(|u| {
             u.nodes[bar.0 as usize].layer.as_mut().unwrap().1.glide = held.get().is_none().then_some(t.moves.slide.calm());
-            u.dirty_props.insert(bar.0);
+            u.mark_props(bar.0);
         });
     });
     let [a, b] = [thumbs[0].0, thumbs[1].0];

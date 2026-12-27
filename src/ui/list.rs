@@ -393,7 +393,7 @@ fn rearrange(el: El, ix: usize, to: &[Option<usize>], sizes: &[RowSize]) {
         for id in &moved {
             if let Some(l) = &mut u.nodes[*id as usize].layer {
                 l.1.glide = glide;
-                u.dirty_props.insert(*id);
+                u.mark_props(*id);
             }
         }
         if let Some((_, m)) = moving {
@@ -410,7 +410,7 @@ fn rearrange(el: El, ix: usize, to: &[Option<usize>], sizes: &[RowSize]) {
         after(Duration::from_secs_f32(s.seconds()), move || ui(|u| for id in moved {
             if u.n(id).live && let Some(l) = &mut u.nodes[id as usize].layer {
                 l.1.glide = None;
-                u.dirty_props.insert(id);
+                u.mark_props(id);
             }
         }));
     }
@@ -596,7 +596,7 @@ impl El {
     }
     /// As long as the end is in view, it stays in view when content is added.
     pub fn stick_to_end(self) -> El {
-        self.ext(|e| e.stick = true)
+        self.ext(|e| e.stick = Some(Box::default()))
     }
 }
 
@@ -744,8 +744,8 @@ impl Ui {
             self.ops.push(Op::ScrollShift(layer, by));
             let e = self.nodes[id as usize].ext();
             e.exact[ax] += shift;
-            if ax == 1 {
-                e.told += shift;
+            if let Some(t) = e.stick.as_mut().filter(|_| ax == 1) {
+                t.told += shift;
             }
             e.scroll_at = e.exact.map(|v| v as f32);
             self.tell_scrolled(id);
@@ -775,9 +775,9 @@ impl Ui {
         let e = self.nodes[id as usize].ext();
         if (e.exact[ax] - e.origin[ax]).abs() > 400_000.0 {
             e.origin[ax] = (e.exact[ax] / 65536.0).floor() * 65536.0;
-            self.dirty_props.insert(id);
+            self.mark_props(id);
         }
-        let origin = e.origin[ax] - pad as f64;
+        let origin = self.nodes[id as usize].ext().origin[ax] - pad as f64;
         // From whole pixel to whole pixel, or tiles that were not measured yet would leave a gap to the next one.
         let snap = |at: f64| ((at - origin) * scale as f64 + 0.01).round() / scale as f64;
         let place = |start: f64, end: f64| {

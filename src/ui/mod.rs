@@ -207,6 +207,15 @@ pub struct Rect {
 
 pub(crate) type Handler = Rc<dyn Fn(&Event) -> bool>;
 
+/// What stays at its end. In a box of its own, because everything that moves has an `Ext`.
+#[derive(Default)]
+pub(crate) struct Stick {
+    /// On its way to the end, whatever is added until it is there, and whether it glides or jumps.
+    pub heading: Option<(f64, bool)>,
+    /// Where the render thread said it was the last time, up and down.
+    pub told: f64,
+}
+
 /// What most elements do not have, kept out of the node so that stays small.
 #[derive(Default)]
 pub(crate) struct Ext {
@@ -254,11 +263,7 @@ pub(crate) struct Ext {
     /// How far down it may go, if that is not the end of its parent.
     pub sticky_end: Option<f32>,
     /// Stays at the end when content is added.
-    pub stick: bool,
-    /// On its way to the end, whatever is added until it is there, and whether it glides or jumps.
-    pub heading: Option<(f64, bool)>,
-    /// Where the render thread said it was the last time, up and down.
-    pub told: f64,
+    pub stick: Option<Box<Stick>>,
     /// What scrolls is painted into several layers, so what is out of view costs nothing: number, fingerprint.
     pub chunks: Vec<(LayerId, u64)>,
     pub exit: Option<crate::motion::Motion>,
@@ -337,6 +342,8 @@ pub(crate) struct Node {
     pub varies: bool,
     /// On layers: patches are expected.
     pub changing: bool,
+    /// It is in `dirty_props`.
+    pub props_due: bool,
     /// On layers: how many pixels changing text reaches out of its box to the sides.
     pub spill: u8,
     /// Room it turned out to need.
@@ -438,7 +445,7 @@ pub(crate) struct Ui {
     /// Where the layers are that the layer being painted has met so far.
     pub passed: Vec<Rect>,
     pub batcher: batch::Batcher,
-    pub dirty_props: FxHashSet<NodeId>,
+    pub dirty_props: Vec<NodeId>,
     pub lists: Vec<Option<list::List>>,
     pub scroll_to: Vec<(NodeId, [Option<f64>; 2], bool)>,
     /// How much of a scrolling area has content, in physical pixels: news for the render thread.
@@ -684,7 +691,7 @@ impl El {
         ui(|u| {
             u.ensure_layer(self.0);
             f(&mut u.nodes[self.0 as usize].layer.as_mut().unwrap().1);
-            u.dirty_props.insert(self.0);
+            u.mark_props(self.0);
             u.mark_meaning(self.0);
         });
         self
@@ -1092,7 +1099,7 @@ impl Ui {
         let mut inside = if fresh { vec![] } else { self.n(id).children.to_vec() };
         while let Some(c) = inside.pop() {
             match self.n(c).layer {
-                Some(_) => _ = self.dirty_props.insert(c),
+                Some(_) => _ = self.mark_props(c),
                 None => inside.extend(self.n(c).children.iter()),
             }
         }
@@ -1280,7 +1287,7 @@ impl Ui {
                 n.dirty = true;
                 if n.layer.is_some() {
                     self.dirty_content.insert(i);
-                    self.dirty_props.insert(i);
+                    self.mark_props(i);
                 }
                 todo.extend(&self.nodes[i as usize].children);
             }
@@ -1381,7 +1388,14 @@ impl Ui {
             n.repaint = how;
         }
         if n.layer.is_some() {
-            self.dirty_props.insert(id);
+            self.mark_props(id);
+        }
+    }
+    /// The numbers of its layer changed. A list and a mark, because this is all that something moving costs here.
+    #[inline]
+    pub fn mark_props(&mut self, id: NodeId) {
+        if !std::mem::replace(&mut self.nodes[id as usize].props_due, true) {
+            self.dirty_props.push(id);
         }
     }
     /// Elements came, went or changed layers: paint the whole layer.
@@ -1419,7 +1433,6 @@ impl Ui {
             if let Some((l, _)) = n.layer {
                 self.drop_layer(l);
                 self.dirty_content.remove(&id);
-                self.dirty_props.remove(&id);
             }
             for w in &mut self.windows {
                 if w.host == id {

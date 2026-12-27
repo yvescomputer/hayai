@@ -102,3 +102,29 @@ fn layers_stay_where_they_are_when_what_they_are_in_becomes_one() {
     shown.get().unwrap().set(true);
     assert_eq!(at(&mut t), [255, 0, 0], "with a layer below");
 }
+
+#[test]
+fn what_is_clipped_keeps_its_last_pixels() {
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        for (x, w) in [(20.6, 40.6), (20.4, 40.4), (20.5, 40.5), (20.3, 40.7), (20.7, 40.3), (20.0, 40.6)] {
+            let mut t = TestApp::with(WindowOptions { width: 100, height: 100, ..Default::default() }, scale, move || {
+                let rim = col().fill().border(1.0, rgb(0xFF0000)).click_through();
+                let sheet = col().size(w, w).clip().child(col().scroll_x().child(col().size(200.0, 20.0).bg(rgb(0x0000FF)))).child(rim);
+                col().fill().bg(rgb(0xFFFFFF)).child(sheet.pin(Some(x), Some(x), None, None))
+            });
+            t.settle();
+            let p = t.picture();
+            let red = |x: usize, y: usize| {
+                let i = (y * p.w as usize + x) * 4;
+                p.rgba[i] > 200 && p.rgba[i + 1] < 80 && p.rgba[i + 2] < 80
+            };
+            let mid = ((x + w / 2.0) * scale) as usize;
+            let across = (0..p.w as usize).filter(|i| red(*i, mid)).collect::<Vec<_>>();
+            let down = (0..p.h as usize).filter(|i| red(mid, *i)).collect::<Vec<_>>();
+            for line in [&across, &down] {
+                let far = line.last().copied().unwrap_or(0) as f32 + 1.0 - line.first().copied().unwrap_or(0) as f32;
+                assert!((far - w * scale).abs() <= 1.0, "{x}+{w} at {scale}: across {across:?}, down {down:?}");
+            }
+        }
+    }
+}
