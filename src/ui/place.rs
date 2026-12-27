@@ -298,7 +298,7 @@ impl Ui {
                 while let Some(i) = todo.pop() {
                     if u.n(i).layer.is_some() {
                         u.dirty_content.insert(i);
-                        u.dirty_props.insert(i);
+                        u.mark_props(i);
                     }
                     todo.extend(&u.nodes[i as usize].children);
                 }

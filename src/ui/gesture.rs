@@ -264,7 +264,7 @@ fn follow(el: El, axis: Axis, from: (f32, f32)) {
         let s = u.window_of(el.0).map_or(1.0, |w| w.scale);
         u.ensure_layer(el.0);
         u.nodes[el.0 as usize].layer.as_mut().unwrap().1.follow = Some(([from.0 * s, from.1 * s], [axis != Axis::Y, axis != Axis::X]));
-        u.dirty_props.insert(el.0);
+        u.mark_props(el.0);
     });
 }
 fn show_cursor(win: WindowId, c: Cursor) {
@@ -376,7 +376,7 @@ impl Reorder {
                 u.ensure_layer(*k);
                 let p = &mut u.nodes[*k as usize].layer.as_mut().unwrap().1;
                 (p.spring, p.glide) = (Some(ASIDE), Some(ASIDE));
-                u.dirty_props.insert(*k);
+                u.mark_props(*k);
             }
             let s = u.window_of(list.0)?.scale;
             let n = &mut u.nodes[id as usize];
@@ -423,7 +423,7 @@ impl Reorder {
                 let (id, p) = (self.kids[i].0, u.nodes[self.kids[i].0 as usize].layer.as_mut().map(|l| &mut l.1));
                 if let Some(p) = p.filter(|p| (p.dx, p.dy) != off) {
                     (p.dx, p.dy) = off;
-                    u.dirty_props.insert(id);
+                    u.mark_props(id);
                 }
             }
         });
@@ -464,7 +464,7 @@ impl Reorder {
             for (id, _) in self.kids.iter().filter(|k| there.contains(&k.0)) {
                 if let Some((_, p)) = &mut u.nodes[*id as usize].layer {
                     (p.dx, p.dy) = (0.0, 0.0);
-                    u.dirty_props.insert(*id);
+                    u.mark_props(*id);
                 }
             }
             if let Some((_, p)) = u.nodes[self.el.0 as usize].layer.as_mut().filter(|(_, p)| p.follow.is_some()) {

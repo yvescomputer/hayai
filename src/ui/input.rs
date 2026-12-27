@@ -255,9 +255,11 @@ pub(crate) fn scrolled(layer: LayerId, at: [f64; 2], zoom: f32) {
         let e = u.nodes[i as usize].ext();
         told = e.scrolled;
         (e.exact, e.scroll_at) = (at, at.map(|v| v as f32));
-        // It arrived, or somebody scrolled back up.
-        let last = std::mem::replace(&mut e.told, at[1]);
-        e.heading = e.heading.filter(|h| at[1] < h.0 - 2.0 && at[1] > last - 0.5);
+        if let Some(t) = &mut e.stick {
+            // It arrived, or somebody scrolled back up.
+            let last = std::mem::replace(&mut t.told, at[1]);
+            t.heading = t.heading.filter(|h| at[1] < h.0 - 2.0 && at[1] > last - 0.5);
+        }
         let rescaled = zooms && std::mem::replace(&mut e.zoom, zoom) != zoom;
         let edits = e.edit.is_some();
         if let Some(t) = &mut u.a11y {

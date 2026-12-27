@@ -59,13 +59,13 @@ impl El {
             let l = &mut u.nodes[id as usize].layer.as_mut().unwrap().1;
             if l.glide.is_none() {
                 l.glide = Some(s);
-                u.dirty_props.insert(id);
+                u.mark_props(id);
             }
         });
         after(Duration::from_secs_f32(s.seconds()), move || ui(|u| {
             if u.n(id).live && let Some(l) = &mut u.nodes[id as usize].layer {
                 l.1.glide = l.1.glide.filter(|g| *g != s);
-                u.dirty_props.insert(id);
+                u.mark_props(id);
             }
         }));
         self
@@ -290,7 +290,7 @@ impl Ui {
         [p.dx, p.dy, p.scale, p.rotate, p.opacity] = if calm { [before[0], before[1], before[2], before[3], to[4]] } else { to };
         p.leaving = Some(m.spring);
         n.ext().leave = Some(Leave { ticket, before });
-        self.dirty_props.insert(id);
+        self.mark_props(id);
         // What is around closes up right away.
         let p = self.n(id).parent;
         if p != NONE {
@@ -308,7 +308,7 @@ impl Ui {
             [p.dx, p.dy, p.scale, p.rotate, p.opacity] = l.before;
             p.leaving = None;
         }
-        self.dirty_props.insert(id);
+        self.mark_props(id);
         self.mark_layout(id);
     }
     fn left(&self, id: NodeId, ticket: u32) -> bool {

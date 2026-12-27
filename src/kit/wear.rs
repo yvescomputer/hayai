@@ -114,11 +114,11 @@ pub(super) fn wear(el: El, face: impl Fn(&Tokens) -> Face + 'static) -> El {
                 p.spring = p.spring.or(Some(t.moves.quick));
                 if std::mem::replace(&mut native, f.native) != f.native {
                     p.system = f.native.then(|| System::Glass(NativeGlass::default()));
-                    u.dirty_props.insert(el.0);
+                    u.mark_props(el.0);
                 }
                 let p = &mut u.nodes[el.0 as usize].layer.as_mut().unwrap().1;
                 if keep(&mut p.opacity, &mut opacity, f.opacity) | keep(&mut p.scale, &mut scale, f.scale) | keep(&mut p.material, &mut material, f.material) {
-                    u.dirty_props.insert(el.0);
+                    u.mark_props(el.0);
                     if f.material.is_some() {
                         u.mark_paint(el.0);
                     }
