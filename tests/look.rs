@@ -78,3 +78,27 @@ fn text_in_a_line_of_text_has_the_room_it_needs() {
         }
     }
 }
+
+#[test]
+fn layers_stay_where_they_are_when_what_they_are_in_becomes_one() {
+    let shown = Rc::new(Cell::new(None));
+    let keep = shown.clone();
+    let mut t = TestApp::new(100.0, 100.0, move || {
+        let on = signal(false);
+        keep.set(Some(on));
+        // Without a layer of its own as long as nothing with one lies under it.
+        let bar = col().size(60.0, 20.0).bg(rgb(0x202020)).child(col().size(10.0, 10.0).bg(rgb(0xFF0000)).layer().pin(Some(5.0), Some(5.0), None, None));
+        col()
+            .child(col().fill().child_if(move || on.get(), || col().fill().bg(rgb(0x0000FF)).layer()))
+            .child(bar.pin(Some(20.0), Some(60.0), None, None))
+    });
+    let at = |t: &mut TestApp| {
+        t.settle();
+        let p = t.picture();
+        let i = (70 * p.w as usize + 30) * 4;
+        [p.rgba[i], p.rgba[i + 1], p.rgba[i + 2]]
+    };
+    assert_eq!(at(&mut t), [255, 0, 0]);
+    shown.get().unwrap().set(true);
+    assert_eq!(at(&mut t), [255, 0, 0], "with a layer below");
+}

@@ -226,7 +226,7 @@ impl OverlayPlace {
             s.ghost |= self.passive;
         });
         if self.focuses {
-            el.focus_scope();
+            el.scope_at(self.above);
         }
         if self.modal {
             el.semantics(|s| s.modal = true);
@@ -290,6 +290,11 @@ impl Overlay {
     /// Whether it is still there.
     pub fn is_open(self) -> bool {
         ui(|u| u.floats.iter().any(|f| f.id == self.0))
+    }
+    /// What it shows, to point at it or to know its size. Nothing once it is closed or while it has a
+    /// window of its own.
+    pub fn el(self) -> Option<El> {
+        ui(|u| u.floats.iter().find(|f| f.id == self.0 && f.popup.is_none() && f.node != NONE).map(|f| El(f.node)))
     }
 }
 

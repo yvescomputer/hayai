@@ -300,6 +300,28 @@ fn elements_know_that_their_menu_is_open() {
 }
 
 #[test]
+fn code_opens_a_menu_and_knows_where_it_is() {
+    let (mut app, button) = app_with(|el| col().child(el));
+    let menu = menu_at(button, vec![item("One", || {})]);
+    app.settle();
+    let (list, one) = (menu.el().unwrap(), app.get("One"));
+    assert!(list.bounds().w >= one.bounds().w && list.bounds().y >= button.bounds().y + button.bounds().h);
+    menu.close();
+    assert!(menu.el().is_none());
+}
+
+#[test]
+fn menus_are_as_wide_as_what_they_belong_to() {
+    for (field, menu) in [(260.0, 260.0), (60.0, 190.0)] {
+        let (mut app, button) = app_with(move |el| col().child(el.w(field).menu(|| vec![item("One", || {})])));
+        app.click(button);
+        app.settle();
+        let list = app.get_role(Role::Menu, "button");
+        assert_eq!(list.bounds().w, menu);
+    }
+}
+
+#[test]
 fn menus_work_with_the_keyboard() {
     let log = Rc::new(RefCell::new(vec![]));
     let (mut app, button) = menu_app(log.clone());
@@ -470,6 +492,28 @@ fn overlays_in_a_window_without_room() {
             app.update();
         }
     }
+}
+
+#[test]
+fn what_opens_beneath_a_guide_leaves_it_the_keyboard() {
+    let (mut app, button) = app_with(|b| col().child(b));
+    let guide = overlay(Anchor::Window).stays().above().motion(None).open(|| col().size(200.0, 100.0).children(["next", "skip"].map(|l| col().size(60.0, 20.0).label(l).focusable())));
+    app.settle();
+    let next = app.get("next");
+    assert_eq!(app.focused(), Some(next));
+    // Neither a menu nor a dialog that asks for it.
+    let menu = menu_at(button, vec![item("One", || {})]);
+    let form = overlay(button).open(|| col().child(col().size(20.0, 20.0).label("field").focusable().autofocus()));
+    app.settle();
+    assert_eq!(app.focused(), Some(next));
+    app.key(Key::Tab);
+    app.key(Key::Tab);
+    assert_eq!(app.focused(), Some(next));
+    menu.close();
+    form.close();
+    app.settle();
+    assert_eq!(app.focused(), Some(next));
+    guide.close();
 }
 
 #[test]

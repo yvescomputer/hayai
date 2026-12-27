@@ -44,6 +44,8 @@ pub(crate) struct Scope {
     node: NodeId,
     /// While open: its window, and what had focus before.
     open: Option<(WindowId, NodeId)>,
+    /// Lies above all others, like a guided tour. The last ones of the list.
+    above: bool,
 }
 
 /// Focus whose element went away: where it was, and what it was in.
@@ -98,7 +100,14 @@ impl El {
     /// While the element is shown, focus stays inside; afterwards it goes back to where it was.
     /// For dialogs, menus and popups. With `modal` in its semantics, shortcuts outside rest too.
     pub fn focus_scope(self) -> El {
-        ui(|u| u.scopes.push(Scope { node: self.0, open: None }));
+        self.scope_at(false)
+    }
+    /// A scope that is `above` keeps the focus from those that open beneath it.
+    pub(crate) fn scope_at(self, above: bool) -> El {
+        ui(|u| {
+            let at = u.scopes.iter().rposition(|s| above || !s.above).map_or(0, |i| i + 1);
+            u.scopes.insert(at, Scope { node: self.0, open: None, above });
+        });
         self
     }
     /// Can be focused with a click or from code, but Tab passes by.
@@ -314,6 +323,11 @@ impl Ui {
     /// The scope that has the keyboard: the one opened last.
     fn scope(&self, win: WindowId) -> Option<NodeId> {
         self.scopes.iter().rev().find(|s| s.node != NONE && s.open.is_some_and(|o| o.0 == win)).map(|s| s.node)
+    }
+    /// Something above everything has the keyboard, and `id` is not in it.
+    fn kept_from(&self, win: WindowId, id: NodeId) -> bool {
+        let top = self.scopes.last().filter(|s| s.above && s.node != NONE && s.open.is_some_and(|o| o.0 == win));
+        top.is_some_and(|s| !self.inside(id, s.node))
     }
     pub fn modal(&self, win: WindowId) -> Option<NodeId> {
         self.scope(win).filter(|s| self.n(*s).ext.as_ref().is_some_and(|e| e.semantics.modal))
@@ -576,7 +590,7 @@ impl Ui {
         let mut calls = vec![];
         // Scopes that closed give focus back, the last one first.
         for i in (0..self.scopes.len()).rev() {
-            let Scope { node, open } = self.scopes[i];
+            let Scope { node, open, .. } = self.scopes[i];
             let Some((win, back)) = open else { continue };
             let Some((root, focus, lost)) = self.win(win).map(|w| (w.root, w.focus, w.lost)) else {
                 self.scopes[i].open = None;
@@ -596,12 +610,15 @@ impl Ui {
         self.scopes.retain(|s| s.node != NONE);
         // Scopes that opened take it.
         for i in 0..self.scopes.len() {
-            let Scope { node, open } = self.scopes[i];
+            let Scope { node, open, .. } = self.scopes[i];
             let Some((win, root, focus)) = self.window_of(node).map(|w| (w.id, w.root, w.focus)) else { continue };
             if open.is_some() || !self.usable(node, root) {
                 continue;
             }
             self.scopes[i].open = Some((win, focus));
+            if self.kept_from(win, node) {
+                continue;
+            }
             if focus == NONE || !self.inside(focus, node) {
                 let first = self.stops(node, NONE).iter().find(|s| s.1).map_or(node, |s| s.0);
                 calls.extend(self.focus(win, first));
@@ -611,7 +628,11 @@ impl Ui {
         }
         for id in std::mem::take(&mut self.autofocus) {
             match self.window_of(id).map(|w| (w.id, w.root)) {
-                Some((win, root)) if self.usable(id, root) => calls.extend(self.focus(win, id)),
+                Some((win, root)) if self.usable(id, root) => {
+                    if !self.kept_from(win, id) {
+                        calls.extend(self.focus(win, id));
+                    }
+                }
                 _ => self.autofocus.push(id),
             }
         }

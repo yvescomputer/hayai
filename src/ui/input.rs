@@ -149,6 +149,7 @@ impl El {
         self.ext(|e| e.on_event.push(Rc::new(f)))
     }
     /// Handles a key while this element or something in it has focus. On a window's root element: always.
+    /// Enter and Space on a button in it press the button instead.
     pub fn on_key(self, f: impl Fn(&KeyEvent) -> bool + 'static) -> El {
         self.on_event(move |e| matches!(e, Event::Key(k) if f(k)))
     }
@@ -260,6 +261,9 @@ pub(crate) fn scrolled(layer: LayerId, at: [f64; 2], zoom: f32) {
         let e = u.nodes[i as usize].ext();
         told = e.scrolled;
         (e.exact, e.scroll_at) = (at, at.map(|v| v as f32));
+        // It arrived, or somebody scrolled back up.
+        let last = std::mem::replace(&mut e.told, at[1]);
+        e.heading = e.heading.filter(|h| at[1] < h.0 - 2.0 && at[1] > last - 0.5);
         let rescaled = zooms && std::mem::replace(&mut e.zoom, zoom) != zoom;
         let edits = e.edit.is_some();
         if let Some(t) = &mut u.a11y {
@@ -558,13 +562,20 @@ fn key(win: WindowId, k: KeyEvent) {
     }
     let path = focus_path(win);
     let closes = |k: &KeyEvent| k.key == Key::Escape && escaped(win);
-    if bubble(&path, |_| Event::Key(k.clone())).is_some() || !k.down || closes(&k) || run_shortcut(win, &k) || navigate(win, &k) {
+    // What has focus comes first, also with what Enter and Space do to it: a dialog that acts on Enter must not
+    // do so when its Cancel button has focus.
+    let (around, own) = path.split_at(path.len().saturating_sub(1));
+    if bubble(own, |_| Event::Key(k.clone())).is_some() {
+        return;
+    }
+    let presses = matches!(k.key, Key::Enter | Key::Space) && k.down && k.mods == Mods::default() && ui(|u| own.iter().any(|id| u.clickable(*id)));
+    if !presses && bubble(around, |_| Event::Key(k.clone())).is_some() || !k.down || closes(&k) || !presses && (run_shortcut(win, &k) || navigate(win, &k)) {
         return;
     }
     let plain = k.mods == Mods::default();
     match k.key {
         Key::Escape if plain && ui(|u| u.win(win).is_some_and(|w| w.popup.is_some())) => crate::app::close_window(win),
-        Key::Enter | Key::Space if plain && ui(|u| u.clickable(*path.last().unwrap())) => {
+        _ if presses => {
             if k.repeat {
                 return;
             }

@@ -4,6 +4,10 @@
 use super::*;
 use crate::menu::{AppMenuItem, What};
 
+/// How wide menus are.
+const NARROWEST: f32 = 190.0;
+const WIDEST: f32 = 420.0;
+
 /// An entry of a menu, the same as for the system's menu bar.
 pub fn item(title: impl Into<String>, f: impl Fn() + 'static) -> AppMenuItem {
     AppMenuItem::new(title, f)
@@ -111,7 +115,12 @@ fn show(place: OverlayPlace, items: Vec<AppMenuItem>, tree: Rc<Tree>) -> Overlay
     let of = place.anchor;
     let o = place.open(move || {
         let list = panel(q, items);
-        if let Anchor::El(e) = of { list.labelled_by(e) } else { list }
+        let Anchor::El(e) = of else { return list };
+        if top {
+            // Lines up with what it belongs to, as below a field to choose from.
+            list.min_w(e.bounds().w.clamp(NARROWEST, WIDEST));
+        }
+        list.labelled_by(e)
     });
     p.me.set(Some(o));
     tree.chain.borrow_mut().push(o);
@@ -121,7 +130,7 @@ fn show(place: OverlayPlace, items: Vec<AppMenuItem>, tree: Rc<Tree>) -> Overlay
 fn panel(p: Rc<Panel>, items: Vec<AppMenuItem>) -> El {
     let l = p.tree.look;
     let marks = (items.iter().any(|i| i.checked), items.iter().any(|i| !i.icon.is_empty()));
-    let list = col().pad(l.pad, l.pad).min_w(190.0).max_w(420.0).radius(l.radius).smooth(0.6).material(l.material).shadow(l.shadow, 12.0, 36.0).role(Role::Menu).scroll().rubber(false);
+    let list = col().pad(l.pad, l.pad).min_w(NARROWEST).max_w(WIDEST).radius(l.radius).smooth(0.6).material(l.material).shadow(l.shadow, 12.0, 36.0).role(Role::Menu).scroll().rubber(false);
     if l.native {
         list.native();
     }

@@ -194,7 +194,7 @@ fn keys_go_to_the_focus_and_bubble_and_tab_moves_on() {
     key(Key::Char('y'));
     key(Key::Tab);
     key(Key::Enter);
-    assert_eq!(*log.borrow(), ["one", "one", "root", "one", "root", "root", "click"]);
+    assert_eq!(*log.borrow(), ["one", "one", "root", "one", "root", "click"]);
 }
 
 #[test]

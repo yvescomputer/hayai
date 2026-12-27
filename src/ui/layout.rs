@@ -643,9 +643,14 @@ impl Ui {
         let e = self.nodes[id as usize].ext();
         if e.scroll_size != size {
             let old = std::mem::replace(&mut e.scroll_size, size);
-            if e.stick && e.exact[1] + r.h as f64 >= old.1 as f64 - 2.0 {
-                self.scroll_to.push((id, [None, Some(size.1 as f64)], old.1 > r.h));
+            if e.stick && (e.heading.is_some() || e.exact[1] + r.h as f64 >= old.1 as f64 - 2.0) {
+                let end = (size.1 - r.h).max(0.0) as f64;
+                // More came while it was still jumping: it goes on with that and does not start to glide.
+                let glides = e.heading.map_or(old.1 > r.h, |h| h.1);
+                e.heading = (end > 0.0).then_some((end, glides));
+                self.scroll_to.push((id, [None, Some(size.1 as f64)], glides));
             }
+            let e = self.nodes[id as usize].ext();
             if let Some(s) = e.content {
                 self.resized.push((s, size));
             }
