@@ -134,6 +134,13 @@ static void next(void) {
         if ([c isEqual:@"wait"]) { later(n[1]); return; }
         else if ([c isEqual:@"shot"]) shot(a.count > 2 ? ws[(NSUInteger)n[2]] : w, a[1]);
         else if ([c isEqual:@"move"]) mouse(w, NSEventTypeMouseMoved, n[1], n[2], 0);
+        else if ([c isEqual:@"grab"]) { // grab <x> <y>: whether the window could be moved by this place. It stays where it is.
+            static int grabbed; static dispatch_once_t once;
+            dispatch_once(&once, ^{ method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(performWindowDragWithEvent:)), imp_implementationWithBlock(^(id me, id e) { grabbed++; })); });
+            int before = grabbed; double x = n[1], y = n[2]; mouse(w, NSEventTypeLeftMouseDown, n[1], n[2], 1);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ mouse(w, NSEventTypeLeftMouseDragged, x + 6, y, 1); });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 350 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ mouse(w, NSEventTypeLeftMouseUp, x + 6, y, 1); fprintf(stderr, "grab %g %g: %s\n", x, y, grabbed > before ? "moves the window" : "no"); });
+        }
         else if ([c isEqual:@"down"]) mouse(w, NSEventTypeLeftMouseDown, n[1], n[2], 1);
         else if ([c isEqual:@"drag"]) mouse(w, NSEventTypeLeftMouseDragged, n[1], n[2], 1);
         else if ([c isEqual:@"up"]) mouse(w, NSEventTypeLeftMouseUp, n[1], n[2], 1);
