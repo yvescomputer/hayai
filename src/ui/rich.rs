@@ -330,7 +330,7 @@ impl Ui {
     }
     /// The same while the children are out of their node.
     fn size_inside_of(&mut self, id: NodeId, kids: &[NodeId], scale: f32) {
-        self.nodes[id as usize].children = kids.to_vec();
+        self.nodes[id as usize].children = nodes::Kids::from(kids);
         let inner = self.n(id).rect.w - self.n(id).st.pad[0] - self.n(id).st.pad[2];
         self.size_inside(id, inner, scale);
         self.nodes[id as usize].children.clear();

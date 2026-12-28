@@ -434,7 +434,7 @@ fn any_change_lays_out_like_starting_over() {
                 }
                 25 if e != root => {
                     let p = ui(|u| u.n(e.0).parent);
-                    let old: Vec<NodeId> = ui(|u| u.n(p).children.clone());
+                    let old = ui(|u| u.n(p).children.clone());
                     El(p).clear();
                     old.iter().for_each(|k| assert!(ui(|u| !u.n(*k).live || u.n(*k).st.leaving)));
                     all.retain(|e| ui(|u| u.n(e.0).live));

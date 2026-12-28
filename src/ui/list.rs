@@ -917,7 +917,7 @@ pub(crate) fn update_lists(prefetch: bool) -> bool {
             let mut kids: Vec<NodeId> = l.tiles.values().map(|t| t.node).collect();
             let old = std::mem::take(&mut u.nodes[node as usize].children);
             kids.extend(old.into_iter().filter(|c| !u.lists[ix].as_ref().unwrap().tiles.values().any(|t| t.node == *c)));
-            u.nodes[node as usize].children = kids;
+            u.nodes[node as usize].children = nodes::Kids::from(kids);
             u.mark_inside(node);
             gone
         });
