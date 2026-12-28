@@ -49,6 +49,10 @@ pub struct Timer(u64);
 impl Timer {
     /// It will not run again. Harmless when it is over anyway.
     pub fn stop(self) {
+        // What an app owns may stop timers when it is dropped, even at the very end of the thread.
+        if !alive() {
+            return;
+        }
         // Dropped outside the borrow: what a timer owns may use timers itself.
         let _gone: (Vec<_>, Vec<_>) = tasks(|t| (t.timers.extract_if(.., |k, _| k.1 == self.0).collect(), t.frames.extract_if(.., |f| f.0 == self.0).collect()));
     }
@@ -298,6 +302,20 @@ fn poll(n: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A panic there would end the whole process.
+    #[test]
+    fn what_a_timer_owns_can_stop_others_while_the_thread_ends() {
+        struct Stops(Timer);
+        impl Drop for Stops {
+            fn drop(&mut self) {
+                self.0.stop();
+            }
+        }
+        std::thread::spawn(|| {
+            let owned = Stops(after(Duration::from_secs(60), || {}));
+            after(Duration::from_secs(60), move || drop(owned));
+        }).join().unwrap();
+    }
     #[test]
     fn timers_run_in_order_and_stop() {
         let log = Rc::new(RefCell::new(vec![]));

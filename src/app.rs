@@ -394,15 +394,17 @@ pub fn run(opts: WindowOptions, build: impl FnOnce() -> El + Send + 'static) {
             _ = size_out.send(ui(|u| u.windows[0].follows).map_or(size, |f| f.1));
             app_thread(events, &to_window, &wake_in, &mut wake)
         });
-        if let Err(p) = std::panic::catch_unwind(app) {
+        let end = std::panic::catch_unwind(app);
+        // Hanging up tells the windows, which would otherwise stay there without anything happening in them.
+        drop((to_window, size_out));
+        if let Err(p) = end {
             *CRASH.lock().unwrap() = Some(message(&*p));
-            // Hanging up tells the windows, which would otherwise stay there without anything happening in them.
-            drop((to_window, size_out));
             wake.or_else(|| wake_in.recv().ok()).inspect(|w| w.wake());
-            // Not to the end of the thread: there the app's own values would be dropped, in whatever state they are.
-            loop {
-                std::thread::park();
-            }
+        }
+        // Not to the end of the thread: there the app's own values would be dropped one after the other, and what they do
+        // then, such as stopping a timer, may need what is already gone. The process ends with the main thread.
+        loop {
+            std::thread::park();
         }
     }).unwrap();
     let (width, height) = if size.0 == 0 || size.1 == 0 { size_in.recv().unwrap_or(size) } else { size };
