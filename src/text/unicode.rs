@@ -289,8 +289,42 @@ struct Unit {
 
 /// Calls `f` for every place in `s` where a line can or must end, except the end of the text. Linear.
 pub fn line_breaks(s: &str, mut f: impl FnMut(usize, Break)) {
+    let b = s.as_bytes();
+    let plain = |i: usize| b.get(i).is_some_and(u8::is_ascii_alphanumeric);
+    // No rule looks past a plain letter or digit, neither forward nor back. So the text can be cut at any of them,
+    // and most of it is words with spaces between them, which need no rules at all.
+    let (mut units, mut from) = (vec![], 0);
+    while from < b.len() {
+        let mut i = from;
+        while plain(i) {
+            i += 1;
+        }
+        let word = i;
+        while word > from && matches!(b.get(i), Some(b',' | b'.' | b':' | b';' | b'!' | b'?')) {
+            i += 1;
+        }
+        let spaces = i;
+        while b.get(i) == Some(&b' ') {
+            i += 1;
+        }
+        if word > from && i > spaces && plain(i) {
+            f(i, Break::Allowed);
+            from = i;
+            continue;
+        }
+        // By the rules, from the last plain character to the next.
+        let start = word.saturating_sub(1).max(from);
+        let end = (word.max(from + 1)..b.len()).find(|i| plain(*i));
+        by_the_rules(&s[start..end.map_or(b.len(), |e| e + 1)], &mut units, |at, k| f(start + at, k));
+        from = end.unwrap_or(b.len());
+    }
+}
+
+/// The same for any text, with `units` as room to work in.
+fn by_the_rules(s: &str, units: &mut Vec<Unit>, mut f: impl FnMut(usize, Break)) {
     use Lb::*;
-    let mut units: Vec<Unit> = Vec::with_capacity(s.len());
+    units.clear();
+    units.reserve(s.len());
     for (at, c) in s.char_indices() {
         let p = props(c);
         if matches!(p.lb, CM | ZWJ) {
@@ -521,5 +555,21 @@ mod tests {
         let at: Vec<usize> = out.iter().map(|b| b.0).collect();
         assert_eq!(at, [6, 10, 18, 24, 30, 33]);
         assert_eq!(out[2].1, Break::Required);
+    }
+
+    #[test]
+    fn plain_words_take_a_shorter_way_to_the_same_lines() {
+        let pieces = [
+            "a", "Z", "7", "word", "x1", " ", "  ", ",", ".", ":", ";", "!", "?", "-", "/", "%", "$", "(", ")", "[", "}", "\"", "'", "\t", "\n", "\r", "\u{B}", "\u{85}", "\u{A0}", "\u{AD}", "\u{200B}",
+            "\u{200D}", "\u{2060}", "\u{301}", "\u{2010}", "\u{2014}", "\u{2028}", "\u{AB}", "\u{BB}", "\u{201C}", "\u{201D}", "\u{20AC}", "\u{FFFC}", "\u{E9}", "\u{5D0}", "漢", "。", "「", "ー", "한", "ᄀ", "ᅡ", "👩", "🏽", "🇨", "ก", "ᬅ", "᭄",
+        ];
+        let mut dice = crate::testing::dice();
+        for _ in 0..20_000 {
+            let s: String = (0..1 + dice(12)).map(|_| pieces[dice(pieces.len())]).collect();
+            let (mut quick, mut full) = (vec![], vec![]);
+            line_breaks(&s, |i, k| quick.push((i, k)));
+            by_the_rules(&s, &mut vec![], |i, k| full.push((i, k)));
+            assert_eq!(quick, full, "{s:?}");
+        }
     }
 }
