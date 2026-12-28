@@ -164,7 +164,7 @@ impl State {
         (self.style.size * self.style.line_height * scale).round()
     }
     /// How wide lines may be when the field has this much room inside its padding.
-    fn room(&self, t: &mut TextSystem, scale: f32, width: f32) -> f32 {
+    fn room(&mut self, t: &mut TextSystem, scale: f32, width: f32) -> f32 {
         // Measuring and placing have to come to the same whole number, or the text is laid out twice.
         ((width * scale - 0.01).round() - self.numbers_width(t, scale)).max(1.0)
     }
@@ -176,14 +176,18 @@ impl State {
             let most = self.rows.1 as f64 * line as f64;
             let w = self.room(t, scale, self.width);
             self.fit(t, scale, w);
-            let seen = self.doc.cover(t, 0.0, most);
-            if self.colour(seen) {
-                self.doc.cover(t, 0.0, most);
+            if !self.style.wrap && self.light.is_none() && self.doc.paragraphs() >= self.rows.1 as usize {
+                h = (most as f32).max(self.rows.0 as f32 * line);
+            } else {
+                let seen = self.doc.cover(t, 0.0, most);
+                if self.colour(seen) {
+                    self.doc.cover(t, 0.0, most);
+                }
+                if self.doc.is_empty() && !self.placeholder.is_empty() {
+                    h = t.paragraph(&self.placeholder, &self.style, scale, if self.style.wrap { w } else { f32::INFINITY }).height;
+                }
+                h = (self.doc.height().max(h as f64).min(most) as f32).max(self.rows.0 as f32 * line);
             }
-            if self.doc.is_empty() && !self.placeholder.is_empty() {
-                h = t.paragraph(&self.placeholder, &self.style, scale, if self.style.wrap { w } else { f32::INFINITY }).height;
-            }
-            h = (self.doc.height().max(h as f64).min(most) as f32).max(self.rows.0 as f32 * line);
         }
         self.wished = h / scale;
         self.wished
@@ -193,9 +197,11 @@ impl State {
         if self.scale != scale {
             self.scale = scale;
             self.anchor = None;
+            self.digits = None;
         }
         if self.doc.fit(&self.style, scale, room) {
             self.widest = 0.0;
+            self.digits = None;
         }
     }
     /// Remembers what is at the top of the view, before heights above it change.
@@ -207,12 +213,21 @@ impl State {
         }
     }
 
-    pub(super) fn numbers_width(&self, t: &mut TextSystem, scale: f32) -> f32 {
+    fn ensure_digits(&mut self, t: &mut TextSystem, scale: f32) -> &[crate::text::TextLayout; 10] {
+        const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+        if self.digits.as_ref().is_none_or(|d| d[0].is_waiting()) {
+            let st = TextStyle { tabular: true, wrap: false, align: 0.0, ..self.style };
+            self.digits = Some(Box::new(std::array::from_fn(|i| t.paragraph(DIGITS[i], &st, scale, f32::INFINITY))));
+        }
+        self.digits.as_ref().unwrap()
+    }
+
+    pub(super) fn numbers_width(&mut self, t: &mut TextSystem, scale: f32) -> f32 {
         if !self.numbers {
             return 0.0;
         }
         let digits = self.doc.paragraphs().ilog10().max(1) + 1;
-        let digit = t.paragraph("0", &TextStyle { tabular: true, ..self.style }, scale, f32::INFINITY).width;
+        let digit = self.ensure_digits(t, scale)[0].width;
         (digits as f32 * digit + self.style.size * 2.4 * scale).round()
     }
 
@@ -314,12 +329,28 @@ impl State {
         let base = (self.look_base(s), self.finds_look);
         // In whole screens: a line that gets longer is no reason to paint all others.
         let wide = if self.style.wrap || self.one_line { full[0] as f32 } else { (full[0] as f32 / view[0]).ceil().max(4.0) * view[0] };
+        let now_para = (self.numbers && self.focused).then(|| self.doc.paragraph_of(self.sels[self.main].head.byte));
+        let mut prev_line = usize::MAX;
+        let mut prev_y = 0.0;
+        let mut prev_byte = 0;
+        let (mut first_y, mut last_y) = (0.0, 0.0);
         for i in 0..self.tiles.len() {
             let l = self.tiles[i].lines.clone();
-            let (y0, y1) = (self.doc.y_of(l.start), self.doc.y_of(l.end));
+            let y0 = if l.start == prev_line { prev_y } else { self.doc.y_of(l.start) };
+            let y1 = self.doc.y_of(l.end);
+            let b0 = if l.start == prev_line { prev_byte } else { self.doc.start_of(l.start) };
+            let b1 = self.doc.start_of(l.end);
+            if i == 0 {
+                first_y = y0;
+            }
+            last_y = y1;
+            (prev_line, prev_y, prev_byte) = (l.end, y1, b1);
             let h = (y1 - y0) as f32;
             let place = Rect { x: 0.0, y: ((y0 + inset[1] as f64 - origin) / k) as f32, w: wide / s, h: h / s };
-            u.arrange(self.tiles[i].node, place, s);
+            let node = self.tiles[i].node;
+            if u.n(node).rect != place || u.n(node).dirty {
+                u.arrange(node, place, s);
+            }
             let t = &mut self.tiles[i];
             // Whole screens, so that it is painted again only now and then.
             let (vw, vh) = (view[0].max(1.0), view[1].max(1.0));
@@ -327,17 +358,20 @@ impl State {
             let [x0, x1] = part(at[0] as f32, vw, wide);
             let [p0, p1] = part((at[1] - inset[1] as f64 - y0) as f32, vh, h);
             t.part = [x0, p0, x1, p1];
-            let look = self.look_of(i, base);
+            let look = self.look_of(i, base, b0..b1);
             let t = &mut self.tiles[i];
             if std::mem::replace(&mut t.look, look) != look {
                 u.mark_paint(t.node);
             }
             if self.numbers {
-                let (n, now) = (t.numbers, self.sels[self.main].head.byte);
-                let now = Some(self.doc.paragraph_of(now)).filter(|p| l.contains(p) && self.focused);
+                let n = t.numbers;
+                let now = now_para.filter(|p| l.contains(p));
                 let mut look = rustc_hash::FxHasher::default();
                 (base.0, &l, now, h.to_bits(), numbers.to_bits()).hash(&mut look);
-                u.arrange(n, Rect { x: 0.0, w: numbers / s, ..place }, s);
+                let nplace = Rect { x: 0.0, w: numbers / s, ..place };
+                if u.n(n).rect != nplace || u.n(n).dirty {
+                    u.arrange(n, nplace, s);
+                }
                 let t = &mut self.tiles[i];
                 if std::mem::replace(&mut t.numbers_look, look.finish()) != look.finish() {
                     u.mark_paint(n);
@@ -347,14 +381,14 @@ impl State {
         // Until these lines are there, the render thread does not scroll past them.
         let (a, b) = (self.tiles.first().map_or(0, |t| t.lines.start), self.tiles.last().map_or(0, |t| t.lines.end));
         let ready = (
-            if a == 0 { f64::NEG_INFINITY } else { self.doc.y_of(a) + inset[1] as f64 },
-            if b == all { f64::INFINITY } else { self.doc.y_of(b) + inset[1] as f64 },
+            if a == 0 { f64::NEG_INFINITY } else { first_y + inset[1] as f64 },
+            if b == all { f64::INFINITY } else { last_y + inset[1] as f64 },
         );
         if std::mem::replace(&mut self.ready, ready) != ready {
             u.ready.push((id, ready.0, ready.1));
         }
-        self.place_carets(f, u, id, inset, origin, rebased, &lines);
-        self.tell_ime(f, u, id, inset);
+        let main_caret = self.place_carets(f, u, id, inset, origin, rebased, &lines);
+        self.tell_ime(f, u, id, inset, main_caret);
         u.note_waiting(id);
         self.seen = lines;
         self.go_on(f);
@@ -379,9 +413,10 @@ impl State {
         let i = self.doc.paragraph_of(p.byte);
         let y = self.doc.y_of(i);
         let c = {
-            let l = self.doc.shown(&mut u.text, i..i + 1).remove(0);
-            let c = l.layout.caret(TextPos { byte: p.byte - self.doc.start_of(i), ..p }).main;
-            Rect { x: c.x + l.x, ..c }
+            let layout = self.doc.layout(&mut u.text, i);
+            let x = self.doc.x_of(&layout);
+            let c = layout.caret(TextPos { byte: p.byte - self.doc.start_of(i), ..p }).main;
+            Rect { x: c.x + x, ..c }
         };
         let line = c.h as f64;
         let y = y + c.y as f64;
@@ -431,6 +466,20 @@ impl State {
 
     fn retile(&mut self, f: &Rc<Field>, u: &mut Ui, id: NodeId, want: &Range<usize>) {
         let far = want.start.saturating_sub(want.len())..want.end + want.len();
+        if !self.tiles.is_empty()
+            && self.tiles[0].lines.start <= want.start
+            && self.tiles.last().unwrap().lines.end >= want.end
+            && self.tiles.iter().all(|t| {
+                !t.lines.is_empty()
+                    && t.lines.len() <= 2 * TILE
+                    && t.lines.end > far.start
+                    && t.lines.start < far.end
+                    && (t.numbers != NONE) == self.numbers
+            })
+            && self.tiles.windows(2).all(|w| w[0].lines.end == w[1].lines.start)
+        {
+            return;
+        }
         let (mut keep, gone): (Vec<Tile>, Vec<Tile>) = std::mem::take(&mut self.tiles).into_iter().partition(|t| !t.lines.is_empty() && t.lines.end > far.start && t.lines.start < far.end);
         // Line numbers may have been asked for since they were made.
         let old: Vec<Tile> = keep.extract_if(.., |t| (t.numbers != NONE) != self.numbers).collect();
@@ -524,7 +573,7 @@ impl State {
         h.finish()
     }
     /// Changes when a tile has to be painted again.
-    fn look_of(&self, i: usize, base: (u64, u64)) -> u64 {
+    fn look_of(&self, i: usize, base: (u64, u64), bytes: Range<usize>) -> u64 {
         let t = &self.tiles[i];
         let mut h = rustc_hash::FxHasher::default();
         (base.0, t.part.map(f32::to_bits), t.lines.len()).hash(&mut h);
@@ -538,7 +587,6 @@ impl State {
                 }
             }
         }
-        let bytes = self.doc.start_of(t.lines.start)..self.doc.start_of(t.lines.end);
         let last = t.lines.end == self.doc.paragraphs();
         for (k, s) in self.sels.iter().enumerate() {
             let (a, b) = (self.out(s.start()), self.out(s.end()));
@@ -621,26 +669,52 @@ impl State {
             let x = if self.style.wrap { 0.0 } else { ((w - p.width).max(0.0) * part).floor() };
             return cx.text.paint(&p, c, &[], left + x, 0.0, 0..usize::MAX, cx.out);
         }
-        let shown = self.doc.shown(cx.text, lines);
+        let mut stack: [Option<Shown>; 16] = [const { None }; 16];
+        let mut heap: Vec<Shown> = vec![];
+        let count = lines.len();
+        let shown: &[Shown] = if count <= stack.len() {
+            let mut y = top;
+            for (k, paragraph) in lines.enumerate() {
+                let layout = self.doc.layout(cx.text, paragraph);
+                let h = layout.height as f64;
+                stack[k] = Some(Shown { paragraph, x: self.doc.x_of(&layout), y, layout });
+                y += h;
+            }
+            &[]
+        } else {
+            heap = self.doc.shown(cx.text, lines);
+            &heap
+        };
         let part = |s: &Shown| s.layout.line_at((from - s.y).max(0.0) as f32)..s.layout.line_at((to - s.y) as f32) + 1;
-        for s in &shown {
-            cx.text.paint_marks(&s.layout, self.style.color, self.doc.spans(s.paragraph), left + s.x, (s.y - top) as f32, part(s), cx.out);
+        macro_rules! for_shown {
+            ($s:ident => $body:block) => {
+                if count <= stack.len() {
+                    for $s in stack[..count].iter().flatten() $body
+                } else {
+                    for $s in shown $body
+                }
+            };
         }
-        for s in &shown {
+        for_shown!(s => {
+            cx.text.paint_marks(&s.layout, self.style.color, self.doc.spans(s.paragraph), left + s.x, (s.y - top) as f32, part(s), cx.out);
+        });
+        for_shown!(s => {
             let had = cx.out.glyphs.len();
             cx.text.paint_text(&s.layout, self.style.color, self.doc.spans(s.paragraph), left + s.x, (s.y - top) as f32, part(s), cx.out);
             if s.layout.width > x1 - x0 {
                 trim(cx.out, had, x0, x1);
             }
-        }
-        for s in &shown {
-            let signs = self.light.is_some().then(|| self.line_look(s.paragraph).map(|l| l.signs.clone())).flatten().unwrap_or_default();
-            for g in signs {
-                let Some(r) = s.layout.object(g.at) else { continue };
-                let side = r.w.min(r.h).round();
-                let at = Rect { x: (left + s.x + r.x).round(), y: ((s.y - top) as f32 + r.y + (r.h - side) / 2.0).round(), w: side, h: side };
-                self.signs.entry(g.icon).or_insert_with(|| IconWidget::new(g.icon)).draw(cx, at, g.color);
-            }
+        });
+        if self.light.is_some() {
+            for_shown!(s => {
+                let signs = self.line_look(s.paragraph).map(|l| l.signs.clone()).unwrap_or_default();
+                for g in signs {
+                    let Some(r) = s.layout.object(g.at) else { continue };
+                    let side = r.w.min(r.h).round();
+                    let at = Rect { x: (left + s.x + r.x).round(), y: ((s.y - top) as f32 + r.y + (r.h - side) / 2.0).round(), w: side, h: side };
+                    self.signs.entry(g.icon).or_insert_with(|| IconWidget::new(g.icon)).draw(cx, at, g.color);
+                }
+            });
         }
     }
 
@@ -688,13 +762,34 @@ impl State {
         let st = TextStyle { tabular: true, wrap: false, align: 0.0, ..self.style };
         let top = self.doc.y_of(lines.start);
         let right = self.gutter - (self.style.size * 1.2 * self.scale).round();
+        let fast = self.style.tracking == 0.0 && self.style.word_spacing == 0.0;
+        let digits = fast.then(|| self.ensure_digits(cx.text, self.scale).clone());
+        let mut buf = [0u8; 20];
         for i in lines {
             let y = (self.doc.y_of(i) - top) as f32;
             if y < y0 - 100.0 || y > y1 {
                 continue;
             }
-            let p = cx.text.paragraph(&(i + 1).to_string(), &st, self.scale, f32::INFINITY);
-            cx.text.paint(&p, if i == now && self.focused { bright } else { dim }, &[], (right - p.width).round(), y, 0..1, cx.out);
+            let color = if i == now && self.focused { bright } else { dim };
+            if let Some(d) = &digits {
+                let mut n = i + 1;
+                let mut k = buf.len();
+                while n > 0 {
+                    k -= 1;
+                    buf[k] = (n % 10) as u8;
+                    n /= 10;
+                }
+                let total: f32 = buf[k..].iter().map(|&g| d[g as usize].width).sum();
+                let mut x = (right - total).round();
+                for &g in &buf[k..] {
+                    let g = &d[g as usize];
+                    cx.text.paint_text(g, color, &[], x, y, 0..1, cx.out);
+                    x += g.width;
+                }
+            } else {
+                let p = cx.text.paragraph(&(i + 1).to_string(), &st, self.scale, f32::INFINITY);
+                cx.text.paint(&p, color, &[], (right - p.width).round(), y, 0..1, cx.out);
+            }
         }
     }
 
@@ -713,9 +808,11 @@ impl State {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn place_carets(&mut self, f: &Rc<Field>, u: &mut Ui, id: NodeId, inset: [f32; 2], origin: f64, rebased: bool, lines: &Range<usize>) {
+    fn place_carets(&mut self, f: &Rc<Field>, u: &mut Ui, id: NodeId, inset: [f32; 2], origin: f64, rebased: bool, lines: &Range<usize>) -> Option<(Rect, f64)> {
         let on = self.focused && self.active && !(self.one_line && (self.read_only || !self.sels[self.main].is_empty() && self.preedit.is_none()));
-        let mut want = vec![];
+        let mut first_want = None;
+        let mut extra_want = vec![];
+        let mut main_caret = None;
         if on {
             let seen = self.doc.start_of(lines.start)..self.doc.start_of(lines.end) + 1;
             // The main one first: it keeps its layer and glides.
@@ -723,17 +820,29 @@ impl State {
                 let p = self.head_out(i);
                 if seen.contains(&p.byte) || i == self.main {
                     let l = self.doc.paragraph_of(p.byte);
-                    let s = self.doc.shown(&mut u.text, l..l + 1).remove(0);
-                    let c = s.layout.caret(TextPos { byte: p.byte - self.doc.start_of(l), ..p }).main;
-                    let y = s.y - origin;
-                    let r = self.caret_rect(Rect { x: c.x + s.x, ..c }, inset);
-                    want.push([r[0], (y + r[1] as f64) as f32, r[2], r[3]]);
+                    let layout = self.doc.layout(&mut u.text, l);
+                    let sx = self.doc.x_of(&layout);
+                    let sy = self.doc.y_of(l);
+                    let c = layout.caret(TextPos { byte: p.byte - self.doc.start_of(l), ..p }).main;
+                    let c = Rect { x: c.x + sx, ..c };
+                    if i == self.main {
+                        main_caret = Some((c, sy));
+                    }
+                    let y = sy - origin;
+                    let r = self.caret_rect(c, inset);
+                    let rect = [r[0], (y + r[1] as f64) as f32, r[2], r[3]];
+                    if first_want.is_none() {
+                        first_want = Some(rect);
+                    } else {
+                        extra_want.push(rect);
+                    }
                 }
             }
         }
+        let want_len = first_want.is_some() as usize + extra_want.len();
         let written = std::mem::take(&mut self.written);
         let again = std::mem::take(&mut self.awake) || self.carets.first().is_none_or(|c| c.shown != on);
-        while self.carets.len() < want.len() {
+        while self.carets.len() < want_len {
             let site = u.n(id).site;
             let node = u.add_node(site, |n| {
                 (n.parent, n.st.z, n.st.ghost) = (id, 1, true);
@@ -744,8 +853,8 @@ impl State {
             u.mark_structure(id);
             self.carets.push(CaretNode { node, rect: [0.0; 4], shown: true });
         }
-        if self.carets.len() > want.len().max(1) + 20 {
-            for c in self.carets.split_off(want.len().max(1)) {
+        if self.carets.len() > want_len.max(1) + 20 {
+            for c in self.carets.split_off(want_len.max(1)) {
                 u.nodes[id as usize].children.retain(|n| *n != c.node);
                 drop(u.remove(c.node));
             }
@@ -753,12 +862,12 @@ impl State {
         }
         let color = self.colors.caret.unwrap_or(self.style.color);
         for (i, c) in self.carets.iter_mut().enumerate() {
-            let shown = i < want.len();
+            let shown = i < want_len;
             if std::mem::replace(&mut c.shown, shown) != shown {
                 u.nodes[c.node as usize].st.hidden = !shown;
                 u.mark_structure(id);
             }
-            let Some(r) = want.get(i).copied() else { continue };
+            let Some(r) = (if i == 0 { first_want } else { extra_want.get(i - 1).copied() }) else { continue };
             let n = &mut u.nodes[c.node as usize];
             let radius = [r[2] / 2.0 / self.scale; 4];
             if n.fill != color.into() || n.radii != radius {
@@ -790,21 +899,28 @@ impl State {
         }
         self.follow = false;
         _ = f;
+        main_caret
     }
 
     /// Tells the input method where the cursor is, for the list of candidates, and what is around it.
-    fn tell_ime(&mut self, f: &Rc<Field>, u: &mut Ui, id: NodeId, inset: [f32; 2]) {
+    fn tell_ime(&mut self, f: &Rc<Field>, u: &mut Ui, id: NodeId, inset: [f32; 2], main_caret: Option<(Rect, f64)>) {
         if !self.focused || !self.active || self.read_only {
             return;
         }
         let Some(win) = u.window_of(id).map(|w| w.id) else { return };
-        let p = self.head_out(self.main);
-        let c = self.doc.caret(&mut u.text, p).main;
+        let (c, cy) = match main_caret {
+            Some((c, sy)) => (c, sy + c.y as f64),
+            None => {
+                let p = self.head_out(self.main);
+                let c = self.doc.caret(&mut u.text, p).main;
+                (c, c.y as f64)
+            }
+        };
         let r = self.caret_rect(c, inset);
         let b = u.bounds(f.outer.get());
         let i = u.n(id).rect;
         let k = self.scale;
-        let y = c.y as f64 + inset[1] as f64 - self.at[1] * k as f64;
+        let y = cy + inset[1] as f64 - self.at[1] * k as f64;
         let at = [b.x + i.x + r[0] / k - self.at[0] as f32, b.y + i.y + y as f32 / k, r[2] / k, c.h / k];
         if self.secret {
             if self.ime != Some(at) {
@@ -814,13 +930,13 @@ impl State {
         } else if self.preedit.is_none() {
             let s = self.sels[self.main];
             let rope = self.doc.rope();
-            let near = rope.floor(s.head.byte.saturating_sub(600))..rope.floor(s.head.byte + 600);
-            let text = rope.get(near.clone()).into_owned();
-            let around = (text, s.head.byte - near.start, s.anchor.clamp(near.start, near.end) - near.start);
-            if self.ime != Some(at) || self.around.as_ref() != Some(&around) {
-                u.requests.push(Request::ImeText(win, Some(around.clone())));
+            let same_around = self.around.as_ref().is_some_and(|(r, h, a)| r.same(rope) && *h == s.head.byte && *a == s.anchor);
+            if self.ime != Some(at) || !same_around {
+                let near = rope.floor(s.head.byte.saturating_sub(600))..rope.floor(s.head.byte + 600);
+                let text = rope.get(near.clone()).into_owned();
+                u.requests.push(Request::ImeText(win, Some((text, s.head.byte - near.start, s.anchor.clamp(near.start, near.end) - near.start))));
                 u.requests.push(Request::Ime(win, Some(at)));
-                self.around = Some(around);
+                self.around = Some((rope.clone(), s.head.byte, s.anchor));
             }
         } else if self.ime != Some(at) {
             u.requests.push(Request::Ime(win, Some(at)));

@@ -94,14 +94,14 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("layers: frame of 5,000 layers", 250000.0, 0.0),
     ("table: 250 live texts", 9700.0, 2.3),
     ("theme: 10k elements read a signal", 1900.0, 0.1),
-    ("edit: letters in a short field", 205000.0, 95.0),
+    ("edit: letters in a short field", 200000.0, 72.0),
     ("edit: open 1,000,000 lines", 16000000.0, 23000.0),
-    ("edit: letters in line 500,000, plain", 510000.0, 270.0),
-    ("edit: letters in line 500,000, wrapped", 500000.0, 260.0),
-    ("edit: letters in line 500,000, code", 540000.0, 480.0),
-    ("edit: new line there, code", 830000.0, 700.0),
-    ("edit: cursor down, plain", 460000.0, 200.0),
-    ("edit: 30 lines further, code", 1430000.0, 1650.0),
+    ("edit: letters in line 500,000, plain", 445000.0, 200.0),
+    ("edit: letters in line 500,000, wrapped", 430000.0, 190.0),
+    ("edit: letters in line 500,000, code", 520000.0, 200.0),
+    ("edit: new line there, code", 785000.0, 300.0),
+    ("edit: cursor down, plain", 375000.0, 155.0),
+    ("edit: 30 lines further, code", 1260000.0, 480.0),
 ];
 
 static BROKEN: AtomicU64 = AtomicU64::new(0);

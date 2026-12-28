@@ -62,6 +62,8 @@ pub struct Document {
     align: f32,
     /// Height of paragraphs in a text too long to look at each, when lines wrap.
     typical: f32,
+    /// Cached max width across `layouts`, or negative when invalidated.
+    widest: f32,
 }
 
 /// A paragraph on screen: its number, where it is, and its lines.
@@ -90,7 +92,7 @@ impl Document {
     /// A document. Nothing is laid out until it is needed.
     pub fn new(text: impl Into<Rope>, style: TextStyle) -> Document {
         let mut d = Document {
-            rope: text.into(), rows: Tree::new([]), layouts: BTreeMap::new(), stamp: 0, spans: BTreeMap::new(), hangs: BTreeMap::new(), style, scale: 1.0, width: f32::INFINITY, align: 0.0, typical: 0.0,
+            rope: text.into(), rows: Tree::new([]), layouts: BTreeMap::new(), stamp: 0, spans: BTreeMap::new(), hangs: BTreeMap::new(), style, scale: 1.0, width: f32::INFINITY, align: 0.0, typical: 0.0, widest: 0.0,
         };
         d.count();
         d
@@ -165,16 +167,33 @@ impl Document {
     #[track_caller]
     pub fn replace(&mut self, range: Range<usize>, with: impl Into<Rope>) -> Range<usize> {
         let with = with.into();
+        let (a, b, from, to, n, end) = self.replace_places(&range, &with);
+        self.rope.replace(range, with);
+        self.finish_replace(a, b, from, to, n, end)
+    }
+
+    /// Like `replace`, reusing a rope that already has the edit applied.
+    pub(crate) fn replace_with_rope(&mut self, range: Range<usize>, with: &Rope, rope: Rope) -> Range<usize> {
+        let (a, b, from, to, n, end) = self.replace_places(&range, with);
+        self.rope = rope;
+        self.finish_replace(a, b, from, to, n, end)
+    }
+
+    fn replace_places(&self, range: &Range<usize>, with: &Rope) -> (usize, usize, usize, usize, usize, usize) {
         let (a, b) = (self.paragraph_of(range.start), self.paragraph_of(range.end));
         let (from, to) = (range.start.saturating_sub(self.start_of(a)), range.end.saturating_sub(self.start_of(b)));
         let n = with.lines();
         // Where what follows the change is now in its paragraph.
         let end = with.len() - with.line_start(n - 1) + if n == 1 { from } else { 0 };
-        self.rope.replace(range.clone(), with);
+        (a, b, from, to, n, end)
+    }
+
+    fn finish_replace(&mut self, a: usize, b: usize, from: usize, to: usize, n: usize, end: usize) -> Range<usize> {
         // What was styled before and after the change stays so.
         let mut first: Vec<SpanRun> = self.spans(a).iter().filter(|s| s.range.start < from).map(|s| SpanRun { range: s.range.start..s.range.end.min(from), ..s.clone() }).collect();
         let last = self.spans(b).iter().filter(|s| s.range.end > to).map(|s| SpanRun { range: s.range.start.max(to) - to + end..s.range.end - to + end, ..s.clone() }).collect::<Vec<_>>();
         shift(&mut self.layouts, a, b - a + 1, n);
+        self.widest = -1.0;
         shift(&mut self.spans, a, b - a + 1, n);
         shift(&mut self.hangs, a, b - a + 1, n);
         if n == 1 {
@@ -199,8 +218,8 @@ impl Document {
     pub fn set_spans(&mut self, paragraph: usize, mut spans: Vec<SpanRun>) {
         super::tidy_spans(&self.rope.get(self.laid_out(paragraph)), &mut spans);
         let shape = |s: &[SpanRun]| s.iter().filter(|s| s.style.shapes()).cloned().collect::<Vec<_>>();
-        if shape(self.spans(paragraph)) != shape(&spans) {
-            self.layouts.remove(&paragraph);
+        if shape(self.spans(paragraph)) != shape(&spans) && self.layouts.remove(&paragraph).is_some() {
+            self.widest = -1.0;
         }
         self.stamp += 1;
         if let Some(l) = self.layouts.get_mut(&paragraph) {
@@ -211,8 +230,8 @@ impl Document {
     /// Lines after the first of a paragraph start below this byte of it, see `TextStyle::hang`.
     pub fn set_hang(&mut self, paragraph: usize, hang: i32) {
         let had = if hang == 0 { self.hangs.remove(&paragraph) } else { self.hangs.insert(paragraph, hang) };
-        if had.unwrap_or(0) != hang {
-            self.layouts.remove(&paragraph);
+        if had.unwrap_or(0) != hang && self.layouts.remove(&paragraph).is_some() {
+            self.widest = -1.0;
         }
     }
     /// What looks different in a paragraph.
@@ -239,6 +258,7 @@ impl Document {
         if !same {
             self.scale = scale;
             self.layouts.clear();
+            self.widest = 0.0;
             self.count();
         }
         !same
@@ -269,8 +289,11 @@ impl Document {
         ((self.width - l.width).max(0.0) * part).floor()
     }
     /// Width of the widest paragraph among those that are laid out.
-    pub(crate) fn widest(&self) -> f32 {
-        self.layouts.values().fold(0.0, |w, l| w.max(l.0.width))
+    pub(crate) fn widest(&mut self) -> f32 {
+        if self.widest < 0.0 {
+            self.widest = self.layouts.values().fold(0.0, |w, l| w.max(l.0.width));
+        }
+        self.widest
     }
     /// The lines of a paragraph, if it has been laid out.
     pub(crate) fn known(&self, i: usize) -> Option<TextLayout> {
@@ -284,8 +307,13 @@ impl Document {
     pub(crate) fn cover(&mut self, t: &mut TextSystem, top: f64, bottom: f64) -> Range<usize> {
         let first = self.paragraph_at(top);
         let (mut i, mut y) = (first, self.y_of(first));
-        while i < self.paragraphs() && (y < bottom || i == first) {
-            y += self.layout(t, i).height as f64;
+        let all = self.paragraphs();
+        while i < all && (y < bottom || i == first) {
+            let h = match self.layouts.get(&i) {
+                Some((l, _)) if !l.is_waiting() => l.height,
+                _ => self.layout(t, i).height,
+            };
+            y += h as f64;
             i += 1;
         }
         first..i
@@ -322,6 +350,10 @@ impl Document {
         }
         if self.layouts.len() >= KEPT {
             self.layouts.retain(|k, _| k.abs_diff(i) < KEPT / 4);
+            self.widest = -1.0;
+        }
+        if self.widest >= 0.0 {
+            self.widest = self.widest.max(l.width);
         }
         self.stamp += 1;
         self.layouts.insert(i, (l.clone(), self.stamp));
@@ -425,20 +457,44 @@ impl Document {
         let mut l = self.layout(t, i);
         let goal = goal.unwrap_or_else(|| l.caret(p).main.x + self.x_of(&l));
         let mut to = l.line_of(p) as isize + lines;
+        let plain = |rope: &Rope, r: Range<usize>| !rope.get(r).as_bytes().iter().any(|&b| matches!(b, b'\r' | 0x0B | 0x0C | 0xC2 | 0xE2));
         while to < 0 {
             if i == 0 {
                 return (0.into(), goal);
             }
             i -= 1;
+            if to < -1 && !self.style.wrap && plain(&self.rope, self.laid_out(i)) {
+                to += 1;
+                continue;
+            }
             l = self.layout(t, i);
             to += l.line_count() as isize;
         }
-        while to >= l.line_count() as isize {
-            if i + 1 == self.paragraphs() {
-                return (self.len().into(), goal);
+        let mut loaded = true;
+        let all = self.paragraphs();
+        while to > 0 {
+            if loaded {
+                if to < l.line_count() as isize {
+                    break;
+                }
+                if i + 1 == all {
+                    return (self.len().into(), goal);
+                }
+                to -= l.line_count() as isize;
+                i += 1;
+                loaded = false;
+            } else if !self.style.wrap && plain(&self.rope, self.laid_out(i)) {
+                if i + 1 == all {
+                    return (self.len().into(), goal);
+                }
+                to -= 1;
+                i += 1;
+            } else {
+                l = self.layout(t, i);
+                loaded = true;
             }
-            to -= l.line_count() as isize;
-            i += 1;
+        }
+        if !loaded {
             l = self.layout(t, i);
         }
         let r = l.line_rect(to as usize);
@@ -608,5 +664,26 @@ mod tests {
         assert_eq!((d.spans(0), d.spans(1)), (&[SpanRun { range: 3..5, style: bold }][..], &[SpanRun { range: 0..2, style: bold }][..]));
         d.replace(5..6, "");
         assert_eq!(d.paragraph(0), "no bold words");
+    }
+
+    #[test]
+    fn vertical_unwrapped_skips_plain_lines_and_handles_inline_breaks() {
+        let s = "line 0\nline 1\nline\u{2028}2b\nline 3\nline 4\nline 5";
+        let (st, mut t) = (TextStyle { wrap: false, ..TextStyle::default() }, TextSystem::new());
+        let mut d = Document::new(s, st);
+        d.fit(&st, 1.0, 400.0);
+        // Jump down 4 visual lines from line 0: 0 -> 1 -> 2a -> 2b -> 3.
+        let (p, _) = d.vertical(&mut t, 2, 4, None);
+        assert_eq!(d.paragraph_of(p.byte), 3);
+        // Jump back up 4 visual lines: 3 -> 2b -> 2a -> 1 -> 0.
+        let (p, _) = d.vertical(&mut t, p, -4, None);
+        assert_eq!(d.paragraph_of(p.byte), 0);
+        // Plain lines without inline breaks skip intermediate layout.
+        let plain: String = (0..50).map(|i| format!("row {i}\n")).collect();
+        let mut d2 = Document::new(&plain, st);
+        d2.fit(&st, 1.0, 400.0);
+        let (p, _) = d2.vertical(&mut t, 2, 30, None);
+        assert_eq!(d2.paragraph_of(p.byte), 30);
+        assert!(d2.known(15).is_none());
     }
 }

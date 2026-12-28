@@ -186,8 +186,12 @@ impl TextBuffer {
     }
 
     fn apply(&self, c: &Change) {
-        self.0.rope.borrow_mut().replace(c.at..c.at + c.old.len(), c.new.clone());
-        self.views().iter().for_each(|v| v.changed(c));
+        let rope = {
+            let mut r = self.0.rope.borrow_mut();
+            r.replace(c.at..c.at + c.old.len(), c.new.clone());
+            r.clone()
+        };
+        self.for_views(|v| v.changed(c, &rope));
     }
     /// Lets everybody know, once all changes are in.
     fn tell(&self) {
@@ -199,18 +203,29 @@ impl TextBuffer {
             }
         }
         self.0.version.update(|v| *v += 1);
-        self.views().iter().for_each(|v| v.told());
+        self.for_views(|v| v.told());
+    }
+    fn for_views(&self, mut f: impl FnMut(&Field)) {
+        let single = {
+            let v = self.0.views.borrow();
+            (v.len() <= 1).then(|| v.first().and_then(Weak::upgrade))
+        };
+        match single {
+            Some(Some(v)) => f(&v),
+            Some(None) => {}
+            None => self.views().iter().for_each(|v| f(v)),
+        }
     }
     fn views(&self) -> Vec<Rc<Field>> {
         self.0.views.borrow().iter().filter_map(Weak::upgrade).collect()
     }
 
     /// Replaces ranges that are in order and do not touch. `before` and `after` are the cursors of who does it;
-    /// without `after` they stand behind what is new. Returns them.
+    /// without `after` they stand behind what is new. Returns them and whether anything changed.
     #[track_caller]
-    pub(super) fn edit(&self, edits: Vec<(Range<usize>, Rope)>, kind: Kind, before: Vec<Sel>, after: Option<Vec<Sel>>) -> Vec<Sel> {
+    pub(super) fn edit(&self, edits: Vec<(Range<usize>, Rope)>, kind: Kind, before: Vec<Sel>, after: Option<Vec<Sel>>) -> (Vec<Sel>, bool) {
         let rope = self.peek();
-        let (mut changes, mut behind, mut moved) = (vec![], vec![], 0isize);
+        let (mut changes, mut behind, mut moved) = (Vec::with_capacity(edits.len()), Vec::with_capacity(edits.len()), 0isize);
         for (r, new) in edits {
             let old = rope.slice(r.clone());
             let at = (r.start as isize + moved) as usize;
@@ -222,12 +237,12 @@ impl TextBuffer {
         }
         let after = after.unwrap_or(behind);
         if changes.is_empty() {
-            return after;
+            return (after, false);
         }
         changes.iter().for_each(|c| self.apply(c));
         self.remember(changes, kind, before, after.clone());
         self.tell();
-        after
+        (after, true)
     }
 
     fn remember(&self, changes: Vec<Change>, kind: Kind, before: Vec<Sel>, after: Vec<Sel>) {

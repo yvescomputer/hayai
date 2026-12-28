@@ -206,7 +206,7 @@ impl Field {
     // ---- The text changed ----
 
     /// Follows a change of the buffer, whoever made it.
-    pub(super) fn changed(&self, c: &Change) {
+    pub(super) fn changed(&self, c: &Change, rope: &Rope) {
         let st = &mut *self.st.borrow_mut();
         if st.preedit.is_some() {
             st.compose(None);
@@ -219,7 +219,7 @@ impl Field {
             st.cover_up(Some(t));
         } else {
             let first = st.doc.paragraph_of(c.at);
-            st.doc.replace(c.at..c.at + old, c.new.clone());
+            st.doc.replace_with_rope(c.at..c.at + old, &c.new, rope.clone());
             let (a, b) = (c.old.lines(), c.new.lines());
             st.lines_changed(first, a, b);
             if let Some((p, _)) = &mut st.anchor && *p > first {
@@ -246,9 +246,9 @@ impl Field {
     /// Replaces text on behalf of the user.
     pub(super) fn edit(&self, edits: Vec<(Range<usize>, Rope)>, kind: Kind, after: Option<Vec<Sel>>) {
         let before = self.st.borrow().sels.clone();
-        let after = self.buffer.edit(edits, kind, before, after);
+        let (after, changed) = self.buffer.edit(edits, kind, before, after);
         self.put(after, false);
-        self.edited(true);
+        self.edited(true, changed);
     }
     /// Sets the cursors after an edit.
     fn put(&self, mut sels: Vec<Sel>, glide: bool) {
@@ -261,7 +261,7 @@ impl Field {
         (st.reveal, st.awake, st.follow) = (Some(Reveal { at: None, glide, middle: false }), true, true);
     }
     /// What follows every edit: the app may rewrite the text, judge it, and learn of it.
-    fn edited(&self, by_hand: bool) {
+    fn edited(&self, by_hand: bool, settled: bool) {
         let (format, validate, changed) = {
             let h = self.hooks.borrow();
             (h.format.clone().filter(|_| by_hand), h.validate.clone(), h.changed.clone())
@@ -280,7 +280,9 @@ impl Field {
                 self.put(vec![Sel::at(to)], false);
             }
         }
-        self.settle();
+        if !settled {
+            self.settle();
+        }
         if validate.is_some() {
             self.judge();
         }
@@ -310,9 +312,21 @@ impl Field {
         max.saturating_sub(count(0..rope.len()) - sels.iter().map(|s| count(s.range())).sum::<usize>())
     }
     /// What may be added of a text, at most `room` characters.
-    fn clean(&self, text: &str, room: usize) -> String {
+    fn clean<'a>(&self, text: &'a str, room: usize) -> std::borrow::Cow<'a, str> {
         let one_line = self.st.borrow().one_line;
         let filter = self.hooks.borrow().filter.clone();
+        if filter.is_none() && text.len() <= room {
+            let plain = if one_line {
+                text.bytes().all(|b| b >= 0x20 && b != 0x7F) && (text.is_ascii() || !text.chars().any(char::is_control))
+            } else {
+                let no_ctrl = text.bytes().all(|b| b >= 0x20 && b != 0x7F || b == b'\n' || b == b'\t')
+                    && (text.is_ascii() || !text.chars().any(|c| c.is_control() && c != '\n' && c != '\t'));
+                no_ctrl && (!text.contains('\n') || self.buffer.peek().feed() == "\n")
+            };
+            if plain {
+                return std::borrow::Cow::Borrowed(text);
+            }
+        }
         let mut s = if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n") } else { text.to_string() };
         if one_line {
             s = s.trim_end_matches('\n').replace(['\n', '\t'], " ");
@@ -328,7 +342,7 @@ impl Field {
         }
         // Lines end as the others do.
         let feed = self.buffer.peek().feed();
-        if feed != "\n" && s.contains('\n') { s.replace('\n', feed) } else { s }
+        if feed != "\n" && s.contains('\n') { s.replace('\n', feed).into() } else { s.into() }
     }
     /// Puts text in place of what is selected, at every cursor.
     pub(super) fn insert(&self, text: &str, kind: Kind) {
@@ -344,23 +358,25 @@ impl Field {
         self.edit(sels.iter().map(|s| (s.range(), r.clone())).collect(), kind, None);
     }
     fn paste(&self, text: &str) {
-        let (sels, one_line, code) = {
+        let (sels, one_line, code, read_only) = {
             let st = self.st.borrow();
-            (st.sels.clone(), st.one_line, st.code.is_some())
+            (st.sels.clone(), st.one_line, st.code.is_some(), st.read_only)
         };
         self.buffer.close_step();
-        let rows: Vec<&str> = text.lines().collect();
-        if sels.len() > 1 && rows.len() == sels.len() && !one_line && !self.st.borrow().read_only {
-            // A line for each cursor.
-            let mut room = self.room(&sels);
-            let edits = sels.iter().zip(rows).map(|(s, r)| {
-                let r = self.clean(r, room);
-                room = room.saturating_sub(r.chars().count());
-                (s.range(), r.into())
-            }).collect();
-            return self.edit(edits, Kind::Other, None);
+        if sels.len() > 1 && !one_line && !read_only {
+            let rows: Vec<&str> = text.lines().collect();
+            if rows.len() == sels.len() {
+                // A line for each cursor.
+                let mut room = self.room(&sels);
+                let edits = sels.iter().zip(rows).map(|(s, r)| {
+                    let r = self.clean(r, room);
+                    room = room.saturating_sub(r.chars().count());
+                    (s.range(), r.into())
+                }).collect();
+                return self.edit(edits, Kind::Other, None);
+            }
         }
-        if code && self.room(&sels) == usize::MAX && sels.iter().all(Sel::is_empty) && LINE.with(|l| !text.is_empty() && *l.borrow() == text) && !self.st.borrow().read_only {
+        if code && !read_only && self.room(&sels) == usize::MAX && sels.iter().all(Sel::is_empty) && LINE.with(|l| !text.is_empty() && *l.borrow() == text) {
             let rope = self.buffer.peek();
             let mut starts: Vec<usize> = sels.iter().map(|s| rope.line_start(rope.line_of(s.head.byte))).collect();
             starts.dedup();
@@ -535,7 +551,7 @@ impl Field {
             },
             Undo | Redo => if let Some(s) = self.buffer.back(c == Undo) {
                 self.put(s, true);
-                self.edited(false);
+                self.edited(false, true);
             },
             Delete(g) => self.erase(g),
             Enter => {
