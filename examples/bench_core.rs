@@ -64,11 +64,11 @@ fn instructions() -> u64 {
 /// `--profile fast`. Instructions repeat to within a percent, so these leave about 15% of room. Raise one only
 /// if what is gained is worth it, and say so in the commit.
 const LIMITS: &[(&str, f64, f64)] = &[
-    ("signals: get", 150.0, 0.1),
-    ("signals: create signal+effect", 1300.0, 2.1),
-    ("signals: drop scope of 90k pairs", 750.0, 0.1),
-    ("signals: 20k readers of one", 880.0, 1.1),
-    ("signals: drop those", 390.0, 0.1),
+    ("signals: get", 55.0, 0.1),
+    ("signals: create signal+effect", 630.0, 0.1),
+    ("signals: drop scope of 90k pairs", 250.0, 0.1),
+    ("signals: 20k readers of one", 390.0, 0.1),
+    ("signals: drop those", 140.0, 0.1),
     ("tree 10k: create", 5500.0, 9.0),
     ("tree 10k: first layout+paint", 8000.0, 2.0),
     ("tree 10k: apply", 84.0, 0.1),
@@ -93,7 +93,7 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("springs: frame of 200 moving", 305000.0, 0.0),
     ("layers: frame of 5,000 layers", 250000.0, 0.0),
     ("table: 250 live texts", 9700.0, 2.3),
-    ("theme: 10k elements read a signal", 1900.0, 0.1),
+    ("theme: 10k elements read a signal", 1800.0, 0.1),
     ("edit: letters in a short field", 205000.0, 95.0),
     ("edit: open 1,000,000 lines", 16000000.0, 23000.0),
     ("edit: letters in line 500,000, plain", 510000.0, 270.0),
