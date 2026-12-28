@@ -15,17 +15,21 @@ const PATIENCE: u32 = 256;
 pub(crate) type Area = [f32; 4]; // x0 y0 x1 y1
 pub(crate) const EMPTY: Area = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
 
+#[inline]
 pub(crate) fn join(a: Area, b: Area) -> Area {
     [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
 }
+#[inline]
 pub(crate) fn inside(a: Area, b: Area) -> bool {
     a[0] >= b[0] && a[1] >= b[1] && a[2] <= b[2] && a[3] <= b[3]
 }
+#[inline]
 fn touch(a: Area, b: Area) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
 }
 
 /// What these instances cover.
+#[inline]
 pub(crate) fn area(shapes: &[Shape], glyphs: &[Glyph]) -> Area {
     let mut a = EMPTY;
     for s in shapes {
@@ -51,49 +55,52 @@ pub(crate) struct Batcher {
     /// Next entry in the cell, text.
     entries: Vec<(u32, u32)>,
     texts: Vec<Area>,
-    all: Area,
+    /// Texts in finished rows above `band`, and the row currently being painted.
+    prev: Area,
+    band: Area,
+    /// How many of `texts` are in the grid; filled only when a box overlaps `prev` or `band`.
+    indexed: usize,
     pair: u32,
     /// Where the current pair starts in the shapes and glyphs.
     from: (u32, u32),
     runs: Vec<Run>,
 }
 
-fn cells(a: Area) -> impl Iterator<Item = usize> {
-    let span = |lo: f32, hi: f32| {
-        let (a, b) = ((lo / CELL).floor() as i32, (hi / CELL).floor() as i32);
-        a..=b.min(a.saturating_add(SIDE - 1))
-    };
-    let xs = span(a[0], a[2]);
-    span(a[1], a[3]).flat_map(move |y| xs.clone().map(move |x| ((y & (SIDE - 1)) * SIDE + (x & (SIDE - 1))) as usize))
+#[inline]
+fn span(lo: f32, hi: f32) -> (i32, i32) {
+    let (a, b) = ((lo / CELL).floor() as i32, (hi / CELL).floor() as i32);
+    (a, b.min(a.saturating_add(SIDE - 1)))
 }
 
 impl Batcher {
     pub fn begin(&mut self) {
-        self.heads.resize((SIDE * SIDE) as usize, (0, 0));
         self.runs.clear();
         self.from = (0, 0);
         self.next_pair();
     }
     fn next_pair(&mut self) {
-        self.pair = self.pair.wrapping_add(1).max(1);
-        self.entries.clear();
+        if self.indexed > 0 || self.pair == 0 {
+            self.pair = self.pair.wrapping_add(1).max(1);
+            self.entries.clear();
+            self.indexed = 0;
+        }
         self.texts.clear();
-        self.all = EMPTY;
+        self.prev = EMPTY;
+        self.band = EMPTY;
     }
     /// The next element: shapes and glyphs up to `to` belong to it and stay within `a`, also later on.
+    #[inline]
     pub fn add(&mut self, from: (u32, u32), to: (u32, u32), a: Area) {
         if to.0 > from.0 && self.covers_text(a) {
             self.cut(from);
         }
         if to.1 > from.1 {
-            let t = self.texts.len() as u32;
             self.texts.push(a);
-            self.all = join(self.all, a);
-            for c in cells(a) {
-                let h = &mut self.heads[c];
-                let next = if h.0 == self.pair { h.1 } else { u32::MAX };
-                *h = (self.pair, self.entries.len() as u32);
-                self.entries.push((next, t));
+            if a[1] >= self.band[3] {
+                self.prev = join(self.prev, self.band);
+                self.band = a;
+            } else {
+                self.band = join(self.band, a);
             }
         }
     }
@@ -117,22 +124,51 @@ impl Batcher {
         self.from = to;
         self.next_pair();
     }
-    fn covers_text(&self, a: Area) -> bool {
-        if !touch(a, self.all) {
+    fn index_pending(&mut self) {
+        if self.indexed == self.texts.len() {
+            return;
+        }
+        if self.heads.is_empty() {
+            self.heads.resize((SIDE * SIDE) as usize, (0, 0));
+        }
+        for t in self.indexed..self.texts.len() {
+            let a = self.texts[t];
+            let (x0, x1) = span(a[0], a[2]);
+            let (y0, y1) = span(a[1], a[3]);
+            for y in y0..=y1 {
+                let row = ((y & (SIDE - 1)) * SIDE) as usize;
+                for x in x0..=x1 {
+                    let h = &mut self.heads[row + (x & (SIDE - 1)) as usize];
+                    let next = if h.0 == self.pair { h.1 } else { u32::MAX };
+                    *h = (self.pair, self.entries.len() as u32);
+                    self.entries.push((next, t as u32));
+                }
+            }
+        }
+        self.indexed = self.texts.len();
+    }
+    fn covers_text(&mut self, a: Area) -> bool {
+        if !touch(a, self.prev) && !touch(a, self.band) {
             return false;
         }
         if self.texts.len() < 16 {
             return self.texts.iter().any(|t| touch(a, *t));
         }
+        self.index_pending();
         let mut left = PATIENCE;
-        for c in cells(a) {
-            let (pair, mut e) = self.heads[c];
-            while pair == self.pair && e != u32::MAX {
-                let (next, t) = self.entries[e as usize];
-                if left == 0 || touch(a, self.texts[t as usize]) {
-                    return true;
+        let (x0, x1) = span(a[0], a[2]);
+        let (y0, y1) = span(a[1], a[3]);
+        for y in y0..=y1 {
+            let row = ((y & (SIDE - 1)) * SIDE) as usize;
+            for x in x0..=x1 {
+                let (pair, mut e) = self.heads[row + (x & (SIDE - 1)) as usize];
+                while pair == self.pair && e != u32::MAX {
+                    let (next, t) = self.entries[e as usize];
+                    if left == 0 || touch(a, self.texts[t as usize]) {
+                        return true;
+                    }
+                    (e, left) = (next, left - 1);
                 }
-                (e, left) = (next, left - 1);
             }
         }
         false
@@ -163,6 +199,14 @@ mod tests {
         for i in [0, 777, 4999] {
             assert_eq!(all(&table(Some(i))), [(0, 5000), (0, 15000), (5000, 1)]);
         }
+        // Large tables beyond the grid wrap size stay two runs as well.
+        b.begin();
+        for i in 0..20_000u32 {
+            let (x, y) = ((i % 200) as f32 * 39.0, (i / 200) as f32 * 43.0);
+            b.add((i, i * 3), (i + 1, i * 3), [x, y, x + 38.0, y + 42.0]);
+            b.add((i + 1, i * 3), (i + 1, i * 3 + 3), [x + 5.0, y + 5.0, x + 30.0, y + 30.0]);
+        }
+        assert_eq!(all(b.finish((20_000, 60_000))), [(0, 20_000), (0, 60_000)]);
     }
 
     #[test]
