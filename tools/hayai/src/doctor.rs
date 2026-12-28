@@ -1,6 +1,6 @@
 //! `hayai doctor`: is everything there that Hayai needs, and if not, what helps.
 
-use std::{collections::HashMap, ffi::{CStr, c_char, c_void}, process::Command};
+use std::{ffi::{CStr, c_char, c_void}, process::Command};
 
 #[derive(Default)]
 struct Report {
@@ -152,14 +152,14 @@ fn desktop(_: &mut Report) {}
 
 /// Asks the compositor what it offers. The protocol is simple enough to do by hand.
 #[cfg(unix)]
-fn globals(path: &std::path::Path) -> std::io::Result<HashMap<String, u32>> {
+fn globals(path: &std::path::Path) -> std::io::Result<std::collections::HashMap<String, u32>> {
     use std::io::{Read, Write};
     let mut s = std::os::unix::net::UnixStream::connect(path)?;
     s.set_read_timeout(Some(std::time::Duration::from_secs(2)))?;
     // The display is object 1: ask for the registry as object 2, and for a sign that everything was sent as object 3.
     let ask: Vec<u8> = [1u32, 12 << 16 | 1, 2, 1, 12 << 16, 3].iter().flat_map(|w| w.to_ne_bytes()).collect();
     s.write_all(&ask)?;
-    let mut out = HashMap::new();
+    let mut out = std::collections::HashMap::new();
     loop {
         let mut head = [0u8; 8];
         s.read_exact(&mut head)?;

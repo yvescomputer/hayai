@@ -12,7 +12,7 @@ use objc2_foundation::NSString;
 use objc2_metal::*;
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 use rustc_hash::FxHashMap;
-use std::{ops::Range, ptr::NonNull, sync::{Arc, mpsc::{Receiver, TryRecvError, sync_channel}}, time::Instant};
+use std::{ops::Range, ptr::NonNull, sync::{Arc, mpsc::{Receiver, TryRecvError}}, time::Instant};
 
 const FORMAT: MTLPixelFormat = MTLPixelFormat::BGRA8Unorm;
 const BLUR_FORMAT: MTLPixelFormat = MTLPixelFormat::RGBA16Float;
@@ -891,7 +891,7 @@ impl Renderer for Gpu {
             p.shown = same;
             return Ok(());
         }
-        let (out, back) = sync_channel(1);
+        let (out, back) = std::sync::mpsc::sync_channel(1);
         let (all, src) = (Shared((self.device.clone(), self.lib.clone())), wgsl.clone());
         std::thread::Builder::new().name("shader".into()).spawn(move || {
             let all = all;
