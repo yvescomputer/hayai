@@ -75,6 +75,7 @@ pub fn files_from(b: &[u8]) -> Vec<Vec<u16>> {
 }
 
 /// Windows' own kind of picture (a `BITMAPV5HEADER` and its pixels) from straight RGBA.
+#[cfg(any(test, feature = "images"))]
 pub fn to_dib(w: u32, h: u32, px: &[u8]) -> Vec<u8> {
     let mut b = vec![0u8; 124];
     let mut put = |at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
@@ -96,6 +97,7 @@ pub fn to_dib(w: u32, h: u32, px: &[u8]) -> Vec<u8> {
 }
 
 /// Straight RGBA from such a picture, for the kinds programs put on the clipboard today: 24 and 32 bits.
+#[cfg(any(test, feature = "images"))]
 pub fn from_dib(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let word = |at: usize| Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().unwrap()));
     let (header, w, h, bits, kind) = (word(0)? as usize, word(4)?, word(8)? as i32, word(12)? >> 16, word(16)?);

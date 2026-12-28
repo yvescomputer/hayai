@@ -101,13 +101,12 @@ fn png() -> u32 {
 }
 
 pub fn copy_image(hwnd: HWND, file: &[u8]) {
-    let mut all = vec![(png(), file.to_vec())];
+    // For programs that only know Windows' own kind of picture. It makes the older ones of these itself.
     #[cfg(feature = "images")]
-    if let Some((w, h, px)) = decode(file) {
-        // For programs that only know Windows' own kind of picture. It makes the older ones of these itself.
-        all.push((CF_DIBV5 as u32, logic::to_dib(w, h, &px)));
-    }
-    put(hwnd, &all);
+    let own = decode(file).map(|(w, h, px)| (CF_DIBV5 as u32, logic::to_dib(w, h, &px)));
+    #[cfg(not(feature = "images"))]
+    let own = None;
+    put(hwnd, &[(png(), file.to_vec())].into_iter().chain(own).collect::<Vec<_>>());
 }
 
 /// The bytes of a png file.
