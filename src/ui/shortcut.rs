@@ -136,7 +136,34 @@ impl Shortcut {
 
 /// How a shortcut is written on this system: "ctrl+shift+k" is "Ctrl+Shift+K", or "⇧⌘K" on a Mac.
 pub fn shown_keys(keys: &str) -> String {
-    Shortcut { strokes: parse(keys), name: None, run: Rc::new(|| ()) }.shown()
+    let mut out = String::new();
+    let mut buf = [0u8; 32];
+    for part in keys.split_whitespace() {
+        let lower = if part.is_ascii() && part.len() <= buf.len() {
+            for (dst, &src) in buf.iter_mut().zip(part.as_bytes()) {
+                *dst = src.to_ascii_lowercase();
+            }
+            std::str::from_utf8(&buf[..part.len()]).unwrap()
+        } else {
+            let mut s = String::new();
+            for st in parse(keys) {
+                if !s.is_empty() {
+                    s.push(' ');
+                }
+                st.show(&mut s);
+            }
+            return s;
+        };
+        let Some(s) = stroke(lower) else {
+            eprintln!("hayai: no such shortcut: {keys:?}");
+            return String::new();
+        };
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        s.show(&mut out);
+    }
+    out
 }
 
 /// Something the app can do, for command palettes and cheat sheets.
