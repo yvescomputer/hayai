@@ -3,7 +3,7 @@
 //! except for a moment when rows are missing from the screen or a window was resized.
 
 use crate::{app::{AppEvent, Wake}, base::*, clock::now, input::*, motion::{Moves, resized, targets}, render::*, scene::*, scrolling::Scroll};
-use reuse::{Around, Part, View};
+use reuse::{Around, Marks, Part, View};
 use rustc_hash::FxHashMap;
 use std::{
     sync::{Arc, mpsc::{Receiver, Sender, TryRecvError}},
@@ -82,6 +82,8 @@ struct Win {
     /// A frame is with the desktop and it has not asked for another.
     waiting: bool,
     asked: Instant,
+    /// Nothing was shown since, so `asked` is only where that refresh must have been.
+    guessed: bool,
     last_draw: Instant,
     period: f32,
     /// What drawing a frame takes, CPU and GPU together.
@@ -108,6 +110,8 @@ struct Win {
     /// How many frames there were when another renderer took over and its first was still to come.
     replaced_at: Option<u64>,
     stats: FrameStats,
+    /// How many frames were put together, also those that were not drawn because they looked like the one before.
+    made: u64,
     resized: Instant,
     /// The picture is bigger than the window until resizing stops.
     roomy: bool,
@@ -167,6 +171,8 @@ pub struct Driver {
     /// Where the pointer is in the window being drawn.
     pointer: [f32; 2],
     drawing: u64,
+    /// Up to where the frame being collected is the same as the last one. None: it is another one.
+    same: Option<Marks>,
     /// Elements with a shared name that went away in the commit being applied, and where they were.
     gone: Vec<(u64, [f32; 4])>,
     calm: bool,
@@ -182,7 +188,7 @@ impl Driver {
     pub(crate) fn new(commits: Receiver<Commit>, app: Sender<AppEvent>, started: Instant) -> Driver {
         Driver {
             renderer: None, by: Default::default(), broken: None, retired: None, temporary: true, kept_atlas: vec![], kept_textures: Default::default(), kept_shaders: Default::default(),
-            layers: vec![], awake: vec![], outdated: false, stirred: vec![], windows: vec![], commits, app, requests: vec![], tell: false, frame: Frame::default(), last: Frame::default(), touched: NOTHING, live: false, groups: 0, flying: vec![], system_momentum: false, screen: (0, 0), pointer: [0.0; 2], drawing: 1, gone: vec![], calm: false, started, by_hand: None,
+            layers: vec![], awake: vec![], outdated: false, stirred: vec![], windows: vec![], commits, app, requests: vec![], tell: false, frame: Frame::default(), last: Frame::default(), touched: NOTHING, live: false, groups: 0, flying: vec![], system_momentum: false, screen: (0, 0), pointer: [0.0; 2], drawing: 1, same: None, gone: vec![], calm: false, started, by_hand: None,
             dev: Default::default(),
             trace: std::env::var_os("HAYAI_TRACE").is_some(),
         }
@@ -198,9 +204,9 @@ impl Driver {
         let now = now();
         self.windows.push(Win {
             id, raw, attached: false, root: None, over: None, clear: clear_color(raw, background), size: (0.0, 0.0), physical: (0, 0), scale: 1.0,
-            serial: 0, laid_out: 0, least: 0, laid_scale: 1.0, dirty: true, animating: false, waiting: false, asked: now, last_draw: now, period: 1.0 / 240.0, cost: 0.0005,
+            serial: 0, laid_out: 0, least: 0, laid_scale: 1.0, dirty: true, animating: false, waiting: false, asked: now, guessed: false, last_draw: now, period: 1.0 / 240.0, cost: 0.0005,
             margin: 0.0017, pointer: None, thumb: None, gesture: None, last_finger: now, replaced_at: None, wheel: None, grab: None, forwards: false, down: false,
-            mods: Mods::default(), pointed: vec![], later: None, stats: FrameStats::default(), resized: now, roomy: false, frame: Frame::default(), known: false, lcd: false,
+            mods: Mods::default(), pointed: vec![], later: None, stats: FrameStats::default(), made: 0, resized: now, roomy: false, frame: Frame::default(), known: false, lcd: false,
         });
     }
 
@@ -324,7 +330,7 @@ impl Driver {
         w.waiting = false;
         // A frame drawn in time is on screen one refresh later. If it took two, it was too late:
         // start clearly earlier from now on, then creep back towards the latest safe moment.
-        if w.last_draw.saturating_duration_since(w.asked).as_secs_f32() < w.period {
+        if !std::mem::take(&mut w.guessed) && w.last_draw.saturating_duration_since(w.asked).as_secs_f32() < w.period {
             if at.saturating_duration_since(w.asked).as_secs_f32() > 1.45 * w.period {
                 w.margin = (w.margin + 0.12 * w.period).min(0.6 * w.period);
                 w.stats.late += 1;
@@ -1048,13 +1054,14 @@ impl Driver {
         };
         let (root, over) = (w.root.unwrap(), w.over);
         (self.live, self.groups) = (false, 0);
-        self.drawing = w.stats.frames + 1;
+        self.drawing = w.made + 1;
         self.pointer = w.pointer.map_or(self.pointer, |p| [p.0, p.1]);
         let w = self.win(id).unwrap();
         // Another tree above it or a different background for its text: look at everything.
         let known = std::mem::take(&mut w.known) && w.lcd == solid;
         w.lcd = solid;
         self.last = std::mem::take(&mut w.frame);
+        self.same = Some([0; 5]).filter(|_| known && f.clear == self.last.clear);
         let view = View { vp: [pw, ph], time, scale };
         let everything = |d: &mut Driver, f: &mut Frame, known: bool| {
             d.collect_root(root, place, f, view, known);
@@ -1066,9 +1073,21 @@ impl Driver {
             }
         };
         everything(self, &mut f, known);
+        let same = self.same_as_last(&f);
         #[cfg(test)]
-        self.compare(&f, everything);
+        self.compare(&f, same, everything);
         let r = self.renderer.as_mut().unwrap();
+        // What moves by less than can be seen, or shoots a little past fully visible, changes nothing on the screen.
+        let idle = same && !self.live && !self.tell && self.retired.is_none() && !r.busy();
+        if let Some(w) = self.windows.iter_mut().find(|w| w.id == id && idle && !w.dirty) {
+            (w.frame, w.known, w.guessed) = (f, true, true);
+            w.made += 1;
+            // Goes on at the pace of the refreshes, although the desktop has nothing to answer.
+            let passed = now.saturating_duration_since(w.asked).as_secs_f32() / w.period;
+            w.asked += Duration::from_secs_f32(passed.floor().max(1.0) * w.period);
+            self.frame = std::mem::take(&mut self.last);
+            return Ok(false);
+        }
         let mut drawn = r.draw(id, &f, before_present);
         if let Ok(false) = drawn {
             // Out of date. A part of the new picture as big as the window is all of it.
@@ -1096,6 +1115,7 @@ impl Driver {
         // Follow slow frames at once and relax slowly.
         let took = cpu + gpu;
         w.cost = if took > w.cost { took } else { w.cost * 0.98 + took * 0.02 };
+        w.made += 1;
         w.stats = FrameStats { frames: w.stats.frames + 1, cpu, gpu, margin: w.margin, ..w.stats };
         let (stats, period) = (w.stats, w.period);
         let bytes = if self.dev.on() { self.renderer.as_ref().map_or(0, |r| r.content_bytes()) } else { 0 };
@@ -1451,6 +1471,8 @@ impl Driver {
         let Some((mut g, at, outer)) = group else { return false };
         {
             self.groups -= 1;
+            // Its start changes now, so that has to be compared again.
+            self.same.iter_mut().for_each(|s| s[2] = s[2].min(at as u32));
             let inside = std::mem::replace(&mut self.touched, outer);
             if inside[0] >= inside[2] || inside[1] >= inside[3] {
                 f.draws.truncate(at);

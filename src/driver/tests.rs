@@ -331,6 +331,42 @@ fn what_pulses_goes_on_while_only_what_sticks_out_of_it_is_in_view() {
 }
 
 #[test]
+fn a_frame_that_looks_like_the_last_one_is_not_drawn() {
+    let mut b = Bench::new();
+    let to = |dx: f32| Op::Props(LayerId(1), Props { x: 10.0, y: 10.0, w: 20.0, h: 20.0, dx, spring: Some(Spring::SNAPPY), ..Default::default() }.into());
+    let send = |b: &Bench, ops: Vec<Op>| b.to.send(Commit { ops, ..Default::default() }).unwrap();
+    send(&b, layer(1, Props { w: 20.0, h: 20.0, ..Default::default() }, &[]).into_iter().chain([to(0.0), Op::Children(ROOT, vec![LayerId(1)])]).collect());
+    (0..100).for_each(|_| b.frame(8));
+    let made = |b: &mut Bench| (b.d.frames(WIN), b.d.win(WIN).unwrap().made);
+    // Drawn and put together until it rests, after moving this far.
+    let mut go = |dx: f32| {
+        send(&b, vec![to(dx)]);
+        let before = made(&mut b);
+        (0..100).for_each(|_| b.frame(8));
+        assert!(!b.d.unsettled(WIN));
+        let after = made(&mut b);
+        (after.0 - before.0, after.1 - before.1)
+    };
+    let (drawn, all) = go(0.4);
+    assert_eq!(drawn, 1, "of {all}: it stays on the same pixel, and what the app sends is always drawn");
+    assert!(all > 5, "{all}");
+    let (drawn, all) = go(1.0);
+    assert_eq!(drawn, 2, "of {all}: one pixel further");
+
+    // While nothing is drawn, the next frame is made in time for its refresh, although the desktop does not answer.
+    send(&b, vec![to(1.4)]);
+    b.frame(8);
+    b.frame(8);
+    let now = b.now;
+    let w = b.d.win(WIN).unwrap();
+    let period = Duration::from_secs_f32(w.period);
+    assert!(!w.waiting && w.animating);
+    let due = b.d.due(WIN).unwrap();
+    assert!(due + period > now && due < now + period);
+    crate::clock::hold(None);
+}
+
+#[test]
 fn a_flight_starts_on_top_of_what_it_replaces_wherever_it_goes() {
     let mut b = Bench::new();
     let old = Props { x: 60.0, y: 10.0, w: 30.0, h: 20.0, shared: 7, ..Default::default() };
