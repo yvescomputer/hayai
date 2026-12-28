@@ -273,6 +273,11 @@ impl TextSystem {
                 .and_then(|b| b.as_ref())
                 .map_or(Picture::default(), |b| b[at]);
             if pic.state == State::Unknown {
+                // Tell the atlas about earlier glyphs in this piece before `make_room` can evict their pages.
+                if used_pages != 0 {
+                    self.atlas.uses_mask(used_pages);
+                    used_pages = 0;
+                }
                 (pic, strike_idx) = self.picture(strike_idx, key, inst, st.px, fit, id, sub, bold);
             }
             if pic.state == State::Ready {
@@ -525,5 +530,52 @@ mod tests {
         t.paint(&bp, rgb(0xFFFFFF), &bspans, 0.0, 0.0, 0..1, &mut bc);
         assert_eq!(bc.glyphs.iter().filter(|g| g.color == rgb(0xFF0000).0).count(), 3);
         assert_eq!(bc.glyphs.iter().filter(|g| g.color == rgb(0x0000FF).0).count(), 3);
+    }
+
+    #[test]
+    fn missing_glyph_in_full_atlas_does_not_evict_earlier_glyphs_of_same_piece() {
+        use crate::scene::{ATLAS_PAGE, LayerId};
+        let mut t = TextSystem::new();
+        let st = TextStyle::default();
+        t.atlas.start_frame();
+        t.atlas.begin(LayerId(1), true);
+        let first = t.paragraph("a", &st, 1.0, f32::INFINITY);
+        let mut c = Content::default();
+        t.paint(&first, st.color, &[], 0.0, 0.0, 0..1, &mut c);
+        let a_atlas = c.glyphs[0].atlas;
+        let a_page = page_of(a_atlas[0]);
+        let (aw, ah) = (a_atlas[1] & 0xFFFF, a_atlas[1] >> 16);
+        let fill_img = |w: u32, h: u32| raster::Image { left: 0, top: 0, w, h, data: vec![1; (w * h * 4) as usize], color: false };
+        // Fill the rest of `a_page` on LayerId(1) so no new glyph can fit on it.
+        let row0_h = (ah + 1).next_multiple_of(4);
+        let rem_w = ATLAS_PAGE - (aw + 1);
+        if rem_w >= 2 {
+            let at = t.atlas.add(&fill_img(rem_w - 1, ah)).unwrap();
+            assert_eq!(page_of(at[0]), a_page);
+        }
+        let rem_h = ATLAS_PAGE - row0_h;
+        if rem_h >= 2 {
+            let at = t.atlas.add(&fill_img(ATLAS_PAGE - 1, rem_h - 1)).unwrap();
+            assert_eq!(page_of(at[0]), a_page);
+        }
+        // Fill all other 63 pages on LayerId(2), then drop LayerId(1) so `a_page` is only held by the next piece.
+        t.atlas.begin(LayerId(2), true);
+        for _ in 0..63 {
+            let at = t.atlas.add(&fill_img(ATLAS_PAGE - 1, ATLAS_PAGE - 1)).unwrap();
+            assert_ne!(page_of(at[0]), a_page);
+        }
+        t.atlas.end();
+        t.atlas.removed(LayerId(1));
+
+        t.atlas.start_frame();
+        t.atlas.begin(LayerId(3), true);
+        t.atlas.uploads.clear();
+        let line = t.paragraph("aZ", &st, 1.0, f32::INFINITY);
+        let mut out = Content::default();
+        t.paint(&line, st.color, &[], 0.0, 0.0, 0..1, &mut out);
+        assert_eq!(out.glyphs.len(), 2);
+        assert_eq!(page_of(out.glyphs[0].atlas[0]), a_page);
+        assert_ne!(page_of(out.glyphs[1].atlas[0]), a_page, "Z must not overwrite page holding earlier glyph 'a'");
+        assert!(t.atlas.uploads.iter().all(|u| page_of(u.x | u.y << 16) != a_page), "a_page must not be emptied");
     }
 }
