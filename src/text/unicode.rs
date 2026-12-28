@@ -155,7 +155,13 @@ pub fn prev_grapheme(s: &str, i: usize) -> usize {
 
 /// Whether `i` is between two graphemes.
 pub fn is_grapheme(s: &str, i: usize) -> bool {
-    i == 0 || i >= s.len() || s.is_char_boundary(i) && next_grapheme(s, prev_grapheme(s, i)) == i
+    // Two ordinary letters are never one, whatever is around them.
+    let ordinary = |c: Option<char>| c.is_some_and(|c| {
+        let p = props(c);
+        p.gcb == Gcb::Other && p.conjunct() == 0
+    });
+    i == 0 || i >= s.len() || s.is_char_boundary(i)
+        && (ordinary(char_before(s, i)) && ordinary(char_at(s, i)) || next_grapheme(s, prev_grapheme(s, i)) == i)
 }
 
 // ---- Words ----
@@ -352,6 +358,8 @@ fn by_the_rules(s: &str, units: &mut Vec<Unit>, mut f: impl FnMut(usize, Break))
             let (before, next) = (i.checked_sub(2).and_then(get), get(i + 1));
             let brk = 'rule: {
                 match (a, b) {
+                    // Between ideographs, most of Japanese and Chinese, nothing else matters.
+                    (ID, ID) if !ua.zwj => break 'rule true,
                     (CR, LF) => break 'rule false,
                     (BK | CR | LF | NL, _) => {
                         f(u.at as usize, Break::Required);
@@ -520,6 +528,24 @@ mod tests {
         assert_eq!(at.len(), 6);
         for w in at.windows(2) {
             assert_eq!(prev_grapheme(s, w[1]), w[0]);
+        }
+    }
+
+    #[test]
+    fn graphemes_are_the_same_from_every_side() {
+        let pieces = [
+            "a", "漢", "字", "か", "カ", "ー", "。", "「", "\u{3099}", "\u{FE00}", "\u{FE0F}", "\u{301}", "\u{200D}", "👩", "🏽", "👧", "🇨", "🇭", "한", "ᄀ", "ᅡ", "ᆨ", "क", "्", "ष", "\u{0600}", "ก", "ำ", "\r", "\n", " ",
+        ];
+        let mut dice = crate::testing::dice();
+        for _ in 0..20_000 {
+            let s: String = (0..1 + dice(12)).map(|_| pieces[dice(pieces.len())]).collect();
+            let mut at = vec![0];
+            while *at.last().unwrap() < s.len() {
+                at.push(next_grapheme(&s, *at.last().unwrap()));
+            }
+            for i in 0..=s.len() {
+                assert_eq!(is_grapheme(&s, i), at.contains(&i), "{i} in {s:?}");
+            }
         }
     }
 
