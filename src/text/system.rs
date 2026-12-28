@@ -8,18 +8,38 @@ use super::{
     Smoothing,
     fonts::{FaceData, Reply, Want},
 };
-use std::sync::mpsc;
+use std::{collections::HashMap, sync::mpsc};
 
 pub(super) fn start(out: mpsc::Sender<Reply>) -> mpsc::Sender<Want> {
     let (to, wants) = mpsc::channel::<Want>();
     std::thread::Builder::new().name("fonts".into()).spawn(move || {
         let mut finder = Finder::new();
-        while let Ok(want) = wants.recv() {
-            let (face, look) = match &want {
-                Want::Look => (None, finder.look()),
-                w => (finder.find(w), None),
-            };
-            if out.send(Reply { want, face, look }).is_err() {
+        // What was found for characters, by script and style. A text asks for each of its letters, and one font mostly has them all.
+        let mut found: HashMap<_, Vec<FaceData>> = HashMap::new();
+        while let Ok(mut want) = wants.recv() {
+            let mut replies = vec![];
+            loop {
+                let (face, look) = match &want {
+                    Want::Look => (None, finder.look()),
+                    Want::Char { c, lang, weight, italic, mono } => {
+                        let known = found.entry((super::unicode::props(*c).script, *lang, *weight, *italic, *mono)).or_default();
+                        let face = known.iter().find(|f| f.covers(*c)).cloned().or_else(|| {
+                            let f = finder.find(&want)?;
+                            known.push(f.clone());
+                            Some(f)
+                        });
+                        (face, None)
+                    }
+                    w => (finder.find(w), None),
+                };
+                replies.push(Reply { want, face, look });
+                // All that is asked for now is answered at once, so that text is laid out again only once.
+                match wants.try_recv() {
+                    Ok(w) => want = w,
+                    Err(_) => break,
+                }
+            }
+            if replies.into_iter().any(|r| out.send(r).is_err()) {
                 return;
             }
             crate::app::post(crate::ui::fonts_changed);
