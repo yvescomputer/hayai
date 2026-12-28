@@ -69,7 +69,7 @@ impl Ui {
         for _ in out.shapes.len() - had..if rest { (n.want.0 as usize).max(hover.is_some() as usize) } else { 0 } {
             out.shape(nothing(x0, y0));
         }
-        if let Some(t) = &self.nodes.at(id).text {
+        if let Some(t) = self.nodes.at_text(id) {
             let w = (r.w - st.pad[0] - st.pad[2]) * s;
             let p = self.text.rich_paragraph(&t.0, &t.1, &t.2, s, w).in_width(w);
             let y = ((r.y + st.pad[1]) * s).round();

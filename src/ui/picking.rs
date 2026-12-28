@@ -163,7 +163,7 @@ impl Ui {
             (id, x, y, far(y, r.h), far(x, r.w))
         }).min_by(|a, b| a.3.total_cmp(&b.3).then(a.4.total_cmp(&b.4)))?;
         let (id, x, y, ..) = best;
-        let len = self.n(id).text.as_ref()?.0.len();
+        let len = self.nodes.text(id)?.0.len();
         // Above or below all lines is before or after all text.
         let (at, on) = self.place_in(id, x, y)?;
         let at = if y < 0.0 { 0 } else if y > self.n(id).rect.h { len } else { at.byte };
@@ -205,7 +205,7 @@ impl Ui {
         let mut all = vec![];
         self.texts_in(area, &mut all);
         if let (Some(a), Some(b)) = (all.first(), all.last()) {
-            let end = self.n(*b).text.as_ref().unwrap().0.len();
+            let end = self.nodes.text(*b).unwrap().0.len();
             self.pick(area, (*a, 0), (*b, end), Unit::Character);
         }
     }
@@ -217,7 +217,7 @@ impl Ui {
         let mut all = vec![];
         self.texts_in(area, &mut all);
         let wide = |(id, at): Place| {
-            let t = &self.n(id).text.as_ref()?.0;
+            let t = &self.nodes.text(id)?.0;
             // The text may be another one by now.
             let at = t.floor_char_boundary(at);
             let r = match unit {
@@ -233,7 +233,7 @@ impl Ui {
         let mut ranges = FxHashMap::default();
         for (i, id) in all.iter().enumerate().take(to.0 + 1).skip(from.0) {
             let start = if i == from.0 { from.1 } else { 0 };
-            let end = if i == to.0 { to.1 } else { self.n(*id).text.as_ref().unwrap().0.len() };
+            let end = if i == to.0 { to.1 } else { self.nodes.text(*id).unwrap().0.len() };
             if start < end {
                 ranges.insert(*id, start..end);
             }
@@ -277,7 +277,7 @@ impl Ui {
         let text = p.text();
         let at = TextPos { byte: text.floor_char_boundary(byte), upstream };
         let line = p.line_of(at);
-        let end = |u: &Ui, id: NodeId| (id, u.n(id).text.as_ref().map_or(0, |t| t.0.len()));
+        let end = |u: &Ui, id: NodeId| (id, u.nodes.text(id).map_or(0, |t| t.0.len()));
         // From the end of a text to the start of the next one, and back.
         let beside = |u: &Ui, on: bool| if on { all.get(i + 1).map(|n| (*n, 0)) } else { Some(end(u, all[i.checked_sub(1)?])) };
         let to = match go {
@@ -302,7 +302,7 @@ impl Ui {
                     to if to != at.byte => (id, to),
                     _ => {
                         let (id, at) = beside(self, on)?;
-                        (id, step(&self.n(id).text.as_ref()?.0, at))
+                        (id, step(&self.nodes.text(id)?.0, at))
                     }
                 }
             }

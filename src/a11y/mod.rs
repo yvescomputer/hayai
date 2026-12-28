@@ -320,7 +320,7 @@ impl Ui {
             let mut s = Semantics::default();
             if self.row_of(id).is_some() {
                 s.role = Role::ListItem;
-            } else if n.text.as_ref().is_some_and(|t| !t.0.trim().is_empty()) {
+            } else if self.nodes.text_of(n.text).is_some_and(|t| !t.0.trim().is_empty()) {
                 s.role = Role::Label;
             }
             s.place = self.row_of(id);
@@ -341,7 +341,7 @@ impl Ui {
                 else if s.text.is_some() { Role::TextInput }
                 else if e.on_click.is_some() { Role::Button }
                 else if e.scrolls != [false; 2] { Role::ScrollArea }
-                else if n.text.as_ref().is_some_and(|t| !t.0.trim().is_empty()) { Role::Label }
+                else if self.nodes.text_of(n.text).is_some_and(|t| !t.0.trim().is_empty()) { Role::Label }
                 else if n.parent == NONE { Role::Window }
                 else if e.takes_focus() || s.label.is_some() || s.live != Say::Nothing { Role::Group }
                 else { Role::None };
@@ -413,7 +413,7 @@ impl Ui {
         if n.st.away() || s.is_some_and(|s| s.hidden) {
             return;
         }
-        let here = s.and_then(|s| s.label.clone()).or(n.text.as_ref().map(|t| self.words_in(id, 0..t.0.len())));
+        let here = s.and_then(|s| s.label.clone()).or(self.nodes.text_of(n.text).map(|t| self.words_in(id, 0..t.0.len())));
         if let Some(t) = here.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
             if !out.is_empty() {
                 out.push(' ');

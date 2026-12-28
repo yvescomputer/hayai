@@ -104,7 +104,7 @@ fn a_fixed_size_keeps_layout_inside() {
     commit();
     let at = rect(t).w;
     ui(|u| {
-        u.nodes[t.0 as usize].text.as_mut().unwrap().0 = "111".into();
+        u.nodes.text_mut(t.0).unwrap().0 = "111".into();
         u.mark_text(t.0);
         assert!(u.n(cell.0).dirty && !u.n(outer.0).dirty);
     });

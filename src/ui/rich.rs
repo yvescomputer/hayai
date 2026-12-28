@@ -144,7 +144,11 @@ impl From<String> for Rich {
 /// Text with styles, links and elements. Everything that works on `text` works here too.
 #[cfg_attr(feature = "dev", track_caller)]
 pub fn rich<M>(r: impl Prop<Rich, M>) -> El {
-    let el = new_node(|n| n.text = Some(Box::default()));
+    let site = crate::dev::site();
+    let el = ui(|u| {
+        let t = u.nodes.add_text();
+        El(u.add_node(site, |n| n.text = Some(t)))
+    });
     let mut listens = false;
     r.bind(move |r: Rich| {
         el.clear();
@@ -167,7 +171,7 @@ pub fn rich<M>(r: impl Prop<Rich, M>) -> El {
         }
         let kids: Vec<El> = r.elements.iter().map(|e| e.1).chain(links).collect();
         ui(|u| {
-            let t = u.nodes[el.0 as usize].text.as_mut().unwrap();
+            let Some(t) = u.nodes.text_mut(el.0) else { return };
             let shapes = |s: &[SpanRun]| s.iter().filter(|s| s.style.shapes()).map(|s| (s.range.clone(), SpanStyle { color: None, background: None, underline: None, strike: false, radius: 0.0, ..s.style })).collect::<Vec<_>>();
             let same = t.0 == r.text && inside.is_none() && t.3.is_none() && shapes(&t.2) == shapes(&r.spans);
             (t.0, t.2, t.3) = (r.text, r.spans, inside);
@@ -186,7 +190,7 @@ impl El {
     /// Every setting of the text at once; the shorter ones below change one thing.
     pub fn text_as<M>(self, s: impl Prop<TextStyle, M>) -> El {
         s.bind(move |s| ui(|u| {
-            let t = &mut u.nodes[self.0 as usize].text.as_mut().expect("text settings go on text elements").1;
+            let t = &mut u.nodes.text_mut(self.0).expect("text settings go on text elements").1;
             let old = std::mem::replace(t, s);
             if (TextStyle { color: s.color, ..old }) == s { u.mark_paint(self.0) } else { u.mark_layout(self.0) }
         }));
@@ -282,23 +286,23 @@ impl Ui {
 
     /// Works out how much room the elements in a text take, before it is laid out.
     pub(super) fn size_inside(&mut self, id: NodeId, inner: f32, scale: f32) {
-        let Some(i) = self.nodes[id as usize].text.as_mut().and_then(|t| t.3.take()) else { return };
+        let Some(i) = self.nodes.text_mut(id).and_then(|t| t.3.take()) else { return };
         for (k, (span, _)) in i.elements.iter().enumerate() {
             let c = self.n(id).children[k];
             let size = self.size_in(c, inner, false, scale);
-            self.nodes[id as usize].text.as_mut().unwrap().2[*span].style.object = Some(size);
+            self.nodes.text_mut(id).unwrap().2[*span].style.object = Some(size);
         }
-        self.nodes[id as usize].text.as_mut().unwrap().3 = Some(i);
+        self.nodes.text_mut(id).unwrap().3 = Some(i);
     }
 
     /// Puts the elements in a text, and what stands for its links, where the lines have them.
     pub(super) fn arrange_inside(&mut self, id: NodeId, kids: &[NodeId], scale: f32) {
         self.size_inside_of(id, kids, scale);
         let Some((p, s, x, y)) = self.text_layout(id) else { return };
-        let Some(i) = self.nodes[id as usize].text.as_mut().and_then(|t| t.3.take()) else { return };
+        let Some(i) = self.nodes.text_mut(id).and_then(|t| t.3.take()) else { return };
         let to = |r: Rect| Rect { x: x + r.x / s, y: y + r.y / s, w: r.w / s, h: r.h / s };
         for (k, (span, _)) in i.elements.iter().enumerate() {
-            let range = self.n(id).text.as_ref().unwrap().2[*span].range.clone();
+            let range = self.nodes.text(id).unwrap().2[*span].range.clone();
             // Text that was cut off takes its elements with it.
             let r = p.object(range.start).map_or(Rect::default(), to);
             self.arrange(kids[k], r, scale);
@@ -307,11 +311,11 @@ impl Ui {
             let r = p.selection(range.clone()).first().copied().map_or(Rect::default(), to);
             self.arrange(kids[i.elements.len() + k], r, scale);
         }
-        self.nodes[id as usize].text.as_mut().unwrap().3 = Some(i);
+        self.nodes.text_mut(id).unwrap().3 = Some(i);
     }
     /// Part of a text as it is read, with the words of its elements in their places.
     pub(crate) fn words_in(&self, id: NodeId, part: Range<usize>) -> String {
-        let Some(t) = self.n(id).text.as_ref() else { return String::new() };
+        let Some(t) = self.nodes.text(id) else { return String::new() };
         let (mut out, mut at) = (String::new(), part.start);
         for (span, words) in t.3.iter().flat_map(|i| &i.elements) {
             let r = &t.2[*span].range;
@@ -326,7 +330,7 @@ impl Ui {
     }
     /// How many children are placed by the text.
     pub(super) fn inside_count(&self, id: NodeId) -> usize {
-        self.n(id).text.as_ref().and_then(|t| t.3.as_ref()).map_or(0, |i| i.elements.len() + i.links.len())
+        self.nodes.text(id).and_then(|t| t.3.as_ref()).map_or(0, |i| i.elements.len() + i.links.len())
     }
     /// The same while the children are out of their node.
     fn size_inside_of(&mut self, id: NodeId, kids: &[NodeId], scale: f32) {
@@ -340,7 +344,7 @@ impl Ui {
     pub fn text_layout(&mut self, id: NodeId) -> Option<(TextLayout, f32, f32, f32)> {
         let s = self.scale_of(id)? * self.density(id);
         let n = &self.nodes[id as usize];
-        let (t, pad) = (n.text.as_ref()?, n.st.pad);
+        let (t, pad) = (self.nodes.text_of(n.text)?, n.st.pad);
         let w = (n.rect.w - pad[0] - pad[2]) * s;
         let p = self.text.rich_paragraph(&t.0, &t.1, &t.2, s, w).in_width(w);
         self.note_waiting(id);
@@ -361,7 +365,7 @@ fn link_at(el: El, x: f32, y: f32) -> Option<usize> {
         let (at, on) = u.place_in(el.0, x, y)?;
         // A place is between two characters: take the one the pointer is on.
         let b = if at.upstream { at.byte.checked_sub(1)? } else { at.byte };
-        u.n(el.0).text.as_ref()?.3.as_ref()?.links.iter().position(|l| l.0.contains(&b)).filter(|_| on)
+        u.nodes.text(el.0)?.3.as_ref()?.links.iter().position(|l| l.0.contains(&b)).filter(|_| on)
     })
 }
 
@@ -375,7 +379,7 @@ fn over_links(el: El, e: &Event) -> bool {
         Event::Up(p) => {
             let node = link_at(el, p.x, p.y).and_then(|k| ui(|u| {
                 let n = u.n(el.0);
-                n.children.get(n.text.as_ref()?.3.as_ref()?.elements.len() + k).copied()
+                n.children.get(u.nodes.text_of(n.text)?.3.as_ref()?.elements.len() + k).copied()
             }));
             if let Some(f) = node.and_then(|n| ui(|u| u.n(n).ext.as_ref()?.on_click.clone())) {
                 f()
@@ -388,7 +392,7 @@ fn over_links(el: El, e: &Event) -> bool {
 
 fn hover_link(el: El, k: Option<usize>) {
     ui(|u| {
-        let Some(NodeText(_, _, spans, Some(i))) = u.nodes[el.0 as usize].text.as_deref_mut() else { return };
+        let Some(NodeText(_, _, spans, Some(i))) = u.nodes.text_mut(el.0) else { return };
         if i.hovered.as_ref().map(|h| h.0) == k {
             return;
         }

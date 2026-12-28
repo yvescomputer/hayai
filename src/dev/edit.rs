@@ -50,10 +50,11 @@ impl Num {
         }
     }
     /// None if the element has nothing of the kind.
-    pub fn get(self, n: &Node) -> Option<f32> {
+    pub fn get(self, u: &crate::ui::Ui, id: NodeId) -> Option<f32> {
         use Num::*;
+        let n = u.n(id);
         let px = |l: Len| if let Len::Px(v) = l { Some(v) } else { None };
-        let text = n.text.as_ref().map(|t| &t.1);
+        let text = u.nodes.text_of(n.text).map(|t| &t.1);
         let props = n.layer.as_ref().map(|l| &l.1);
         Some(match self {
             PadL => n.st.pad[0], PadT => n.st.pad[1], PadR => n.st.pad[2], PadB => n.st.pad[3],
@@ -70,12 +71,15 @@ impl Num {
         let el = El(id);
         let has_layer = ui(|u| u.n(id).layer.is_some());
         match self {
-            PadL | PadT | PadR | PadB | GapX | GapY | Width | Height | Grow | Size | Weight | Line | Tracking => _ = el.layout(|n| match self {
+            PadL | PadT | PadR | PadB | GapX | GapY | Width | Height | Grow => _ = el.layout(|n| match self {
                 PadL => n.st.pad[0] = v, PadT => n.st.pad[1] = v, PadR => n.st.pad[2] = v, PadB => n.st.pad[3] = v,
-                GapX => n.st.gap[0] = v, GapY => n.st.gap[1] = v, Width => n.st.w = Len::Px(v), Height => n.st.h = Len::Px(v), Grow => n.st.grow = v,
-                _ => if let Some(t) = &mut n.text {
+                GapX => n.st.gap[0] = v, GapY => n.st.gap[1] = v, Width => n.st.w = Len::Px(v), Height => n.st.h = Len::Px(v), _ => n.st.grow = v,
+            }),
+            Size | Weight | Line | Tracking => ui(|u| {
+                if let Some(t) = u.nodes.text_mut(id) {
                     match self { Size => t.1.size = v, Weight => t.1.weight = v, Line => t.1.line_height = v, _ => t.1.tracking = v }
-                },
+                    u.mark_layout(id);
+                }
             }),
             Radius | Smooth | Border | ShadowY | ShadowBlur => {
                 el.paint(|n| match self {
@@ -105,10 +109,11 @@ impl Hue {
             Hue::Shadow => "shadow", Hue::Tint => "glass tint",
         }
     }
-    pub fn get(self, n: &Node) -> Option<Color> {
+    pub fn get(self, u: &crate::ui::Ui, id: NodeId) -> Option<Color> {
+        let n = u.n(id);
         match self {
             Hue::Fill(i) => Some(Color(n.fill.colors[i as usize])).filter(|_| !n.fill.invisible() && (i as usize) < stops(&n.fill)),
-            Hue::Text => Some(n.text.as_ref()?.1.color),
+            Hue::Text => Some(u.nodes.text_of(n.text)?.1.color),
             Hue::BorderTop => Some(n.border?.1),
             Hue::BorderBottom => Some(n.border?).filter(|b| b.1 != b.2).map(|b| b.2),
             Hue::Shadow => Some(n.shadow?.color),
@@ -121,18 +126,26 @@ impl Hue {
             El(id).props(|p| if let Some(m) = &mut p.material { m.tint = c });
             return;
         }
-        El(id).paint(|n| match self {
-            Hue::Fill(i) => {
-                let count = stops(&n.fill);
-                for k in (0..4).filter(|k| *k == i as usize || i as usize + 1 == count && *k > i as usize) {
-                    n.fill.colors[k] = c.0;
+        if self == Hue::Text {
+            ui(|u| {
+                if let Some(t) = u.nodes.text_mut(id) {
+                    t.1.color = c;
+                    u.mark_paint(id);
                 }
-            }
-            Hue::Text => if let Some(t) = &mut n.text { t.1.color = c },
-            Hue::BorderTop => if let Some(b) = &mut n.border { if b.1 == b.2 { b.2 = c } b.1 = c },
-            Hue::BorderBottom => if let Some(b) = &mut n.border { b.2 = c },
-            _ => if let Some(s) = &mut n.shadow { s.color = c },
-        });
+            });
+        } else {
+            El(id).paint(|n| match self {
+                Hue::Fill(i) => {
+                    let count = stops(&n.fill);
+                    for k in (0..4).filter(|k| *k == i as usize || i as usize + 1 == count && *k > i as usize) {
+                        n.fill.colors[k] = c.0;
+                    }
+                }
+                Hue::BorderTop => if let Some(b) = &mut n.border { if b.1 == b.2 { b.2 = c } b.1 = c },
+                Hue::BorderBottom => if let Some(b) = &mut n.border { b.2 = c },
+                _ => if let Some(s) = &mut n.shadow { s.color = c },
+            });
+        }
         if has_layer {
             El(id).props(|_| ());
         }
@@ -151,8 +164,8 @@ fn stops(f: &Fill) -> usize {
 
 fn remember(id: NodeId, w: What) {
     let now = ui(|u| match w {
-        What::Num(p) => p.get(u.n(id)).map(|v| (w, v, Color::CLEAR)),
-        What::Hue(p) => p.get(u.n(id)).map(|c| (w, 0.0, c)),
+        What::Num(p) => p.get(u, id).map(|v| (w, v, Color::CLEAR)),
+        What::Hue(p) => p.get(u, id).map(|c| (w, 0.0, c)),
     });
     BEFORE.with(|b| {
         let mut b = b.borrow_mut();
@@ -207,7 +220,7 @@ pub fn code(id: NodeId) -> String {
     ui(|u| {
         let n = u.n(id);
         let mut out: Vec<String> = vec![];
-        let v = |p: Num| num(p.get(n).unwrap_or(0.0));
+        let v = |p: Num| num(p.get(u, id).unwrap_or(0.0));
         let mut simple = |p: Num, name: &str| if has(&[p]) { out.push(format!(".{name}({})", v(p))) };
         simple(Width, "w");
         simple(Height, "h");
@@ -242,7 +255,7 @@ pub fn code(id: NodeId) -> String {
         if let Some(s) = n.shadow.filter(|_| has(&[ShadowY, ShadowBlur]) || hue(&[Hue::Shadow])) {
             out.push(format!(".shadow({}, {}, {})", color(s.color), num(s.y), num(s.blur)));
         }
-        if let Some(t) = &n.text {
+        if let Some(t) = u.nodes.text_of(n.text) {
             if has(&[Size, Weight]) {
                 out.push(format!(".font({}, {})", num(t.1.size), num(t.1.weight)));
             }
@@ -281,12 +294,12 @@ pub fn begin() {
 pub fn follow(id: NodeId) {
     let (nums, hues) = SHOWN.with(|s| s.borrow().clone());
     for (p, s) in nums.into_iter().filter(|s| s.1.alive()) {
-        if let Some(v) = ui(|u| p.get(u.n(id))) {
+        if let Some(v) = ui(|u| p.get(u, id)) {
             s.set(v);
         }
     }
     for (p, s) in hues.into_iter().filter(|s| s.1.alive()) {
-        if let Some(v) = ui(|u| p.get(u.n(id))) {
+        if let Some(v) = ui(|u| p.get(u, id)) {
             s.set(v);
         }
     }
@@ -294,7 +307,7 @@ pub fn follow(id: NodeId) {
 
 /// A number to drag sideways. None if the element does not have it.
 pub fn scrub(id: NodeId, p: Num, plain: bool, changed: Signal<u32>) -> Option<El> {
-    let v = signal(ui(|u| p.get(u.n(id)))?);
+    let v = signal(ui(|u| p.get(u, id))?);
     SHOWN.with(|s| s.borrow_mut().0.push((p, v)));
     let start = signal((0.0f32, 0.0f32));
     let el = row().h(24.0).min_w(if plain { 34.0 } else { 58.0 }).center().pad(7.0, 0.0).radius(7.0).smooth(0.6).cursor(Cursor::ResizeH).keep_focus()
@@ -313,7 +326,7 @@ pub fn scrub(id: NodeId, p: Num, plain: bool, changed: Signal<u32>) -> Option<El
             let (x, from) = start.peek();
             let steps = ((m.wx - x) / 3.0).round() * if m.mods.shift { 10.0 } else { 1.0 };
             set_num(id, p, from + steps * p.about().1);
-            v.set(ui(|u| p.get(u.n(id))).unwrap_or(from));
+            v.set(ui(|u| p.get(u, id)).unwrap_or(from));
             changed.update(|c| *c += 1);
             true
         }
@@ -330,7 +343,7 @@ pub fn scrub_field(id: NodeId, p: Num, changed: Signal<u32>) -> Option<El> {
 
 /// A colour: swatch and code, with sliders underneath once it is pressed.
 pub fn swatch(id: NodeId, p: Hue, changed: Signal<u32>) -> Option<El> {
-    let c = signal(ui(|u| p.get(u.n(id)))?);
+    let c = signal(ui(|u| p.get(u, id))?);
     SHOWN.with(|s| s.borrow_mut().1.push((p, c)));
     let open = signal(false);
     let head = row().h(26.0).align(Align::Center).gap(8.0).radius(7.0).hover_bg(HOVER).keep_focus().on_click(move || open.update(|o| *o = !*o)).children([

@@ -2,8 +2,8 @@
 //! before. Handles outlive their element: in timers, in answers of background work, in the app's own state. What
 //! such a handle asks for or changes is `gone`, an element nobody sees, and never the one that has the slot now.
 
-use super::{NONE, Node, NodeId};
-use std::ops::{Index, IndexMut};
+use super::{NONE, Node, NodeId, rich::NodeText};
+use std::{num::NonZeroU32, ops::{Index, IndexMut}};
 
 const BITS: u32 = 24;
 const MOST: usize = (1 << BITS) - 1;
@@ -11,33 +11,80 @@ const MOST: usize = (1 << BITS) - 1;
 pub(crate) struct Nodes {
     slots: Vec<Node>,
     free: Vec<u32>,
+    texts: Vec<NodeText>,
+    free_texts: Vec<u32>,
     /// Stands in for all that are gone. What is written to it is thrown away now and then.
     gone: Node,
 }
 impl Default for Nodes {
     fn default() -> Self {
-        Nodes { slots: vec![], free: vec![], gone: Node { id: NONE, parent: NONE, ..Default::default() } }
+        Nodes { slots: vec![], free: vec![], texts: vec![], free_texts: vec![], gone: Node { id: NONE, parent: NONE, ..Default::default() } }
     }
 }
 
 impl Nodes {
     #[inline]
     pub fn add(&mut self) -> &mut Node {
-        let i = self.free.pop().unwrap_or_else(|| {
-            assert!(self.slots.len() < MOST, "too many elements");
-            self.slots.push(Default::default());
-            self.slots.len() as u32 - 1
-        });
-        // Free ones remember the number the next one there gets.
-        let n = &mut self.slots[i as usize];
-        (n.live, n.parent, n.id) = (true, NONE, n.id | i);
+        if let Some(i) = self.free.pop() {
+            let n = &mut self.slots[i as usize];
+            // Free ones remember the number the next one there gets; keep small child buffers for reuse.
+            let id = n.id | i;
+            let children = std::mem::take(&mut n.children);
+            *n = Node { id, live: true, parent: NONE, dirty: true, children, ..Default::default() };
+            return n;
+        }
+        assert!(self.slots.len() < MOST, "too many elements");
+        let i = self.slots.len() as u32;
+        self.slots.push(Node { id: i, live: true, parent: NONE, dirty: true, ..Default::default() });
+        &mut self.slots[i as usize]
+    }
+    /// Marks a live element gone in place without copying the whole node out.
+    #[inline]
+    pub fn free_slot(&mut self, id: NodeId) -> &mut Node {
+        let slot = id & MOST as u32;
+        self.free.push(slot);
+        let n = &mut self.slots[slot as usize];
+        debug_assert!(n.id == id);
+        n.live = false;
+        // Its number, but used once more. The slot comes back when it is given out.
+        n.id = (id & !(MOST as u32)).wrapping_add(1 << BITS);
         n
     }
-    /// Takes out an element that is still there.
-    pub fn take(&mut self, id: NodeId) -> Node {
-        self.free.push(id & MOST as u32);
-        // Its number, but used once more. The slot comes back when it is given out.
-        std::mem::replace(self.at_mut(id), Node { id: (id & !(MOST as u32)).wrapping_add(1 << BITS), ..Default::default() })
+    /// Allocates a text slot in the slab, reusing freed ones.
+    #[inline]
+    pub fn add_text(&mut self) -> NonZeroU32 {
+        let i = self.free_texts.pop().unwrap_or_else(|| {
+            self.texts.push(NodeText::default());
+            self.texts.len() as u32 - 1
+        });
+        NonZeroU32::new(i + 1).unwrap()
+    }
+    #[inline]
+    pub fn free_text(&mut self, t: NonZeroU32) {
+        let i = t.get() - 1;
+        self.texts[i as usize] = NodeText::default();
+        self.free_texts.push(i);
+    }
+    #[inline]
+    pub fn text_of(&self, t: Option<NonZeroU32>) -> Option<&NodeText> {
+        t.map(|t| &self.texts[t.get() as usize - 1])
+    }
+    #[inline]
+    pub fn text_of_mut(&mut self, t: Option<NonZeroU32>) -> Option<&mut NodeText> {
+        t.map(|t| &mut self.texts[t.get() as usize - 1])
+    }
+    #[inline]
+    pub fn text(&self, id: NodeId) -> Option<&NodeText> {
+        self.text_of(self[id as usize].text)
+    }
+    #[inline]
+    pub fn text_mut(&mut self, id: NodeId) -> Option<&mut NodeText> {
+        let t = self[id as usize].text;
+        self.text_of_mut(t)
+    }
+    #[inline]
+    pub fn at_text(&self, id: NodeId) -> Option<&NodeText> {
+        self.text_of(self.at(id).text)
     }
     /// What was done to elements that are gone.
     pub fn sweep(&mut self) -> Option<Node> {
@@ -89,5 +136,33 @@ impl IndexMut<usize> for Nodes {
             Some(n) if n.id as usize == id => n,
             _ => &mut self.gone,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_slab_and_slots_reuse_freed_entries() {
+        let mut nodes = Nodes::default();
+        let t1 = nodes.add_text();
+        let t2 = nodes.add_text();
+        nodes.text_of_mut(Some(t1)).unwrap().0 = "hello".into();
+        nodes.free_text(t1);
+        let t3 = nodes.add_text();
+        assert_eq!(t3, t1);
+        assert!(nodes.text_of(Some(t3)).unwrap().0.is_empty());
+        assert_ne!(t2, t3);
+
+        let a = nodes.add().id;
+        nodes[a as usize].children.push(7);
+        let slot = nodes.free_slot(a);
+        slot.children.clear();
+        assert!(nodes.is_gone(a));
+        let b = nodes.add().id;
+        assert_eq!(a & MOST as u32, b & MOST as u32);
+        assert_ne!(a, b);
+        assert!(nodes[b as usize].live && nodes[b as usize].children.is_empty());
     }
 }

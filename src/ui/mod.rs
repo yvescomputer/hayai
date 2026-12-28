@@ -368,7 +368,7 @@ pub(crate) struct Node {
     pub smoothing: f32,
     pub border: Option<(f32, Color, Color)>,
     pub shadow: Option<Shadow>,
-    pub text: Option<Box<rich::NodeText>>,
+    pub text: Option<std::num::NonZeroU32>,
     /// Lengths in here are logical pixels, unlike in the copy the render thread gets.
     pub layer: Option<(LayerId, Box<Props>)>,
     pub ext: Option<Box<Ext>>,
@@ -379,6 +379,10 @@ pub(crate) struct Node {
 impl Node {
     pub fn ext(&mut self) -> &mut Ext {
         self.ext.get_or_insert_default()
+    }
+    #[inline]
+    pub fn fresh(&self) -> bool {
+        self.dirty && self.cached == 0 && self.spot.epoch == 0 && self.parent == NONE && self.layer.is_none()
     }
 }
 
@@ -643,13 +647,22 @@ pub fn col() -> El {
 /// Text. A closure that reads signals keeps it up to date.
 #[cfg_attr(feature = "dev", track_caller)]
 pub fn text<M>(s: impl Prop<String, M>) -> El {
-    let el = new_node(|n| n.text = Some(Box::default()));
+    let site = crate::dev::site();
+    let el = ui(|u| {
+        let t = u.nodes.add_text();
+        El(u.add_node(site, |n| n.text = Some(t)))
+    });
     s.bind(move |s| {
         ui(|u| {
-            let t = &mut u.nodes[el.0 as usize].text.as_mut().unwrap().0;
+            let n = &u.nodes[el.0 as usize];
+            let Some(idx) = n.text else { return };
+            let fresh = n.fresh();
+            let t = &mut u.nodes.text_of_mut(Some(idx)).unwrap().0;
             if *t != s {
                 *t = s;
-                u.mark_text(el.0);
+                if !fresh || u.a11y.is_some() {
+                    u.mark_text(el.0);
+                }
             }
         })
     });
@@ -663,6 +676,9 @@ impl El {
             let n = &mut u.nodes[self.0 as usize];
             let hidden = n.st.hidden;
             f(n);
+            if n.fresh() && n.st.hidden == hidden && u.a11y.is_none() {
+                return;
+            }
             if n.st.hidden != hidden {
                 u.mark_structure(self.0);
             }
@@ -673,8 +689,11 @@ impl El {
     /// Changes only how the element looks.
     pub(crate) fn paint(self, f: impl FnOnce(&mut Node)) -> El {
         ui(|u| {
-            f(&mut u.nodes[self.0 as usize]);
-            u.mark_paint(self.0);
+            let n = &mut u.nodes[self.0 as usize];
+            f(n);
+            if n.spot.epoch != 0 {
+                u.mark_paint(self.0);
+            }
         });
         self
     }
@@ -836,16 +855,25 @@ impl El {
     // Text
     #[track_caller]
     fn text_style(self, f: impl FnOnce(&mut TextStyle)) -> El {
-        if let Some(e) = edit::Field::of(self) {
-            return e.restyle(self, f);
-        }
-        let mut is_text = true;
-        self.layout(|n| match &mut n.text {
-            Some(t) => f(&mut t.1),
-            None => is_text = false,
+        let mut f = Some(f);
+        let field = ui(|u| {
+            let n = &u.nodes[self.0 as usize];
+            if let Some(e) = n.ext.as_ref().and_then(|e| e.edit.as_ref()) {
+                return Ok(Some(e.0.clone()));
+            }
+            let Some(t) = n.text else { return Err(()) };
+            let fresh = n.fresh();
+            f.take().unwrap()(&mut u.nodes.text_of_mut(Some(t)).unwrap().1);
+            if !fresh || u.a11y.is_some() {
+                u.mark_layout(self.0);
+            }
+            Ok(None)
         });
-        assert!(is_text, "text settings go on `text`, `rich`, `input` and `editor`, not on other elements");
-        self
+        match field {
+            Ok(Some(e)) => e.restyle(self, f.unwrap()),
+            Ok(None) => self,
+            Err(()) => panic!("text settings go on `text`, `rich`, `input` and `editor`, not on other elements"),
+        }
     }
     /// Changes how text or a field is set. `f` says whether it did.
     #[track_caller]
@@ -853,7 +881,7 @@ impl El {
         let field = edit::Field::of(self);
         let mut s = match &field {
             Some(e) => e.style(),
-            None => ui(|u| u.n(self.0).text.as_ref().expect("text settings go on text elements").1),
+            None => ui(|u| u.nodes.text(self.0).expect("text settings go on text elements").1),
         };
         if f(&mut s) {
             self.text_style(|t| *t = s);
@@ -878,10 +906,19 @@ impl El {
     }
     /// Colour of its text, icon or drawing.
     pub fn color<M>(self, c: impl Prop<Color, M>) -> El {
-        c.bind(move |c| _ = self.paint(|n| match &mut n.text {
-            Some(t) => t.1.color = c,
-            None => n.ext().color = Some(c),
-        }));
+        c.bind(move |c| {
+            ui(|u| {
+                let n = &mut u.nodes[self.0 as usize];
+                let epoch = n.spot.epoch;
+                match n.text {
+                    Some(t) => u.nodes.text_of_mut(Some(t)).unwrap().1.color = c,
+                    None => n.ext().color = Some(c),
+                }
+                if epoch != 0 {
+                    u.mark_paint(self.0);
+                }
+            })
+        });
         self
     }
     /// As a multiple of the font size.
@@ -1117,8 +1154,11 @@ impl Ui {
         self.free_layers.push(l);
     }
     /// Throws away what was done to elements that are gone. What comes back is dropped outside of `ui`.
-    pub fn sweep(&mut self) -> Option<(Node, Vec<Node>)> {
+    pub fn sweep(&mut self) -> Option<(Node, Vec<Box<Ext>>)> {
         let mut n = self.nodes.sweep()?;
+        if let Some(t) = n.text.take() {
+            self.nodes.free_text(t);
+        }
         if let Some((l, _)) = &n.layer {
             self.drop_layer(*l);
         }
@@ -1211,7 +1251,7 @@ impl Ui {
     }
     /// Swaps what the app built for a window, inside of the frame if there is one.
     #[cfg(feature = "dev")]
-    pub fn replace_content(&mut self, id: WindowId, new: NodeId) -> Option<Vec<Node>> {
+    pub fn replace_content(&mut self, id: WindowId, new: NodeId) -> Option<Vec<Box<Ext>>> {
         let w = self.win(id)?;
         let (old, framed) = (std::mem::replace(&mut w.content, new), w.frame.is_some());
         if framed {
@@ -1369,9 +1409,21 @@ impl Ui {
     }
 
     /// The element itself looks different.
+    #[inline]
     pub fn mark_paint(&mut self, id: NodeId) {
-        self.nodes[id as usize].varies = true;
-        self.mark_moved(id, false);
+        let n = &mut self.nodes[id as usize];
+        // What was never painted will be, together with its layer.
+        if n.spot.epoch == 0 {
+            return;
+        }
+        n.varies = true;
+        if n.repaint == Repaint::No {
+            self.dirty_paint.push(id);
+            n.repaint = Repaint::Own;
+        }
+        if n.layer.is_some() {
+            self.mark_props(id);
+        }
     }
     pub fn mark_moved(&mut self, id: NodeId, deep: bool) {
         let n = &mut self.nodes[id as usize];
@@ -1413,7 +1465,7 @@ impl Ui {
     /// Takes a branch out of the tree. What comes back may run app code when dropped, so drop it
     /// outside of `ui`.
     #[must_use]
-    pub fn remove(&mut self, id: NodeId) -> Vec<Node> {
+    pub fn remove(&mut self, id: NodeId) -> Vec<Box<Ext>> {
         let mut out = vec![];
         let mut todo = vec![id];
         self.losing(id);
@@ -1424,13 +1476,24 @@ impl Ui {
             if let Some(t) = &mut self.a11y {
                 t.forget(id);
             }
-            let mut n = self.nodes.take(id);
-            todo.append(&mut n.children);
-            if let Some((l, _)) = n.layer {
+            let n = self.nodes.free_slot(id);
+            todo.extend_from_slice(&n.children);
+            if n.children.capacity() > 8 {
+                n.children = vec![];
+            } else {
+                n.children.clear();
+            }
+            let text = n.text.take();
+            let layer = n.layer.take();
+            let ext = n.ext.take();
+            if let Some(t) = text {
+                self.nodes.free_text(t);
+            }
+            if let Some((l, _)) = layer {
                 self.drop_layer(l);
                 self.dirty_content.remove(&id);
             }
-            if let Some(e) = &n.ext {
+            if let Some(e) = ext {
                 if !e.keys.shortcuts.is_empty() {
                     self.shortcuts.retain(|s| *s != id);
                 }
@@ -1438,7 +1501,7 @@ impl Ui {
                 if let Some(l) = e.list {
                     self.lists[l] = None;
                 }
-                out.push(n);
+                out.push(e);
             }
         }
         // Few things remember elements. They are asked once, not for each of the elements that went.

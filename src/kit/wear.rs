@@ -195,8 +195,8 @@ pub(super) fn inked(el: El, f: impl Fn(&Tokens) -> Color + 'static) -> El {
         let c = f(&theme());
         ui(|u| {
             let n = &mut u.nodes[el.0 as usize];
-            let changed = match &mut n.text {
-                Some(t) => keep(&mut t.1.color, &mut last, c),
+            let changed = match n.text {
+                Some(t) => keep(&mut u.nodes.text_of_mut(Some(t)).unwrap().1.color, &mut last, c),
                 None => keep(&mut n.ext().color, &mut last_own, Some(c)),
             };
             if changed {
