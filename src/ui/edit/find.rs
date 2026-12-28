@@ -34,39 +34,97 @@ impl Find {
         while rope.byte(from).is_some_and(|b| b & 0xC0 == 0x80) {
             from += 1;
         }
-        let fold = |s: &str| -> String { if self.case { s.to_string() } else { s.chars().map(low).collect() } };
-        let what = fold(&self.text);
-        let finder = Finder::new(what.as_bytes());
-        // Piece by piece, with enough of the one before to find what lies across.
-        let mut had = String::new();
-        let mut had_at = from;
+        let ascii_ci = !self.case && self.text.is_ascii();
+        let what = if self.case {
+            self.text.clone()
+        } else if ascii_ci {
+            self.text.to_ascii_lowercase()
+        } else {
+            self.text.chars().map(low).collect()
+        };
+        let finder = Finder::new(what.as_bytes(), ascii_ci);
+        let need_fold = !self.case && !ascii_ci;
+        let wlen = what.len();
+        let mut low_buf = String::new();
+        let mut tail = String::new();
+        let mut bridge = String::new();
+        let mut tail_at = from;
         let mut last = from;
-        for (at, p) in rope.pieces_in(from..rope.len()) {
-            if had.is_empty() {
-                had_at = at;
-            }
-            had.push_str(p);
+        let words = self.words;
+
+        let mut scan = |buf: &str, base: usize, limit: usize| -> bool {
+            let hay: &[u8] = if need_fold {
+                low_buf.clear();
+                low_buf.extend(buf.chars().map(low));
+                debug_assert_eq!(low_buf.len(), buf.len());
+                low_buf.as_bytes()
+            } else {
+                buf.as_bytes()
+            };
             let mut i = 0;
-            // Letters whose small form has another length would move everything behind them.
-            let low = fold(&had);
-            debug_assert_eq!(low.len(), had.len());
-            while let Some(k) = finder.next(low.as_bytes(), i) {
-                let r = had_at + k..had_at + k + what.len();
+            while let Some(k) = finder.next(hay, i) {
+                if k >= limit {
+                    break;
+                }
+                let end = k + wlen;
+                let r = base + k..base + end;
                 i = k + 1;
-                if r.start < last || self.words && !whole(rope, &r) {
+                if r.start < last || words && !whole_in(buf, k, end, rope, &r) {
                     continue;
                 }
                 last = r.end;
                 if !hit(r) {
+                    return false;
+                }
+            }
+            true
+        };
+
+        for (at, p) in rope.pieces_in(from..rope.len()) {
+            if wlen <= 1 {
+                if !scan(p, at, p.len()) {
+                    return;
+                }
+                continue;
+            }
+            if p.len() < wlen {
+                if tail.is_empty() {
+                    tail_at = at;
+                }
+                tail.push_str(p);
+                if !scan(&tail, tail_at, tail.len()) {
+                    return;
+                }
+                let mut keep = tail.len().saturating_sub(wlen - 1);
+                while !tail.is_char_boundary(keep) {
+                    keep += 1;
+                }
+                tail.drain(..keep);
+                tail_at += keep;
+                continue;
+            }
+            if !tail.is_empty() {
+                let mut take = (wlen - 1).min(p.len());
+                while take < p.len() && !p.is_char_boundary(take) {
+                    take += 1;
+                }
+                bridge.clear();
+                bridge.push_str(&tail);
+                bridge.push_str(&p[..take]);
+                if !scan(&bridge, tail_at, tail.len()) {
                     return;
                 }
             }
-            let mut keep = had.len().saturating_sub(what.len());
-            while !had.is_char_boundary(keep) {
+            if !scan(p, at, p.len()) {
+                return;
+            }
+            let mut keep = p.len().saturating_sub(wlen - 1);
+            while !p.is_char_boundary(keep) {
                 keep += 1;
             }
-            had.drain(..keep);
-            had_at += keep;
+            tail.clear();
+            tail.push_str(&p[keep..]);
+            tail_at = at + keep;
         }
     }
     /// Every place where it is, from the start. They do not overlap.
@@ -99,16 +157,31 @@ fn low(c: char) -> char {
 struct Finder<'a> {
     what: &'a [u8],
     rare: usize,
+    ascii_ci: bool,
 }
 impl<'a> Finder<'a> {
-    fn new(what: &'a [u8]) -> Self {
+    fn new(what: &'a [u8], ascii_ci: bool) -> Self {
         let common = |b: u8| b" etaoinsrhldcumfpgwybvkxjqz".iter().position(|c| *c == b).map_or(0, |p| 30 - p);
-        Finder { what, rare: (0..what.len()).min_by_key(|i| common(what[*i])).unwrap_or(0) }
+        Finder { what, rare: (0..what.len()).min_by_key(|i| common(what[*i])).unwrap_or(0), ascii_ci }
     }
     fn next(&self, s: &[u8], from: usize) -> Option<usize> {
         let mut i = from + self.rare;
+        let b = self.what[self.rare];
+        if self.ascii_ci {
+            let letter = b.is_ascii_lowercase();
+            while i < s.len() {
+                i += if letter { position_ci(&s[i..], b)? } else { position(&s[i..], b)? };
+                let start = i - self.rare;
+                let end = start + self.what.len();
+                if end <= s.len() && s[start..end].eq_ignore_ascii_case(self.what) {
+                    return Some(start);
+                }
+                i += 1;
+            }
+            return None;
+        }
         while i < s.len() {
-            i += position(&s[i..], self.what[self.rare])?;
+            i += position(&s[i..], b)?;
             let start = i - self.rare;
             if s[start..].starts_with(self.what) {
                 return Some(start);
@@ -128,13 +201,43 @@ fn position(s: &[u8], b: u8) -> Option<usize> {
     }
     rest.iter().position(|x| *x == b).map(|p| s.len() - rest.len() + p)
 }
+/// The first place of an ASCII lowercase letter in either case, sixteen bytes at a time.
+fn position_ci(s: &[u8], lo: u8) -> Option<usize> {
+    let (blocks, rest) = s.as_chunks::<16>();
+    for (i, c) in blocks.iter().enumerate() {
+        if c.iter().fold(false, |f, x| f | ((*x | 0x20) == lo)) {
+            return c.iter().position(|x| (*x | 0x20) == lo).map(|p| i * 16 + p);
+        }
+    }
+    rest.iter().position(|x| (*x | 0x20) == lo).map(|p| s.len() - rest.len() + p)
+}
 
-fn whole(rope: &Rope, r: &Range<usize>) -> bool {
-    let line = rope.line_start(rope.line_of(r.start));
-    let near = rope.floor(r.start.saturating_sub(8).max(line))..rope.floor((r.end + 8).min(rope.len()));
-    let s = rope.get(near.clone());
-    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
-    !word(s[..r.start - near.start].chars().next_back()) && !word(s[r.end - near.start..].chars().next())
+fn is_word_char(c: Option<char>) -> bool {
+    c.is_some_and(|c| c.is_alphanumeric() || c == '_')
+}
+fn whole_in(buf: &str, k: usize, end: usize, rope: &Rope, r: &Range<usize>) -> bool {
+    let prev = if k > 0 {
+        buf[..k].chars().next_back()
+    } else if r.start > 0 {
+        rope.get(rope.floor(r.start.saturating_sub(4))..r.start).chars().next_back()
+    } else {
+        None
+    };
+    if is_word_char(prev) {
+        return false;
+    }
+    let next = if end < buf.len() {
+        buf[end..].chars().next()
+    } else if r.end < rope.len() {
+        let mut to = (r.end + 4).min(rope.len());
+        while to < rope.len() && rope.byte(to).is_some_and(|b| b & 0xC0 == 0x80) {
+            to += 1;
+        }
+        rope.get(r.end..to).chars().next()
+    } else {
+        None
+    };
+    !is_word_char(next)
 }
 
 /// A search that is running or done.
@@ -254,7 +357,7 @@ impl Field {
         let mut head = self.st.borrow().sels[0].head.byte;
         let was = head;
         for (r, new) in &edits {
-            out.push_str(&rope.get(at..r.start));
+            rope.pieces_in(at..r.start).for_each(|(_, p)| out.push_str(p));
             new.pieces().for_each(|p| out.push_str(p));
             at = r.end;
             if r.end <= was {
@@ -352,5 +455,17 @@ mod tests {
         assert_eq!(Find::new("FOO").case(true).next(&rope, 100), s[101..].find("FOO").map(|i| i + 101..i + 104));
         assert_eq!(Find::new("nowhere").next(&rope, 0), None);
         assert_eq!(Find::new("aa").all(&"aaaaa".into()), [0..2, 2..4]);
+        // Whole-word boundaries right at a 4096-byte piece split, and a pattern longer than one piece.
+        let mut s2 = " ".repeat(4093);
+        s2.push_str("foo"); // ends at 4096
+        s2.push_str("x ");  // next piece starts with word char -> not a whole word
+        s2.push_str(&" ".repeat(4094));
+        s2.push_str("FOO "); // starts at piece boundary, followed by space -> whole word
+        let rope2 = Rope::from(s2.clone());
+        let hits = Find::new("foo").words(true).all(&rope2);
+        assert_eq!(hits, [s2.find("FOO").unwrap()..s2.find("FOO").unwrap() + 3]);
+        let long = "ab".repeat(2500);
+        let rope3 = Rope::from(format!("xx{long}yy"));
+        assert_eq!(Find::new(&long).all(&rope3), [2..2 + long.len()]);
     }
 }
