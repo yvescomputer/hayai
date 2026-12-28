@@ -90,6 +90,13 @@ fn rust(r: &mut Report) {
             None => r.problem("no C compiler, which Rust needs for linking", if cfg!(target_os = "macos") { "xcode-select --install" } else { "Install gcc or clang" }),
         }
     }
+    if cfg!(target_os = "linux") {
+        let install = "Debian, Ubuntu: sudo apt install pkg-config libwayland-dev\nFedora: sudo dnf install pkgconf wayland-devel\nArch: sudo pacman -S pkgconf wayland";
+        match output("pkg-config", &["--modversion", "wayland-client"]) {
+            Some(v) => r.ok(format!("libwayland {v}")),
+            None => r.problem("libwayland or pkg-config cannot be found, which building needs", install),
+        }
+    }
 }
 
 fn mac(r: &mut Report) {

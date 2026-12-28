@@ -31,7 +31,7 @@ little testing. [What has been tested where](docs/PLATFORMS.md#where-it-has-been
 
 ## Start
 
-You need Rust 1.93 or newer.
+You need Rust 1.93 or newer, and on Linux `pkg-config` and libwayland (Debian, Ubuntu: `sudo apt install pkg-config libwayland-dev`). `hayai doctor` says what is missing.
 
 ```sh
 cargo install --git https://github.com/yvescomputer/hayai hayai-cli
