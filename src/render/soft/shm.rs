@@ -1,6 +1,6 @@
 //! Pictures in memory shared with the Wayland desktop.
 
-use super::{R, paint::Surface};
+use super::{R, fill, paint::Surface, pool::Pool};
 use std::{
     ffi::c_void,
     os::fd::{AsFd, FromRawFd, OwnedFd},
@@ -90,8 +90,10 @@ impl Shm {
         self.parted.push(s);
     }
 
-    fn page(&self, bytes: usize) -> R<Page> {
+    fn page(&self, pool: &Pool, needed: usize) -> R<Page> {
         let failed = |what: &str| format!("shared memory: {what}: {}", std::io::Error::last_os_error());
+        // Room to grow by a bit.
+        let bytes = needed.next_multiple_of(1 << 21);
         let len = i32::try_from(bytes).map_err(|_| "shared memory: a picture of more than 2 GB")?;
         unsafe {
             let fd = libc::memfd_create(c"hayai".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING);
@@ -110,21 +112,20 @@ impl Shm {
                 return Err(failed("map"));
             }
             libc::madvise(px, bytes, libc::MADV_HUGEPAGE);
+            fill(pool, px as *mut u32, needed);
             let pool = self.shm.create_pool(fd.as_fd(), len, &self.queue.handle(), ());
             Ok(Page { pool, px: px as *mut u32, bytes, buffer: None, size: [0; 2], opaque: true, hashes: vec![], busy: Busy::default(), turn: 0 })
         }
     }
 
     /// Makes memory for the first picture.
-    pub fn ready(&self, s: &mut Screen, bytes: usize) -> R<*mut u32> {
-        let p = self.page(bytes.next_multiple_of(1 << 21))?;
-        let px = p.px;
-        s.pages.push(p);
-        Ok(px)
+    pub fn ready(&self, pool: &Pool, s: &mut Screen, bytes: usize) -> R<()> {
+        s.pages.push(self.page(pool, bytes)?);
+        Ok(())
     }
 
     /// Finds a picture the desktop is not reading, and what is in it.
-    pub fn start(&mut self, s: &mut Screen, size: [i32; 2], opaque: bool) -> R<(usize, Surface)> {
+    pub fn start(&mut self, pool: &Pool, s: &mut Screen, size: [i32; 2], opaque: bool) -> R<(usize, Surface)> {
         self.parted.clear();
         _ = self.queue.dispatch_pending(&mut Events);
         let bytes = size[0] as usize * size[1] as usize * 4;
@@ -139,8 +140,7 @@ impl Shm {
                     let oldest = (0..4).min_by_key(|i| s.pages[*i].turn).unwrap();
                     s.pages.swap_remove(oldest);
                 }
-                // Room to grow by a bit.
-                s.pages.push(self.page(bytes.next_multiple_of(1 << 21))?);
+                s.pages.push(self.page(pool, bytes)?);
                 s.pages.len() - 1
             }
         };
