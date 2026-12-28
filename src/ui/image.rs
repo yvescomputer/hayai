@@ -9,10 +9,10 @@ use super::{
     *,
 };
 use crate::task::{Ticket, ticket};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHasher};
 use std::{
     cell::Cell,
-    hash::{DefaultHasher, Hash, Hasher},
+    hash::{Hash, Hasher},
     panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
     rc::Weak,
@@ -44,7 +44,7 @@ enum From_ {
 }
 
 fn number(of: impl Hash) -> u64 {
-    let mut h = DefaultHasher::new();
+    let mut h = FxHasher::default();
     of.hash(&mut h);
     h.finish()
 }
@@ -515,10 +515,14 @@ fn work(j: Job) {
                     catch_unwind(AssertUnwindSafe(|| decode(&j.data, j.want, j.halvings))).unwrap_or_else(|_| Err("the file is broken".into()))
                 });
                 let bytes = r.iter().flatten().map(|d| d.pixels.len()).sum::<usize>();
-                let sending = SENDING.lock();
-                j.reply.send(r);
-                std::thread::sleep(Duration::from_micros(bytes as u64 / 4000));
-                drop(sending);
+                if bytes > 0 {
+                    let sending = SENDING.lock();
+                    j.reply.send(r);
+                    std::thread::sleep(Duration::from_micros(bytes as u64 / 4000));
+                    drop(sending);
+                } else {
+                    j.reply.send(r);
+                }
             }
         }).expect("could not start a thread");
     }
@@ -582,7 +586,8 @@ impl Widget for Shown {
     fn measure(&mut self, cx: &mut MeasureCx, width: f32) -> (f32, f32) {
         let Some(p) = &self.pic else { return (0.0, 0.0) };
         let Some((w, h)) = p.size() else {
-            p.ask(self.el, Want::Natural(cx.scale));
+            // Pass the available width so files are never decoded larger than they will be shown.
+            p.ask(self.el, Want::Natural(cx.scale, if width > 0.0 { width } else { f32::INFINITY }));
             return (0.0, 0.0);
         };
         let k = (width / w as f32).min(1.0);
@@ -705,5 +710,35 @@ impl El {
             f(&r)
         }
         self
+    }
+}
+
+#[cfg(all(test, feature = "images"))]
+mod tests {
+    use super::*;
+    use crate::testing::TestApp;
+
+    #[test]
+    fn width_constrained_file_image_decodes_only_what_is_shown() {
+        let dir = std::env::temp_dir().join(format!("hayai_img_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("wide.png");
+        let (w, h) = (1600u32, 1200u32);
+        let mut out = vec![];
+        {
+            let mut e = png::Encoder::new(&mut out, w, h);
+            e.set_color(png::ColorType::Rgb);
+            e.set_compression(png::Compression::Fast);
+            e.write_header().unwrap().write_image_data(&vec![128u8; (w * h * 3) as usize]).unwrap();
+        }
+        std::fs::write(&path, &out).unwrap();
+        let mut app = TestApp::new(800.0, 600.0, {
+            let path = path.clone();
+            move || col().align(Align::Start).child(image(path.clone()).w(200.0))
+        });
+        app.wait_background();
+        let mem = image_memory();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(mem, 200 * 150 * 16 / 3, "expected 200x150 texture, got {mem} bytes");
     }
 }

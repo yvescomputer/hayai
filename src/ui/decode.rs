@@ -18,8 +18,8 @@ pub(crate) type Draw = Arc<dyn Fn(u32, u32) -> Vec<u8> + Send + Sync>;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Want {
     Box(u32, u32, Fit),
-    /// At its own size, times the scale of the window.
-    Natural(f32),
+    /// At its own size (clamped to a max logical width), times the scale of the window.
+    Natural(f32, f32),
 }
 
 pub(crate) struct Decoded {
@@ -44,7 +44,10 @@ impl Want {
     pub fn shown(self, (w, h): (u32, u32)) -> (f32, f32) {
         let (w, h) = (w as f32, h as f32);
         match self {
-            Want::Natural(s) => (w * s, h * s),
+            Want::Natural(s, max_w) => {
+                let k = (max_w / w).min(1.0);
+                (w * k * s, h * k * s)
+            }
             Want::Box(bw, bh, Fit::Fill) => (bw as f32, bh as f32),
             Want::Box(bw, bh, fit) => {
                 let (x, y) = (bw as f32 / w, bh as f32 / h);
@@ -159,21 +162,27 @@ pub(crate) fn decode(data: &Data, want: Want, more_halvings: u32) -> Result<Deco
             premultiply(&mut px);
             return Ok(Decoded { natural: (nw, nh), vector: true, w, h, pixels: px.into() });
         }
-        &Data::Pixels(w, h, ref px) => return Ok(finish((w, h), (w, h), px.to_vec(), want.size((w, h), false, more_halvings), 1)),
+        &Data::Pixels(w, h, ref px) => {
+            let target = want.size((w, h), false, more_halvings);
+            let (steps, _) = halving_steps((w, h), target);
+            if steps > 0 {
+                // Fuse premultiply and first 2x2 halving straight from `px` without copying the full buffer.
+                let (nw, nh, halved) = premultiply_and_halve(w, h, px);
+                return Ok(finish((w, h), (nw, nh), halved, target, 1, true));
+            }
+            return Ok(finish((w, h), (w, h), px.to_vec(), target, 1, false));
+        }
     };
     let k = kind(b).ok_or("this is not a png, jpeg, webp or svg file")?;
     let size = |natural| want.size(natural, false, more_halvings);
     match k {
         Kind::Svg => svg(b, want, more_halvings),
         #[cfg(feature = "images")]
-        Kind::Png => {
-            let (natural, px) = png(b)?;
-            Ok(finish(natural, natural, px, size(natural), 1))
-        }
+        Kind::Png => png(b, size),
         #[cfg(feature = "images")]
         Kind::Webp => {
-            let (natural, px) = webp(b)?;
-            Ok(finish(natural, natural, px, size(natural), 1))
+            let (natural, px, opaque) = webp(b)?;
+            Ok(finish(natural, natural, px, size(natural), 1, opaque))
         }
         #[cfg(feature = "images")]
         Kind::Jpeg => jpeg(b, size),
@@ -198,40 +207,170 @@ fn svg(_: &[u8], _: Want, _: u32) -> Result<Decoded, String> {
     Err("built without the feature `svg`".into())
 }
 
-#[cfg(feature = "images")]
-type Pixels = ((u32, u32), Vec<u8>);
-
 /// Asked before room for the pixels is made.
 #[cfg(feature = "images")]
 fn not_too_large((w, h): (u32, u32)) -> Result<(), String> {
     if w as u64 * h as u64 > MOST_PIXELS { Err(format!("{w} x {h} is too large")) } else { Ok(()) }
 }
 
+/// Streams non-interlaced PNG rows through progressive 2x2 halving when downscaling, keeping peak memory O(width).
 #[cfg(feature = "images")]
-fn png(b: &[u8]) -> Result<Pixels, String> {
+fn png(b: &[u8], size: impl Fn((u32, u32)) -> (u32, u32)) -> Result<Decoded, String> {
     let mut d = png::Decoder::new(std::io::Cursor::new(b));
     d.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut r = d.read_info().map_err(|e| e.to_string())?;
-    not_too_large((r.info().width, r.info().height))?;
-    let mut px = vec![0; r.output_buffer_size().ok_or("too large")?];
-    let i = r.next_frame(&mut px).map_err(|e| e.to_string())?;
-    px.truncate(i.buffer_size());
-    let px = match i.color_type {
-        png::ColorType::Rgba => px,
-        png::ColorType::Rgb => rgba(&px),
-        png::ColorType::GrayscaleAlpha => px.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
-        _ => px.iter().flat_map(|v| [*v, *v, *v, 255]).collect(),
+    let natural = (r.info().width, r.info().height);
+    not_too_large(natural)?;
+    let target = size(natural);
+    let (levels, (dw, dh)) = halving_steps(natural, target);
+    if levels == 0 || r.info().interlaced || natural.0 == 0 || natural.1 == 0 {
+        let mut px = vec![0; r.output_buffer_size().ok_or("too large")?];
+        let i = r.next_frame(&mut px).map_err(|e| e.to_string())?;
+        px.truncate(i.buffer_size());
+        let (px, opaque) = match i.color_type {
+            png::ColorType::Rgba => (px, false),
+            png::ColorType::Rgb => (rgba(&px), true),
+            png::ColorType::GrayscaleAlpha => (px.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(), false),
+            _ => (px.iter().flat_map(|v| [*v, *v, *v, 255]).collect(), true),
+        };
+        return Ok(finish((i.width, i.height), (i.width, i.height), px, target, 1, opaque));
+    }
+    let (ct, _) = r.output_color_type();
+    let levels = levels as usize;
+    let mut widths = Vec::with_capacity(levels + 1);
+    let mut cw = natural.0 as usize;
+    widths.push(cw);
+    for _ in 0..levels {
+        cw = cw.div_ceil(2);
+        widths.push(cw);
+    }
+    let mut buf_a: Vec<Vec<u8>> = widths[..levels].iter().map(|&lw| vec![0u8; lw * 4]).collect();
+    let mut cur: Vec<Vec<u8>> = widths[..levels].iter().map(|&lw| vec![0u8; lw * 4]).collect();
+    let mut has_a = vec![false; levels];
+    let out_stride = dw as usize * 4;
+    let mut out = vec![0u8; out_stride * dh as usize];
+    let mut out_row = 0usize;
+
+    let propagate = |start: usize, buf_a: &mut [Vec<u8>], cur: &mut [Vec<u8>], has_a: &mut [bool], out: &mut [u8], out_row: &mut usize| {
+        let mut l = start;
+        loop {
+            has_a[l] = false;
+            let lw = widths[l];
+            if l + 1 == levels {
+                let dst = &mut out[*out_row * out_stride..(*out_row + 1) * out_stride];
+                halve_row(&buf_a[l], &cur[l], dst, lw);
+                *out_row += 1;
+                break;
+            }
+            let next = l + 1;
+            if !has_a[next] {
+                let (lo, hi) = buf_a.split_at_mut(next);
+                halve_row(&lo[l], &cur[l], &mut hi[0], lw);
+                has_a[next] = true;
+                break;
+            }
+            let (lo, hi) = cur.split_at_mut(next);
+            halve_row(&buf_a[l], &lo[l], &mut hi[0], lw);
+            l = next;
+        }
     };
-    Ok(((i.width, i.height), px))
+
+    for _ in 0..natural.1 {
+        let Some(row) = r.next_row().map_err(|e| e.to_string())? else { return Err("truncated png".into()) };
+        let dst = if !has_a[0] { &mut buf_a[0] } else { &mut cur[0] };
+        unpack_png_row(ct, row.data(), dst)?;
+        if !has_a[0] {
+            has_a[0] = true;
+        } else {
+            propagate(0, &mut buf_a, &mut cur, &mut has_a, &mut out, &mut out_row);
+        }
+    }
+    // Flush trailing odd rows at each level, matching `(y * 2 + 1).min(h - 1)`.
+    for l in 0..levels {
+        if has_a[l] {
+            has_a[l] = false;
+            let lw = widths[l];
+            if l + 1 == levels {
+                let dst = &mut out[out_row * out_stride..(out_row + 1) * out_stride];
+                halve_row(&buf_a[l], &buf_a[l], dst, lw);
+                out_row += 1;
+            } else {
+                let next = l + 1;
+                if !has_a[next] {
+                    let (lo, hi) = buf_a.split_at_mut(next);
+                    halve_row(&lo[l], &lo[l], &mut hi[0], lw);
+                    has_a[next] = true;
+                } else {
+                    halve_row(&buf_a[l], &buf_a[l], &mut cur[next], lw);
+                    propagate(next, &mut buf_a, &mut cur, &mut has_a, &mut out, &mut out_row);
+                }
+            }
+        }
+    }
+    if out_row != dh as usize {
+        return Err("truncated png".into());
+    }
+    Ok(Decoded { natural, vector: false, w: dw, h: dh, pixels: out.into() })
 }
 
 #[cfg(feature = "images")]
-fn webp(b: &[u8]) -> Result<Pixels, String> {
+fn unpack_png_row(ct: png::ColorType, src: &[u8], dst: &mut [u8]) -> Result<(), String> {
+    let w = dst.len() / 4;
+    match ct {
+        png::ColorType::Rgba => {
+            if src.len() < w * 4 {
+                return Err("truncated png row".into());
+            }
+            dst.copy_from_slice(&src[..w * 4]);
+            premultiply(dst);
+        }
+        png::ColorType::Rgb => {
+            if src.len() < w * 3 {
+                return Err("truncated png row".into());
+            }
+            for (o, i) in dst.chunks_exact_mut(4).zip(src.chunks_exact(3)) {
+                o[0] = i[0];
+                o[1] = i[1];
+                o[2] = i[2];
+                o[3] = 255;
+            }
+        }
+        png::ColorType::GrayscaleAlpha => {
+            if src.len() < w * 2 {
+                return Err("truncated png row".into());
+            }
+            for (o, i) in dst.chunks_exact_mut(4).zip(src.chunks_exact(2)) {
+                let a = i[1] as u32;
+                let v = if a < 255 { ((i[0] as u32 * a + 127) / 255) as u8 } else { i[0] };
+                o[0] = v;
+                o[1] = v;
+                o[2] = v;
+                o[3] = i[1];
+            }
+        }
+        _ => {
+            if src.len() < w {
+                return Err("truncated png row".into());
+            }
+            for (o, &v) in dst.chunks_exact_mut(4).zip(src) {
+                o[0] = v;
+                o[1] = v;
+                o[2] = v;
+                o[3] = 255;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "images")]
+fn webp(b: &[u8]) -> Result<((u32, u32), Vec<u8>, bool), String> {
     let mut d = image_webp::WebPDecoder::new(std::io::Cursor::new(b)).map_err(|e| e.to_string())?;
     not_too_large(d.dimensions())?;
     let mut px = vec![0; d.output_buffer_size().ok_or("too large")?];
     d.read_image(&mut px).map_err(|e| e.to_string())?;
-    Ok((d.dimensions(), if d.has_alpha() { px } else { rgba(&px) }))
+    let alpha = d.has_alpha();
+    Ok((d.dimensions(), if alpha { px } else { rgba(&px) }, !alpha))
 }
 
 /// Large photos are decoded small right away, which is several times faster.
@@ -255,7 +394,7 @@ fn jpeg(b: &[u8], size: impl Fn((u32, u32)) -> (u32, u32)) -> Result<Decoded, St
     if px.len() as u64 != have.0 as u64 * have.1 as u64 * 4 {
         return Err("this kind of jpeg is not supported".into());
     }
-    Ok(finish(natural, have, px, target, turn))
+    Ok(finish(natural, have, px, target, turn, true))
 }
 
 #[cfg(feature = "images")]
@@ -270,14 +409,88 @@ pub(crate) fn premultiply(px: &mut [u8]) {
     for p in px.chunks_exact_mut(4) {
         let a = p[3] as u32;
         if a < 255 {
-            p[..3].iter_mut().for_each(|c| *c = ((*c as u32 * a + 127) / 255) as u8);
+            p[0] = ((p[0] as u32 * a + 127) / 255) as u8;
+            p[1] = ((p[1] as u32 * a + 127) / 255) as u8;
+            p[2] = ((p[2] as u32 * a + 127) / 255) as u8;
         }
     }
 }
 
+#[inline]
+fn halving_steps((mut w, mut h): (u32, u32), target: (u32, u32)) -> (u32, (u32, u32)) {
+    let mut steps = 0;
+    while w > target.0 && h > target.1 || w / 2 >= target.0 && h / 2 >= target.1 && w * h > 1 {
+        (w, h) = (w.div_ceil(2), h.div_ceil(2));
+        steps += 1;
+    }
+    (steps, (w, h))
+}
+
+/// Averages two RGBA rows into one half-width row. Split into pair and tail loops so LLVM vectorizes it.
+fn halve_row(a: &[u8], b: &[u8], out: &mut [u8], w: usize) {
+    let pairs = w / 2;
+    for ((o, ap), bp) in out[..pairs * 4].chunks_exact_mut(4).zip(a.chunks_exact(8)).zip(b.chunks_exact(8)) {
+        o[0] = ((ap[0] as u16 + ap[4] as u16 + bp[0] as u16 + bp[4] as u16 + 2) >> 2) as u8;
+        o[1] = ((ap[1] as u16 + ap[5] as u16 + bp[1] as u16 + bp[5] as u16 + 2) >> 2) as u8;
+        o[2] = ((ap[2] as u16 + ap[6] as u16 + bp[2] as u16 + bp[6] as u16 + 2) >> 2) as u8;
+        o[3] = ((ap[3] as u16 + ap[7] as u16 + bp[3] as u16 + bp[7] as u16 + 2) >> 2) as u8;
+    }
+    if w & 1 != 0 {
+        let i = pairs * 8;
+        let o = &mut out[pairs * 4..pairs * 4 + 4];
+        for c in 0..4 {
+            o[c] = ((a[i + c] as u16 * 2 + b[i + c] as u16 * 2 + 2) >> 2) as u8;
+        }
+    }
+}
+
+/// Premultiplies and halves straight-alpha RGBA directly from `&[u8]` without cloning the full source buffer.
+fn premultiply_and_halve(w: u32, h: u32, src: &[u8]) -> (u32, u32, Vec<u8>) {
+    let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
+    let mut out = vec![0u8; nw as usize * nh as usize * 4];
+    let line = w as usize * 4;
+    let pairs = w as usize / 2;
+    let pm = |p: &[u8]| -> [u16; 4] {
+        let a = p[3] as u32;
+        if a == 255 {
+            [p[0] as u16, p[1] as u16, p[2] as u16, 255]
+        } else {
+            [((p[0] as u32 * a + 127) / 255) as u16, ((p[1] as u32 * a + 127) / 255) as u16, ((p[2] as u32 * a + 127) / 255) as u16, a as u16]
+        }
+    };
+    for (y, row) in out.chunks_exact_mut(nw as usize * 4).enumerate() {
+        let a = &src[y * 2 * line..][..line];
+        let b = &src[(y * 2 + 1).min(h as usize - 1) * line..][..line];
+        for ((o, ap), bp) in row[..pairs * 4].chunks_exact_mut(4).zip(a.chunks_exact(8)).zip(b.chunks_exact(8)) {
+            if ap[3] & ap[7] & bp[3] & bp[7] == 255 {
+                o[0] = ((ap[0] as u16 + ap[4] as u16 + bp[0] as u16 + bp[4] as u16 + 2) >> 2) as u8;
+                o[1] = ((ap[1] as u16 + ap[5] as u16 + bp[1] as u16 + bp[5] as u16 + 2) >> 2) as u8;
+                o[2] = ((ap[2] as u16 + ap[6] as u16 + bp[2] as u16 + bp[6] as u16 + 2) >> 2) as u8;
+                o[3] = 255;
+            } else {
+                let (p0, p1, p2, p3) = (pm(&ap[..4]), pm(&ap[4..]), pm(&bp[..4]), pm(&bp[4..]));
+                for c in 0..4 {
+                    o[c] = ((p0[c] + p1[c] + p2[c] + p3[c] + 2) >> 2) as u8;
+                }
+            }
+        }
+        if w & 1 != 0 {
+            let i = pairs * 8;
+            let (p0, p1) = (pm(&a[i..i + 4]), pm(&b[i..i + 4]));
+            let o = &mut row[pairs * 4..pairs * 4 + 4];
+            for c in 0..4 {
+                o[c] = ((p0[c] * 2 + p1[c] * 2 + 2) >> 2) as u8;
+            }
+        }
+    }
+    (nw, nh, out)
+}
+
 /// Brings straight pixels to the size and the way up they are shown in.
-fn finish(natural: (u32, u32), (mut w, mut h): (u32, u32), mut px: Vec<u8>, target: (u32, u32), turn: u32) -> Decoded {
-    premultiply(&mut px);
+fn finish(natural: (u32, u32), (mut w, mut h): (u32, u32), mut px: Vec<u8>, target: (u32, u32), turn: u32, opaque: bool) -> Decoded {
+    if !opaque {
+        premultiply(&mut px);
+    }
     let target = if turn >= 5 { (target.1, target.0) } else { target };
     while w > target.0 && h > target.1 || w / 2 >= target.0 && h / 2 >= target.1 && w * h > 1 {
         let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
@@ -286,12 +499,7 @@ fn finish(natural: (u32, u32), (mut w, mut h): (u32, u32), mut px: Vec<u8>, targ
         for (y, row) in out.chunks_exact_mut(nw as usize * 4).enumerate() {
             let a = &px[y * 2 * line..][..line];
             let b = &px[(y * 2 + 1).min(h as usize - 1) * line..][..line];
-            for (x, o) in row.chunks_exact_mut(4).enumerate() {
-                let (i, j) = (x * 8, (x * 8 + 4).min(line - 4));
-                for c in 0..4 {
-                    o[c] = ((a[i + c] as u32 + a[j + c] as u32 + b[i + c] as u32 + b[j + c] as u32 + 2) / 4) as u8;
-                }
-            }
+            halve_row(a, b, row, w as usize);
         }
         (px, w, h) = (out, nw, nh);
     }
@@ -330,9 +538,10 @@ mod tests {
         assert_eq!(Want::Box(4000, 300, Fit::Cover).size(photo, false, 0), photo);
         assert_eq!(Want::Box(100, 100, Fit::Contain).size((50, 50), false, 0), (50, 50));
         assert_eq!(Want::Box(300, 100, Fit::Contain).size((24, 24), true, 0), (100, 100));
-        assert_eq!(Want::Natural(1.5).size((24, 10), true, 0), (36, 15));
-        assert!(Want::Natural(1.0).size((20000, 100), false, 0).0 <= MOST);
-        let (w, h) = Want::Natural(9.0).size((800, 1000), true, 0);
+        assert_eq!(Want::Natural(1.5, f32::INFINITY).size((24, 10), true, 0), (36, 15));
+        assert_eq!(Want::Natural(1.0, 400.0).size(photo, false, 0), (500, 375));
+        assert!(Want::Natural(1.0, f32::INFINITY).size((20000, 100), false, 0).0 <= MOST);
+        let (w, h) = Want::Natural(9.0, f32::INFINITY).size((800, 1000), true, 0);
         assert!(w as f32 * h as f32 <= MOST_DRAWN * 1.001 && (w as f32 / h as f32 - 0.8).abs() < 0.001, "{w} x {h}");
     }
 
@@ -340,12 +549,52 @@ mod tests {
     fn halving_keeps_the_average_and_turning_moves_corners() {
         // Two columns: red and see-through white.
         let px = [255, 0, 0, 255, 255, 255, 255, 0].repeat(2);
-        let d = finish((2, 2), (2, 2), px, (1, 1), 1);
+        let d = finish((2, 2), (2, 2), px, (1, 1), 1, false);
         assert_eq!((d.w, d.h, &d.pixels[..]), (1, 1, &[128, 0, 0, 128][..]));
         let px: Vec<u8> = (0..6u8).flat_map(|v| [v, v, v, 255]).collect(); // 3 x 2
-        let d = finish((2, 3), (3, 2), px, (2, 3), 6); // a quarter turn clockwise
+        let d = finish((2, 3), (3, 2), px, (2, 3), 6, true); // a quarter turn clockwise
         assert_eq!((d.w, d.h), (2, 3));
         assert_eq!(d.pixels.chunks(4).map(|p| p[0]).collect::<Vec<_>>(), [3, 0, 4, 1, 5, 2]);
+    }
+
+    #[test]
+    fn streaming_png_downscale_is_bit_identical_to_full_frame() {
+        for (w, h) in [(15u32, 13u32), (17, 19), (64, 48), (33, 21)] {
+            for ct in [::png::ColorType::Rgba, ::png::ColorType::Rgb, ::png::ColorType::GrayscaleAlpha, ::png::ColorType::Grayscale] {
+                let bpp = match ct { ::png::ColorType::Rgba => 4, ::png::ColorType::Rgb => 3, ::png::ColorType::GrayscaleAlpha => 2, _ => 1 };
+                let src: Vec<u8> = (0..(w * h) as usize * bpp).map(|i| ((i * 53 + 17) & 255) as u8).collect();
+                let mut encoded = vec![];
+                {
+                    let mut e = ::png::Encoder::new(&mut encoded, w, h);
+                    e.set_color(ct);
+                    e.write_header().unwrap().write_image_data(&src).unwrap();
+                }
+                let full_rgba: Vec<u8> = match ct {
+                    ::png::ColorType::Rgba => src.clone(),
+                    ::png::ColorType::Rgb => rgba(&src),
+                    ::png::ColorType::GrayscaleAlpha => src.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+                    _ => src.iter().flat_map(|&v| [v, v, v, 255]).collect(),
+                };
+                for target_w in [2u32, 5, 10] {
+                    let want = Want::Box(target_w, target_w, Fit::Contain);
+                    let streamed = decode(&Data::Shared(encoded.clone().into()), want, 0).unwrap();
+                    let expected = finish((w, h), (w, h), full_rgba.clone(), want.size((w, h), false, 0), 1, false);
+                    assert_eq!((streamed.w, streamed.h), (expected.w, expected.h), "{w}x{h} {ct:?} -> {target_w}");
+                    assert_eq!(&streamed.pixels[..], &expected.pixels[..], "{w}x{h} {ct:?} -> {target_w}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fused_pixels_halving_is_bit_identical_to_finish() {
+        for (w, h) in [(15u32, 13u32), (16, 16), (31, 25)] {
+            let src: Arc<[u8]> = (0..(w * h * 4) as usize).map(|i| ((i * 31 + 7) & 255) as u8).collect::<Vec<_>>().into();
+            let want = Want::Box(4, 4, Fit::Contain);
+            let got = decode(&Data::Pixels(w, h, src.clone()), want, 0).unwrap();
+            let expected = finish((w, h), (w, h), src.to_vec(), want.size((w, h), false, 0), 1, false);
+            assert_eq!((got.w, got.h, &got.pixels[..]), (expected.w, expected.h, &expected.pixels[..]));
+        }
     }
 
     /// Files with some bytes changed, cut off or written twice.
@@ -375,7 +624,7 @@ mod tests {
     #[test]
     fn refuses_nonsense() {
         for b in [&b""[..], b"hello", b"\x89PNG\r\n\x1a\n", b"\xFF\xD8\xFF\xE0", b"RIFF\0\0\0\0WEBPVP8 ", b"<html></html>", b"<svg"] {
-            assert!(decode(&Data::Shared(b.into()), Want::Natural(1.0), 0).is_err());
+            assert!(decode(&Data::Shared(b.into()), Want::Natural(1.0, f32::INFINITY), 0).is_err());
         }
     }
 }
