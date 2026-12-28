@@ -546,3 +546,29 @@ fn it_glides_to_an_end_that_moves_away_meanwhile() {
     }
     assert!(far.iter().all(|f| f.0.abs() < 1.0), "(away from the end, was up, asked first): {far:?}");
 }
+
+/// A chat that is opened is at its end with the first picture, however wrong the guesses for its rows were.
+#[test]
+fn a_list_that_sticks_to_its_end_opens_there() {
+    let open = signal(false);
+    let made = std::rc::Rc::new(std::cell::Cell::new(None));
+    let keep = made.clone();
+    let mut t = crate::testing::TestApp::new(900.0, 1400.0, move || {
+        let keep = keep.clone();
+        col().child_if(open, move || {
+            let rows = signal((0..160u32).collect::<Vec<_>>());
+            let list = list_of(rows, |r| *r, |_| about(120.0), |row| col().h(if row.peek() % 2 == 0 { 60.0 } else { 900.0 }));
+            keep.set(Some((list, list.content_size())));
+            list.stick_to_end().grow()
+        })
+    });
+    t.settle();
+    open.set(true);
+    let mut away = vec![];
+    for _ in 0..100 {
+        t.advance_ms(4);
+        let (list, content) = made.get().unwrap();
+        away.push((content.peek().1 - list.scroll_position().1 - list.bounds().h).round());
+    }
+    assert!(away.iter().all(|a| *a < 1.0), "pixels away from the end, every 4 ms: {away:?}");
+}
