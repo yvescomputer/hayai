@@ -495,3 +495,54 @@ fn late_layers_keep_what_is_in_them_in_place() {
     assert_eq!(before.pixel(57, 42), [255; 4]);
     assert!((0..200).all(|x| (0..100).all(|y| before.pixel(x, y) == after.pixel(x, y))));
 }
+
+/// A chat: whoever asks something from far up is taken to the end, over rows nobody has measured yet, while the
+/// answer is already coming.
+#[test]
+fn it_glides_to_an_end_that_moves_away_meanwhile() {
+    let mut far = vec![];
+    for (up, first) in [(300.0, true), (300.0, false), (5000.0, true), (5000.0, false), (30_000.0, true), (30_000.0, false)] {
+        let made = std::rc::Rc::new(std::cell::Cell::new(None));
+        let keep = made.clone();
+        let mut t = crate::testing::TestApp::new(400.0, 600.0, move || {
+            let rows = signal((0..20u32).map(|i| (i, if i == 19 { 9000.0 } else { 900.0f32 })).collect::<Vec<_>>());
+            let list = list_of(rows, |r| r.0, |_| about(120.0), |row| {
+                let el = col();
+                effect(move || _ = el.h(row.get().1));
+                el
+            });
+            keep.set(Some((rows, list.stick_to_end().grow(), list.content_size())));
+            col().child(list)
+        });
+        let (rows, list, content) = made.get().unwrap();
+        t.settle();
+        t.move_to(200.0, 300.0);
+        t.wheel(0.0, -up);
+        t.settle();
+        let ask = || list.scroll_to_row(usize::MAX, 1.0, true);
+        if first { ask() }
+        rows.update(|r| r.extend([(20, 60.0), (21, 40.0)]));
+        if !first { ask() }
+        // The answer grows for as long as it takes to get there, and a while longer.
+        for _ in 0..100 {
+            rows.update(|r| r[21].1 += 12.0);
+            t.advance_ms(8);
+        }
+        t.settle();
+        let gap = content.peek().1 - list.scroll_position().1 - list.bounds().h;
+        far.push((gap, up, first));
+        // Who scrolls back up on the way is left there.
+        t.wheel(0.0, -3000.0);
+        t.settle();
+        ask();
+        t.advance_ms(40);
+        t.wheel(0.0, -500.0);
+        t.settle();
+        let at = list.scroll_position().1;
+        rows.update(|r| r[21].1 += 500.0);
+        t.settle();
+        let away = content.peek().1 - at - list.bounds().h;
+        assert!(away > 900.0 && (list.scroll_position().1 - at).abs() < 1.0, "taken along, {away} from the end");
+    }
+    assert!(far.iter().all(|f| f.0.abs() < 1.0), "(away from the end, was up, asked first): {far:?}");
+}

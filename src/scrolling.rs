@@ -35,6 +35,8 @@ pub(crate) struct Scroll {
     fling: [f32; 2],
     /// Coming back from beyond an end.
     back: [Option<Anim>; 2],
+    /// The app sent it to where it is going, nobody's hand.
+    sent: [bool; 2],
     touched: bool,
     pub zoom: f32,
     zoom_to: f32,
@@ -55,7 +57,7 @@ pub(crate) struct Scroll {
 impl Default for Scroll {
     fn default() -> Self {
         Scroll {
-            at: [0.0; 2], target: [0.0; 2], end: [0.0; 2], fling: [0.0; 2], back: [None; 2], touched: false, zoom: 1.0, zoom_to: 1.0, pivot: [0.0; 2],
+            at: [0.0; 2], target: [0.0; 2], end: [0.0; 2], fling: [0.0; 2], back: [None; 2], sent: [false; 2], touched: false, zoom: 1.0, zoom_to: 1.0, pivot: [0.0; 2],
             ready: None, told: None, drift: [0.0; 2], bars: [Bar::default(); 2], seen: None, grabbed: None,
         }
     }
@@ -102,6 +104,10 @@ impl Scroll {
     pub fn wheel(&mut self, p: &Props, d: [f32; 2]) {
         for i in 0..2 {
             (self.fling[i], self.back[i]) = (0.0, None);
+            // Against where the app is taking it: from here, or it would go on to just before that place.
+            if d[i] != 0.0 && std::mem::take(&mut self.sent[i]) && (self.target[i] - self.at[i]) * (d[i] as f64) < 0.0 {
+                self.target[i] = self.at[i];
+            }
             self.target[i] = (self.target[i] + d[i] as f64).clamp(0.0, self.max(p, i));
         }
     }
@@ -110,7 +116,7 @@ impl Scroll {
         self.touched = true;
         for i in 0..2 {
             let end = self.max(p, i);
-            self.back[i] = None;
+            (self.back[i], self.sent[i]) = (None, false);
             self.fling[i] = (self.fling[i] * 0.7 + d[i] / dt * 0.3).clamp(-top, top);
             let mut d = d[i] as f64;
             if p.rubber && (end > 0.0 || p.zoom.is_some()) {
@@ -147,7 +153,7 @@ impl Scroll {
         for (i, to) in to.into_iter().enumerate() {
             if let Some(v) = to {
                 self.target[i] = v.clamp(0.0, self.max(p, i));
-                (self.fling[i], self.back[i]) = (0.0, None);
+                (self.fling[i], self.back[i], self.sent[i]) = (0.0, None, animate);
                 if !animate {
                     self.at[i] = self.target[i];
                 }

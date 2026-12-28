@@ -534,7 +534,18 @@ impl El {
         ui(|u| {
             let Some(ix) = u.n(self.0).ext.as_ref().and_then(|e| e.list) else { return };
             let Some(l) = u.lists[ix].as_mut().filter(|l| l.count > 0) else { return };
+            let last = row / l.side >= l.count - 1 && place >= 1.0;
             l.goal = Some(((row / l.side).min(l.count - 1), place, animate));
+            // The end of a list that sticks to it is wherever the end is once it gets there.
+            let end = (u.scroll_size(self.0).1 - u.n(self.0).rect.h as f64).max(0.0);
+            let e = u.nodes[self.0 as usize].ext();
+            if last && end > e.exact[1] + 2.0 && let Some(t) = &mut e.stick {
+                (t.heading, t.told) = (Some((end, animate)), e.exact[1]);
+                if animate {
+                    u.lists[ix].as_mut().unwrap().goal = None;
+                    u.scroll_to.push((self.0, [None, Some(end)], true));
+                }
+            }
             u.mark_inside(self.0);
         });
     }
