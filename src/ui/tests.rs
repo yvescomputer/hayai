@@ -361,6 +361,28 @@ fn text_that_grows_at_the_end_is_patched() {
     assert!(whole < 20, "painted from scratch {whole} times");
 }
 
+/// Text goes over what comes before it, also over a layer it only reaches by growing.
+#[test]
+fn text_that_grows_over_a_layer_stays_in_front() {
+    for moves in [false, true] {
+        let (said, top) = (signal(String::from("Some")), signal(if moves { 160.0f32 } else { 70.0 }));
+        let mut app = crate::testing::TestApp::new(120.0, 200.0, move || {
+            let below = col().bg(rgb(0x2050A0)).layer().size(100.0, 30.0);
+            effect(move || _ = below.pin(Some(10.0), Some(top.get()), None, None));
+            col().bg(rgb(0x000000)).children([below, text(said).font(12.0, 400.0)])
+        });
+        for round in 0..30 {
+            said.update(|s| s.push_str(" words"));
+            if round == 8 {
+                top.set(70.0);
+            }
+            let grown = app.picture();
+            ui(|u| u.repaint_all());
+            assert!(grown.rgba == app.picture().rgba, "moves {moves}, round {round}");
+        }
+    }
+}
+
 #[test]
 fn layers_come_and_go() {
     let on = signal(false);
