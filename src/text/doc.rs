@@ -185,12 +185,17 @@ impl Document {
         if !first.is_empty() {
             self.spans.insert(a, first);
         }
-        let rows = if n <= 5000 {
-            Tree::new((a..a + n).map(|i| Rows { n: 1, h: self.guess(self.rope.line_range(i).len()), known: false }))
+        if n == 1 {
+            let h = self.guess(self.rope.line_range(a).len());
+            self.rows.replace_one(a..b + 1, Rows { n: 1, h, known: false });
         } else {
-            Tree::new([Rows { n, h: self.typical, known: false }])
-        };
-        self.rows.replace(a..b + 1, rows);
+            let rows = if n <= 5000 {
+                Tree::new((a..a + n).map(|i| Rows { n: 1, h: self.guess(self.rope.line_range(i).len()), known: false }))
+            } else {
+                Tree::leaf(Rows { n, h: self.typical, known: false })
+            };
+            self.rows.replace(a..b + 1, rows);
+        }
         a..a + n
     }
 
@@ -318,7 +323,7 @@ impl Document {
         drop(p);
         let row = Rows { n: 1, h: l.height, known: true };
         if self.height_of(i) != (Rows { n: self.height_of(i).n, ..row }) {
-            self.rows.replace(i..i + 1, Tree::new([row]));
+            self.rows.replace_one(i..i + 1, row);
         }
         if self.layouts.len() >= KEPT {
             self.layouts.retain(|k, _| k.abs_diff(i) < KEPT / 4);
