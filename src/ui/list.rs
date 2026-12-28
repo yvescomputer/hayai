@@ -351,6 +351,7 @@ fn rearrange(el: El, ix: usize, to: &[Option<usize>], sizes: &[RowSize]) {
     let old = ui(|u| {
         let at = u.lists[ix].as_ref()?.offset(&u.nodes[el.0 as usize]);
         let view = u.nodes[el.0 as usize].rect.h as f64;
+        let sticks = u.nodes[el.0 as usize].ext.as_ref().is_some_and(|e| e.stick.is_some());
         let l = u.lists[ix].as_mut()?;
         let mut each: Vec<f32> = sizes.iter().map(|s| sensible(match s { RowSize::Exactly(v) | RowSize::About(v) => *v }) - l.row).collect();
         for (i, n) in to.iter().enumerate() {
@@ -360,7 +361,9 @@ fn rearrange(el: El, ix: usize, to: &[Option<usize>], sizes: &[RowSize]) {
             }
         }
         // What stays in place: the row in view that moved least among those that are still there.
-        let hold = if at > 0.5 && !to.is_empty() {
+        // At the start, news may push everything down, as in an inbox. Not in a list read from its end: there what comes
+        // before is older, and going along would load ever more of it.
+        let hold = if (at > 0.5 || sticks) && !to.is_empty() {
             let mut rank = vec![0i64; sizes.len()];
             to.iter().flatten().for_each(|n| rank[*n] = 1);
             let mut sum = 0;
@@ -610,7 +613,8 @@ impl El {
             Some(())
         });
     }
-    /// As long as the end is in view, it stays in view when content is added.
+    /// As long as the end is in view, it stays in view when content is added. In a [`list_of`], rows added above the view
+    /// never move it, also not at the very start: older messages load above the one being read.
     pub fn stick_to_end(self) -> El {
         self.ext(|e| e.stick = Some(Box::default()))
     }
@@ -751,12 +755,12 @@ impl Ui {
         if !l.fixed {
             // The first visible row must not move, whatever happens above it.
             let top = l.tile_at(at);
-            let known = l.tiles.get(&top).is_some_and(|t| !t.starts.is_empty());
+            // Of those that were there before: rows that come into view at the top, or are new there, grow upwards.
+            let first = l.tiles.range(top..).find(|t| !t.1.starts.is_empty()).map(|t| *t.0).filter(|t| *t > top && l.start(*t) < at + view as f64);
             let row = l.tiles.get(&top).map_or(0, |t| t.starts.partition_point(|s| l.start(top) + *s as f64 <= at).saturating_sub(1));
             let place = |l: &List| l.start(top) + l.tiles.get(&top).and_then(|t| t.starts.get(row)).copied().unwrap_or(0.0) as f64;
-            // Rows that come into view at the top are held by their lower end.
-            let below = !known && l.tiles.get(&(top + 1)).is_some_and(|t| !t.starts.is_empty());
-            let before = if below { l.end(top) } else { place(&l) };
+            let held = |l: &List| first.map_or_else(|| place(l), |t| l.start(t));
+            let before = held(&l);
             let n = l.tile_count();
             for (&t, tile) in &mut l.tiles {
                 let size = self.measure_rows(tile.node, ax, across, scale, &mut tile.starts);
@@ -766,7 +770,7 @@ impl Ui {
                 }
             }
             if at > 0.0 {
-                shift += if below { l.end(top) } else { place(&l) } - before;
+                shift += held(&l) - before;
             }
             if waited {
                 shift = inside(&l, shift);
@@ -776,7 +780,7 @@ impl Ui {
             let layer = self.n(id).layer.as_ref().unwrap().0;
             let mut by = [0.0; 2];
             by[ax] = shift * scale as f64;
-            self.ops.push(Op::ScrollShift(layer, by));
+            self.ops.push(Op::ScrollShift(layer, by, waited && self.n(id).ext.as_ref().unwrap().stick.is_some()));
             // A jump to a row that was not sent yet comes after that.
             self.scroll_to.iter_mut().filter(|s| s.0 == id && s.1[ax] == Some(from)).for_each(|s| s.1[ax] = Some(from + shift));
             let e = self.nodes[id as usize].ext();
@@ -1119,6 +1123,43 @@ mod tests {
         app.update();
         assert_eq!((app.on_screen(app.get("r1000")).y, app.get("r1001").bounds().y - app.get("r1000").bounds().y), (0.0, 32.0));
         assert_eq!(l.scroll_position().1, 32_000.0);
+    }
+
+    /// A chat scrolled to its start while older messages load, above it and below a row that says so.
+    #[test]
+    fn older_rows_leave_the_one_being_read_in_place() {
+        for pad in [0.0, 30.0] {
+            let rows = signal((100..150).collect::<Vec<usize>>());
+            let mut app = TestApp::new(200.0, 200.0, move || {
+                // The key of the first row changes with the page, or it would be the one that stays.
+                let all = crate::memo(move || rows.with(|r| [vec![1000 + r[0]], r.clone()].concat()));
+                list_of(move || all.get(), |i| *i, |_| about(20.0), |i| col().h(50.0).label(format!("r{}", i.peek()))).stick_to_end().pad(0.0, pad).label("list")
+            });
+            let l = app.get("list");
+            app.settle();
+            l.scroll_to(None, Some(0.0), false);
+            app.settle();
+            assert_eq!(app.on_screen(app.get("r100")).y, pad + 50.0);
+            rows.set((50..150).collect());
+            app.update();
+            assert_eq!(app.on_screen(app.get("r100")).y, pad + 50.0, "{pad}");
+            app.settle();
+            assert_eq!(app.on_screen(app.get("r100")).y, pad + 50.0, "{pad}");
+            assert!(app.find("r1050").is_none());
+        }
+        // Still on the way there: a wheel ends where the start was, and a jump to the start at the new one.
+        for jump in [false, true] {
+            let rows = signal((100..200).collect::<Vec<usize>>());
+            let mut app = TestApp::new(200.0, 200.0, move || list_of(move || rows.get(), |i| *i, |_| about(50.0), |i| col().h(50.0).label(format!("r{}", i.peek()))).stick_to_end().label("list"));
+            app.settle();
+            app.move_to(100.0, 100.0);
+            if jump { app.get("list").scroll_to(None, Some(0.0), true) } else { app.wheel(0.0, -20_000.0) }
+            app.advance_ms(60);
+            assert!(app.get("list").scroll_position().1 > 100.0);
+            rows.set((0..200).collect());
+            app.settle();
+            assert_eq!(app.on_screen(app.get(if jump { "r0" } else { "r100" })).y, 0.0, "{jump}");
+        }
     }
 
     #[test]

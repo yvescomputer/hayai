@@ -785,8 +785,8 @@ impl Driver {
                     let animate = animate && !self.calm;
                     self.scroll(layer, |s, p| s.go(p, [x, y], animate));
                 }
-                Op::ScrollShift(id, by) => {
-                    self.make(id).scroll.shift(by);
+                Op::ScrollShift(id, by, new) => {
+                    self.make(id).scroll.shift(by, new);
                     self.changed(id);
                 }
                 Op::Drift(id, v) => {
@@ -888,7 +888,7 @@ impl Driver {
     fn window_of(&self, op: &Op) -> Option<WindowId> {
         match op {
             Op::Props(_, p) => Some(p.window),
-            Op::Content(id, _) | Op::Patch(id, _) | Op::Children(id, _) | Op::Remove(id) | Op::ScrollShift(id, _) | Op::Drift(id, _) | Op::Grab(id) | Op::Appear(id) | Op::Play(id, _) => {
+            Op::Content(id, _) | Op::Patch(id, _) | Op::Children(id, _) | Op::Remove(id) | Op::ScrollShift(id, ..) | Op::Drift(id, _) | Op::Grab(id) | Op::Appear(id) | Op::Play(id, _) => {
                 self.layer(*id).map(|l| l.props.window)
             }
             Op::ScrollTo { layer, .. } => self.layer(*layer).map(|l| l.props.window),

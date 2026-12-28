@@ -415,8 +415,9 @@ pub enum Op {
     /// Child layers are not removed with it; the app removes each one.
     Remove(LayerId),
     ScrollTo { layer: LayerId, x: Option<f64>, y: Option<f64>, animate: bool },
-    /// Content above the view grew by this much: what is visible stays in place.
-    ScrollShift(LayerId, [f64; 2]),
+    /// Content above the view grew by this much: what is visible stays in place. With `true` it is new content, and a
+    /// wheel on its way to the start only goes as far as that was.
+    ScrollShift(LayerId, [f64; 2], bool),
     /// Scrolls by itself at this speed in physical pixels per second, until told otherwise.
     Drift(LayerId, [f32; 2]),
     /// The pressed pointer moves the content of this layer until it is released.

@@ -160,11 +160,11 @@ impl Scroll {
             }
         }
     }
-    /// The content above grew or shrank: what is visible stays where it is.
-    pub fn shift(&mut self, by: [f64; 2]) {
+    /// The content above grew or shrank: what is visible stays where it is. Or there is `new` content above.
+    pub fn shift(&mut self, by: [f64; 2], new: bool) {
         for i in 0..2 {
-            // Whoever wants to the very start still does.
-            if self.target[i] > 0.0 || self.at[i] <= 0.0 {
+            // Whoever wants to the very start still does. A wheel only wanted to what was the start until now.
+            if self.target[i] > 0.0 || self.at[i] <= 0.0 || new && !self.sent[i] {
                 self.target[i] += by[i];
             }
             self.at[i] += by[i];
