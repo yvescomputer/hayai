@@ -1328,6 +1328,28 @@ mod tests {
         assert_eq!(left(), 0.0, "at the end it still follows");
     }
 
+    /// Fonts that are found while a list is already shown change how high its rows are. Its end stays where it is.
+    #[test]
+    fn a_list_does_not_glide_when_fonts_arrive() {
+        let slot = Rc::new(Cell::new(None));
+        let s = slot.clone();
+        let mut app = TestApp::new(500.0, 400.0, move || {
+            let l = list_of((0..40).collect::<Vec<usize>>(), |i| *i, |_| about(70.0), move |i| {
+                col().child(text(format!("{} {}", i.peek(), "Some words that fill a few lines. ".repeat(20))).font(13.0, 430.0).family(crate::text::Font::MONO))
+            }).stick_to_end();
+            s.set(Some(l));
+            col().child(l.grow())
+        });
+        let l: El = slot.get().unwrap();
+        let left = || l.content_size().peek().1 - l.scroll_position().1 - 400.0;
+        assert_eq!(left(), 0.0);
+        app.wait_fonts();
+        for _ in 0..30 {
+            assert!(left().abs() < 1.0, "{} from the end", left());
+            app.advance_ms(8);
+        }
+    }
+
     #[test]
     fn scrolling_up_into_new_rows_never_moves_the_visible_ones() {
         let (mut app, _) = mixed(10_000);

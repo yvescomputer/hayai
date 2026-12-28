@@ -258,6 +258,7 @@ pub(crate) fn fonts_changed() {
             u.repaint_all();
         }
         if layout {
+            u.refit = true;
             for id in std::mem::take(&mut u.waiting) {
                 if u.n(id).live {
                     u.mark_layout(id);
