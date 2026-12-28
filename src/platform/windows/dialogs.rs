@@ -72,11 +72,17 @@ unsafe fn choose(d: &FileDialog, owner: HWND) -> Result<Vec<PathBuf>, String> {
         if !d.name.is_empty() {
             set(15, &d.name)?;
         }
-        if d.kind != FileKind::Folder && !d.filters.is_empty() {
-            let text: Vec<_> = d.filters.iter().map(|(n, e)| (wide(n), wide(&super::logic::pattern(e)))).collect();
+        // Windows shows the list of kinds also when it is empty, so take the one of the name.
+        let own = match std::path::Path::new(&d.name).extension() {
+            Some(e) if d.kind == FileKind::Save && d.filters.is_empty() => vec![(format!("*.{}", e.to_string_lossy()), vec![e.to_string_lossy().into_owned()])],
+            _ => vec![],
+        };
+        let filters = if own.is_empty() { &d.filters } else { &own };
+        if d.kind != FileKind::Folder && !filters.is_empty() {
+            let text: Vec<_> = filters.iter().map(|(n, e)| (wide(n), wide(&super::logic::pattern(e)))).collect();
             let specs: Vec<_> = text.iter().map(|(n, p)| COMDLG_FILTERSPEC { pszName: n.as_ptr(), pszSpec: p.as_ptr() }).collect();
             ok("filters", f.method::<SetTypes>(4)(f.ptr(), specs.len() as u32, specs.as_ptr()))?;
-            if let (FileKind::Save, Some(e)) = (d.kind, d.filters[0].1.first().filter(|e| *e != "*")) {
+            if let (FileKind::Save, Some(e)) = (d.kind, filters[0].1.first().filter(|e| *e != "*")) {
                 set(22, e)?; // added to names typed without an ending, and follows the filter from here on
             }
         }
