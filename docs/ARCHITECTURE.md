@@ -266,6 +266,11 @@ A signal that changes costs as much as what it changes, whatever else is on the 
 * The driver and Vulkan: from 12 small runs in a row on, shapes and glyphs of any number of layers go to the GPU in one call
   (`Stretch` in `render/vulkan.rs`, `shaders/many.*`). They share their code with `shape.frag` and `glyph.frag` through
   `shape.glsl` and `glyph.glsl`.
+* **Only what changed is drawn again** (Vulkan): `render/damage.rs` compares a frame with the last one and finds the box around
+  all that differs. Each picture of the swapchain remembers where it is out of date (`Target::old`), and just that box is drawn
+  on top of what is still in it, bigger where glass or a blur looks at it. Whatever changes a picture without a change in the
+  frame has to say so through `Gpu::now`: patches, textures and shaders do. Forgetting it shows as an old picture;
+  `a_part_looks_like_the_whole` (needs a GPU) is the test to extend.
 
 Which call to use when a node changes:
 

@@ -1,8 +1,8 @@
 //! The Vulkan 1.3 backend. Knows nothing about windows, elements or input: it is given a list of
 //! draws and puts them on screen. Pipelines come from shaders compiled ahead of time.
 
-use super::{free::Free, Clip, ContentId, Draw, Frame, Group, R, RawWindow, Renderer, Scissor, cut, together, touch};
-use crate::scene::{ATLAS_SIZE, AtlasUpload, Blend, Content, Glyph, Patch, PixelFormat, RunKind, ShaderId, Shape, Texture, TextureId, WindowId, add_uploads};
+use super::{damage::{self, Area, NOTHING}, free::Free, Clip, ContentId, Draw, Frame, Group, R, RawWindow, Renderer, Scissor, cut, empty, together, touch};
+use crate::scene::{ATLAS_SIZE, AtlasUpload, Blend, Content, Glyph, Patch, PixelFormat, RunKind, ShaderId, Shape, Texture, TextureId, WindowId, add_uploads, shapes_and_glyphs};
 use ash::{khr, vk};
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
 use rustc_hash::FxHashMap;
@@ -110,6 +110,14 @@ struct Chunk {
 struct Stored {
     block: Option<Block>,
     at: [u64; 4],
+    /// When it last changed, see `Gpu::now`.
+    since: u64,
+    /// Where it changed after `before`, and the box of each shape and glyph. Only of content that changes in place.
+    news: Area,
+    before: u64,
+    boxes: [Vec<Area>; 2],
+    /// A shader in it reads the time.
+    live: bool,
 }
 
 struct PerFrame {
@@ -160,6 +168,14 @@ struct Target {
     surface: vk::SurfaceKHR,
     swapchain: vk::SwapchainKHR,
     images: Vec<(vk::Image, vk::ImageView, vk::Semaphore)>,
+    /// For each of them where it is not as the last frame. None: everywhere.
+    old: Vec<Option<Area>>,
+    /// The last frame, how large the window was then, and when that was.
+    last: Frame,
+    last_used: vk::Extent2D,
+    drawn: u64,
+    #[cfg(test)]
+    was_part: bool,
     extent: vk::Extent2D,
     /// The part of it that is the window: all, except while that is being resized.
     used: vk::Extent2D,
@@ -168,8 +184,10 @@ struct Target {
     /// Windows, when the desktop shows through: drawn into this instead of the swapchain.
     #[cfg(windows)]
     composed: Option<compose::Composed>,
-    /// There is no window: drawn into this, and read back.
-    alone: Option<Image>,
+    /// There is no window: drawn into these in turns, as with one, and read back.
+    alone: Vec<Image>,
+    /// The one of them that was drawn last.
+    shown: usize,
     /// The system draws the background.
     empty: bool,
     /// Wayland: the desktop shows through where the window is not opaque.
@@ -223,6 +241,14 @@ pub struct Gpu {
     free_contents: Vec<u32>,
     targets: FxHashMap<WindowId, Target>,
     pending: Vec<AtlasUpload>,
+    /// Counts what changes in place, so every window can tell what is new since its last frame.
+    now: u64,
+    /// When the last frame of any window was.
+    last_part: u64,
+    textures_since: u64,
+    programs_since: u64,
+    /// The desktop can be told which part of a picture is new.
+    regions: bool,
     /// For trying what happens then: the device counts as lost after this many frames.
     lose: Option<i32>,
     /// Made for the first window that needs it.
@@ -303,6 +329,8 @@ struct Opened {
     family: u32,
     /// It can take many draws in one call.
     many: bool,
+    /// It can say which part of a picture is new.
+    regions: bool,
     device: ash::Device,
 }
 
@@ -346,8 +374,12 @@ unsafe fn open_one(instance: &ash::Instance, phys: vk::PhysicalDevice, props: vk
         let mut v13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true).synchronization2(true);
         let features = vk::PhysicalDeviceFeatures::default().dual_src_blend(true).shader_int64(true).multi_draw_indirect(many);
         let mut ext = vec![khr::swapchain::NAME.as_ptr()];
+        let has = instance.enumerate_device_extension_properties(phys).unwrap_or_default();
+        let regions = has.iter().any(|h| h.extension_name_as_c_str() == Ok(khr::incremental_present::NAME));
+        if regions {
+            ext.push(khr::incremental_present::NAME.as_ptr());
+        }
         if cfg!(windows) {
-            let has = instance.enumerate_device_extension_properties(phys).unwrap_or_default();
             ext.extend(TO_DIRECT3D.iter().filter(|n| has.iter().any(|h| h.extension_name_as_c_str() == Ok(n))).map(|n| n.as_ptr()));
         }
         // Fails for a card that lacks any of this.
@@ -359,7 +391,7 @@ unsafe fn open_one(instance: &ash::Instance, phys: vk::PhysicalDevice, props: vk
             .push_next(&mut v12)
             .push_next(&mut v13);
         let device = instance.create_device(phys, &info, None).map_err(e("Vulkan device"))?;
-        Ok(Opened { phys, props, family, many, device })
+        Ok(Opened { phys, props, family, many, regions, device })
     }
 }
 
@@ -401,7 +433,7 @@ impl Gpu {
                 step("instance");
                 open(&instance).inspect_err(|_| instance.destroy_instance(None)).ok().map(|o| (instance, o))
             });
-            let (instance, Opened { phys, props, family, many, device }) = match direct.flatten() {
+            let (instance, Opened { phys, props, family, many, regions, device }) = match direct.flatten() {
                 Some(d) => d,
                 None => {
                     let instance = entry.create_instance(&info, None).map_err(e("Vulkan instance"))?;
@@ -492,6 +524,7 @@ impl Gpu {
                 atlas: Sampled { image: Image { image: vk::Image::null(), memory: vk::DeviceMemory::null(), view: vk::ImageView::null() }, set: vk::DescriptorSet::null(), pool: vk::DescriptorPool::null() },
                 atlas_lines: 0,
                 frames, at: 0, queries, tick_ns: props.limits.timestamp_period, gpu_time: 0.0, contents: vec![], many, stretch: Default::default(), twins: Default::default(), patches: Default::default(), free_contents: vec![], targets: Default::default(), pending: vec![],
+                now: 1, last_part: 0, textures_since: 0, programs_since: 0, regions,
                 lose: std::env::var("HAYAI_LOSE").ok().and_then(|n| n.parse().ok()),
                 #[cfg(windows)]
                 composer: None,
@@ -673,21 +706,21 @@ impl Gpu {
             size = (size + p.len() as u64).next_multiple_of(16);
         }
         if size == 0 {
-            return Ok(Stored { block: None, at });
+            return Ok(Stored { block: None, at, since: self.now, news: NOTHING, before: self.now, boxes: Default::default(), live: false });
         }
         let block = self.alloc(size)?;
         for (at, p) in at.iter_mut().zip(parts) {
             self.write(&block, *at, p);
             *at += self.address(&block);
         }
-        Ok(Stored { block: Some(block), at })
+        Ok(Stored { block: Some(block), at, since: self.now, news: NOTHING, before: self.now, boxes: Default::default(), live: c.quads.iter().any(|q| q.flags & 1 != 0) })
     }
 
     /// Writes what changed into the copies of frame `at`. The GPU must be done with that frame.
     fn apply_patches(&mut self, at: usize) {
         let mut all = std::mem::take(&mut self.patches[at]);
         for (c, p) in all.drain(..) {
-            let Some(Stored { block: Some(b), at: [shapes, glyphs, ..] }) = self.stored(at, c) else { continue };
+            let Some(Stored { block: Some(b), at: [shapes, glyphs, ..], .. }) = self.stored(at, c) else { continue };
             let start = self.address(b);
             Patch::pieces(&p.shapes_at, &p.shapes, |i, v| self.write(b, shapes - start + size_of_val(&p.shapes[..1]) as u64 * i as u64, cast_slice(v)));
             Patch::pieces(&p.glyphs_at, &p.glyphs, |i, v| self.write(b, glyphs - start + size_of_val(&p.glyphs[..1]) as u64 * i as u64, cast_slice(v)));
@@ -765,18 +798,21 @@ impl Gpu {
         t.used = t.extent;
         unsafe {
             self.free_extras(t);
-            let i = self.image(t.extent, FORMAT, U::COLOR_ATTACHMENT | U::SAMPLED | U::TRANSFER_SRC)?;
-            t.images = vec![(i.image, i.view, vk::Semaphore::null())];
-            if let Some(old) = t.alone.replace(i) {
-                self.free_image(&old);
+            t.images.clear();
+            t.alone.drain(..).for_each(|i| self.free_image(&i));
+            for _ in 0..3 {
+                let i = self.image(t.extent, FORMAT, U::COLOR_ATTACHMENT | U::SAMPLED | U::TRANSFER_SRC)?;
+                t.images.push((i.image, i.view, vk::Semaphore::null()));
+                t.alone.push(i);
             }
+            t.old = vec![None; t.images.len()];
         }
         Ok(())
     }
 
     /// What is in the picture of a target without a window, as RGBA.
     fn read_back(&mut self, t: &Target) -> R<Vec<u8>> {
-        let (image, size) = (t.images[0].0, t.extent);
+        let (image, size) = (t.images[t.shown].0, t.extent);
         let block = self.alloc(size.width as u64 * size.height as u64 * 4)?;
         let (f, d) = (&self.frames[self.at], &self.device);
         unsafe {
@@ -806,7 +842,7 @@ impl Gpu {
             if !t.images.is_empty() {
                 _ = self.device.device_wait_idle();
             }
-            if t.alone.is_some() {
+            if !t.alone.is_empty() {
                 return self.resize_alone(t, w, h);
             }
             t.used = vk::Extent2D { width: w.max(1), height: h.max(1) };
@@ -818,6 +854,7 @@ impl Gpu {
                 t.images.clear();
                 let (image, view) = composer.resize(self, c, t.extent)?;
                 t.images.push((image, view, vk::Semaphore::null()));
+                t.old = vec![None];
                 self.free_extras(t);
                 return Ok(());
             }
@@ -859,7 +896,8 @@ impl Gpu {
                 .pre_transform(vk::SurfaceTransformFlagsKHR::IDENTITY)
                 .composite_alpha(alpha)
                 .present_mode(mode)
-                .clipped(true)
+                // What was in a picture is needed again, see `damage`.
+                .clipped(false)
                 .old_swapchain(old);
             t.swapchain = self.swapchain_fn.create_swapchain(&info, None).map_err(e("swapchain"))?;
             for (_, v, s) in t.images.drain(..) {
@@ -871,6 +909,7 @@ impl Gpu {
                 let s = self.device.create_semaphore(&Default::default(), None).map_err(e("semaphore"))?;
                 t.images.push((i, self.view(i, FORMAT)?, s));
             }
+            t.old = vec![None; t.images.len()];
             self.free_extras(t);
             Ok(())
         }
@@ -959,8 +998,10 @@ impl Gpu {
             let composed = t.composed.is_some();
             #[cfg(not(windows))]
             let composed = false;
-            let image = if composed || t.alone.is_some() {
+            let image = if composed {
                 0
+            } else if !t.alone.is_empty() {
+                (t.shown + 1) % t.alone.len()
             } else {
                 match self.swapchain_fn.acquire_next_image(t.swapchain, 1_000_000_000, acquired, vk::Fence::null()) {
                     Ok((i, _)) => i as usize,
@@ -972,6 +1013,12 @@ impl Gpu {
                     Err(r) => return Err(e("next image")(r)),
                 }
             };
+
+            let part = if composed { None } else { self.part(t, f, image) };
+            #[cfg(test)]
+            {
+                t.was_part = part.is_some();
+            }
 
             // Everything that changes per frame: a few dozen bytes per layer.
             let (lb, sb): (&[u8], &[u8]) = (cast_slice(&f.layers), cast_slice(&f.shapes));
@@ -1020,13 +1067,14 @@ impl Gpu {
             self.frames[at].garbage.extend(self.textures.record(&self.device, cmd, &self.chunks));
 
             let (screen, view, done) = t.images[image];
-            barrier(&self.device, cmd, screen, L::UNDEFINED, L::COLOR_ATTACHMENT_OPTIMAL);
+            let after = if composed { L::GENERAL } else if t.alone.is_empty() { L::PRESENT_SRC_KHR } else { L::TRANSFER_SRC_OPTIMAL };
+            barrier(&self.device, cmd, screen, if part.is_some() { after } else { L::UNDEFINED }, L::COLOR_ATTACHMENT_OPTIMAL);
             let set = t.screen_sets.get(image).copied().unwrap_or_default();
-            let area = [0, 0, t.used.width as i32, t.used.height as i32];
+            let area = part.unwrap_or([0, 0, t.used.width as i32, t.used.height as i32]);
             let mut surf = Surf { image: screen, view, set, isolated: false, area, read: false };
-            self.record(cmd, t, f, &mut surf, layers, own_shapes)?;
+            self.record(cmd, t, f, &mut surf, part.is_none(), layers, own_shapes)?;
             let d = &self.device;
-            barrier(d, cmd, screen, L::COLOR_ATTACHMENT_OPTIMAL, if composed { L::GENERAL } else if t.alone.is_some() { L::TRANSFER_SRC_OPTIMAL } else { L::PRESENT_SRC_KHR });
+            barrier(d, cmd, screen, L::COLOR_ATTACHMENT_OPTIMAL, after);
             d.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::BOTTOM_OF_PIPE, self.queries, at as u32 * 2 + 1);
             d.end_command_buffer(cmd).map_err(e("record"))?;
 
@@ -1039,7 +1087,7 @@ impl Gpu {
                 before_present();
                 return composer.present(c).map(|_| true);
             }
-            let shown = t.alone.is_none() as usize;
+            let shown = t.alone.is_empty() as usize;
             let wait = [vk::SemaphoreSubmitInfo::default().semaphore(acquired).stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)];
             let signal = [vk::SemaphoreSubmitInfo::default().semaphore(done).stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
             let cmds = [vk::CommandBufferSubmitInfo::default().command_buffer(cmd)];
@@ -1048,11 +1096,21 @@ impl Gpu {
             self.frames[at].timed = true;
             self.at = (at + 1) % FRAMES;
             before_present();
+            t.shown = image;
             if shown == 0 {
                 return Ok(true);
             }
             let (sems, chains, ix) = ([done], [t.swapchain], [image as u32]);
-            match self.swapchain_fn.queue_present(self.queue, &vk::PresentInfoKHR::default().wait_semaphores(&sems).swapchains(&chains).image_indices(&ix)) {
+            let mut info = vk::PresentInfoKHR::default().wait_semaphores(&sems).swapchains(&chains).image_indices(&ix);
+            // The desktop then has less to do as well.
+            let a = part.unwrap_or_default().map(|v| v as u32);
+            let rect = [vk::RectLayerKHR { offset: vk::Offset2D { x: a[0] as i32, y: a[1] as i32 }, extent: vk::Extent2D { width: a[2] - a[0], height: a[3] - a[1] }, layer: 0 }];
+            let regions = [vk::PresentRegionKHR::default().rectangles(&rect)];
+            let mut regions = vk::PresentRegionsKHR::default().regions(&regions);
+            if self.regions && part.is_some() {
+                info = info.push_next(&mut regions);
+            }
+            match self.swapchain_fn.queue_present(self.queue, &info) {
                 Ok(_) => Ok(true),
                 Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => Ok(false),
                 Err(r) => Err(e("present")(r)),
@@ -1060,11 +1118,46 @@ impl Gpu {
         }
     }
 
-    /// Everything between the first and the last pixel. `screen` is ready to be drawn into, before and after.
-    unsafe fn record(&mut self, cmd: vk::CommandBuffer, t: &mut Target, f: &Frame, screen: &mut Surf, layers: u64, own_shapes: u64) -> R<()> {
+    /// Which part of a picture has to be drawn to show this frame. None: all of it.
+    fn part(&mut self, t: &mut Target, f: &Frame, image: usize) -> Option<Scissor> {
+        let since = t.drawn;
+        let news = |c: Option<ContentId>, runs: &[crate::scene::Run]| {
+            let c = c.and_then(|c| self.contents[c.0 as usize].as_ref());
+            let all = c.is_some_and(|c| c.before > since) || runs.iter().any(|r| match r.kind {
+                RunKind::Shapes | RunKind::Glyphs => false,
+                RunKind::Sprites(_) => self.textures_since > since,
+                RunKind::Shader(_) => self.programs_since > since || c.is_none_or(|c| c.live),
+            });
+            if all { Some(damage::WHOLE) } else { c.filter(|c| c.since > since).map(|c| c.news) }
+        };
+        let changed = if t.last_used == t.used { damage::changed(&t.last, f, news) } else { None };
+        for old in &mut t.old {
+            *old = old.zip(changed).map(|(a, b)| damage::join(a, b));
+        }
+        let part = std::mem::replace(&mut t.old[image], Some(NOTHING));
+        // Not `f.clone()`, which would ask for memory every time.
+        let Frame { clear, layers, runs, draws, shapes, .. } = &mut t.last;
+        *clear = f.clear;
+        layers.clone_from(&f.layers);
+        runs.clone_from(&f.runs);
+        draws.clone_from(&f.draws);
+        shapes.clone_from(&f.shapes);
+        // What changes from here on is newer than this frame.
+        self.now += 1;
+        (t.last_used, t.drawn, self.last_part) = (t.used, self.now, self.now);
+        let size = |a: &Scissor| (a[2] - a[0]) as f32 * (a[3] - a[1]) as f32;
+        let window = [0, 0, t.used.width as i32, t.used.height as i32];
+        part.map(|p| damage::grown(p, f, window)).filter(|p| size(p) < size(&window) * 0.8)
+    }
+
+    /// Everything between the first and the last pixel of `screen.area`. `screen` is ready to be drawn into, before and
+    /// after. `all`: what was in it does not matter.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn record(&mut self, cmd: vk::CommandBuffer, t: &mut Target, f: &Frame, screen: &mut Surf, all: bool, layers: u64, own_shapes: u64) -> R<()> {
         unsafe {
             let vp = [t.extent.width as f32, t.extent.height as f32];
-            let everything = [0, 0, t.extent.width as i32, t.extent.height as i32];
+            let everything = if all { [0, 0, t.extent.width as i32, t.extent.height as i32] } else { screen.area };
+            let mut skip = 0;
             let mut stack: Vec<Surf> = vec![];
             self.begin(cmd, screen.view, everything, Some(if t.empty { [0.0; 4] } else { f.clear }), vp);
             let mut b = Bound::default();
@@ -1075,9 +1168,18 @@ impl Gpu {
                 if !matches!(draw, Draw::Runs { .. }) {
                     self.finish_stretch(cmd, &mut b, push);
                 }
+                if skip > 0 {
+                    // In a group that is not to be seen.
+                    skip = match draw { Draw::BeginGroup { .. } => skip + 1, Draw::EndGroup(_) => skip - 1, _ => skip };
+                    continue;
+                }
                 match draw {
                     Draw::Runs { content, first, count, layer, scissor, .. } => {
-                        let scissor = cut(*scissor, stack.last().unwrap_or(screen).area);
+                        let within = stack.last().unwrap_or(screen).area;
+                        if !touch(&damage::reach(draw), &within.map(|v| v as f32)) {
+                            continue;
+                        }
+                        let scissor = cut(*scissor, within);
                         if b.scissor != Some(scissor) {
                             self.finish_stretch(cmd, &mut b, push);
                             if !set_scissor(&self.device, cmd, scissor) {
@@ -1118,6 +1220,7 @@ impl Gpu {
                         }
                     }
                     _ if !t.readable => {} // the screen cannot be read back: do without
+                    Draw::BeginGroup { bounds, .. } if empty(cut(*bounds, stack.last().unwrap_or(screen).area)) => skip = 1,
                     Draw::BeginGroup { bounds, isolated } => {
                         self.device.cmd_end_rendering(cmd);
                         let area = cut(*bounds, stack.last().unwrap_or(screen).area);
@@ -1185,7 +1288,7 @@ impl Gpu {
                         t.blur = chain;
                         let top = stack.last_mut().unwrap_or(screen);
                         self.turn(cmd, top, false);
-                        self.begin(cmd, top.view, everything, None, vp);
+                        self.begin(cmd, top.view, top.area, None, vp);
                         self.panel(cmd, glass, cut(*scissor, limit), set?, vp);
                         b = Bound::default();
                     }
@@ -1267,7 +1370,7 @@ impl Gpu {
                 sigma = g.blur;
             }
             self.turn(cmd, under, false);
-            self.begin(cmd, under.view, [0, 0, t.extent.width as i32, t.extent.height as i32], None, vp);
+            self.begin(cmd, under.view, under.area, None, vp);
             if set_scissor(&self.device, cmd, cut(top.area, g.scissor)) {
                 let p = self.pipelines.get(Kind::Group(g.blend))?;
                 self.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, p);
@@ -1390,7 +1493,11 @@ impl Gpu {
     }
 
     fn poll_shaders(&mut self, at: usize) {
-        let old = self.pipelines.poll();
+        let (news, old) = self.pipelines.poll();
+        if news {
+            self.now += 1;
+            self.programs_since = self.now;
+        }
         // The frame before may still use them; `at` comes round again after that one.
         self.frames[at].old_pipelines.extend(old);
     }
@@ -1403,8 +1510,8 @@ impl Gpu {
             if let Some(c) = &mut t.composed {
                 return c.free(self);
             }
-            if let Some(i) = t.alone.take() {
-                return self.free_image(&i);
+            if !t.alone.is_empty() {
+                return t.alone.drain(..).for_each(|i| self.free_image(&i));
             }
             for (_, v, s) in t.images.drain(..) {
                 self.device.destroy_image_view(v, None);
@@ -1447,7 +1554,11 @@ impl Renderer for Gpu {
         Ok(true)
     }
     fn upload(&mut self, c: &Content) -> R<ContentId> {
-        let stored = self.store(c)?;
+        self.now += 1;
+        let mut stored = self.store(c)?;
+        if c.changing {
+            stored.boxes = [c.shapes.iter().map(|s| shapes_and_glyphs(&[*s], &[])).collect(), c.glyphs.iter().map(|g| shapes_and_glyphs(&[], &[*g])).collect()];
+        }
         let id = self.free_contents.pop().unwrap_or_else(|| {
             self.contents.push(None);
             self.contents.len() as u32 - 1
@@ -1477,6 +1588,17 @@ impl Renderer for Gpu {
     }
     fn patch(&mut self, c: ContentId, p: Box<Patch>) -> R<()> {
         let p: Arc<Patch> = p.into();
+        self.now += 1;
+        if let Some(s) = &mut self.contents[c.0 as usize] {
+            if s.since < self.last_part {
+                (s.news, s.before) = (NOTHING, s.since); // a frame has shown what came before
+            }
+            s.since = self.now;
+            let (news, [shapes, glyphs]) = (&mut s.news, &mut s.boxes);
+            let mut note = |old: &mut Area, new: Area| *news = damage::join(*news, damage::join(std::mem::replace(old, new), new));
+            Patch::pieces(&p.shapes_at, &p.shapes, |i, v| shapes[i..].iter_mut().zip(v).for_each(|(b, s)| note(b, shapes_and_glyphs(&[*s], &[]))));
+            Patch::pieces(&p.glyphs_at, &p.glyphs, |i, v| glyphs[i..].iter_mut().zip(v).for_each(|(b, g)| note(b, shapes_and_glyphs(&[], &[*g]))));
+        }
         for at in 0..FRAMES {
             self.patches[at].push((c.0, p.clone()));
             // A window that is not shown draws no frames that would take them.
@@ -1503,6 +1625,8 @@ impl Renderer for Gpu {
         Ok(())
     }
     fn drop_texture(&mut self, id: TextureId) {
+        self.now += 1;
+        self.textures_since = self.now;
         let i = (self.at + FRAMES - 1) % FRAMES;
         let (old, block) = self.textures.remove(id);
         self.frames[i].old_textures.extend(old);
@@ -1530,7 +1654,7 @@ impl Renderer for Gpu {
     }
     fn read(&mut self, id: WindowId) -> Option<(u32, u32, Vec<u8>)> {
         let t = self.targets.remove(&id)?;
-        let px = t.alone.is_some().then(|| self.read_back(&t).ok()).flatten();
+        let px = (!t.alone.is_empty()).then(|| self.read_back(&t).ok()).flatten();
         let size = t.extent;
         self.targets.insert(id, t);
         px.map(|px| (size.width, size.height, px))
@@ -1603,7 +1727,7 @@ fn barrier_part(d: &ash::Device, cmd: vk::CommandBuffer, image: vk::Image, from:
         L::TRANSFER_SRC_OPTIMAL => (S::ALL_TRANSFER, A::TRANSFER_READ),
         // The first use of a screen image waits for the same stage as the acquire semaphore;
         // blur images may still be read by the panel drawn before.
-        L::UNDEFINED if src => (S::COLOR_ATTACHMENT_OUTPUT | S::FRAGMENT_SHADER, A::NONE),
+        L::UNDEFINED | L::PRESENT_SRC_KHR if src => (S::COLOR_ATTACHMENT_OUTPUT | S::FRAGMENT_SHADER, A::NONE),
         _ => (S::NONE, A::NONE),
     };
     let ((ss, sa), (ds, da)) = (access(from, true), access(to, false));
@@ -1699,6 +1823,61 @@ mod tests {
             }
             println!("{n} panels, {}: {best:.1} us of CPU time a frame, {:.0} us on the GPU", if apart > 0.0 { "each over the last" } else { "each on its own" }, gpu.gpu_time * 1e6);
         }
+    }
+
+    /// Pictures of which only a part is drawn again have to be like those drawn from nothing.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_part_looks_like_the_whole() {
+        use crate::render::fuzz::*;
+        let (mut gpu, [a, b]) = (Gpu::new().unwrap(), [WindowId(0), WindowId(1)]);
+        let (mut parts, mut frames) = (0, 0);
+        for seed in rounds(60) {
+            let _round = Round(seed);
+            let (w, h) = [(300, 200), (513, 129), (64, 700)][seed as usize % 3];
+            let mut m = Maker { dice: Dice(seed), size: [w as f32, h as f32], wild: false, shaders: if seed % 4 == 0 { shaders(&mut gpu) } else { vec![] }, textures: vec![], stored: vec![] };
+            [a, b].iter().for_each(|id| gpu.attach(*id, RawWindow::Headless, w, h).unwrap());
+            gpu.atlas(vec![AtlasUpload { x: 0, y: 0, w: ATLAS_SIZE, h: ATLAS_SIZE, rgba: vec![0; (ATLAS_SIZE * ATLAS_SIZE * 4) as usize] }]);
+            (0..5).for_each(|_| change(&mut m, &mut gpu));
+            while gpu.busy() {
+                gpu.draw(a, &Frame::default(), &mut || ()).unwrap();
+            }
+            let mut f = m.frame();
+            let first = f.clone();
+            for step in 0..14 {
+                match m.dice.below(5) {
+                    0 => if let Some(less) = Some(smaller(&f)).filter(|s| !s.is_empty()) { f = less[m.dice.below(less.len())].clone() },
+                    1 | 2 if !f.layers.is_empty() => {
+                        let i = m.dice.below(f.layers.len());
+                        f.layers[i].t[0] += m.dice.from(-9.0, 9.0);
+                    }
+                    3 if !m.stored.is_empty() => {
+                        let i = m.dice.below(m.stored.len());
+                        if m.stored[i].1.changing {
+                            let p = m.patch(&m.stored[i].1.clone());
+                            p.apply(&mut m.stored[i].1);
+                            gpu.patch(m.stored[i].0, Box::new(p)).unwrap();
+                        }
+                    }
+                    _ => f = first.clone(),
+                }
+                m.place(&mut f);
+                gpu.targets.get_mut(&b).unwrap().old.fill(None);
+                let [x, y] = [a, b].map(|id| {
+                    gpu.draw(id, &f, &mut || ()).unwrap();
+                    gpu.read(id).unwrap().2
+                });
+                (frames, parts) = (frames + 1, parts + gpu.targets[&a].was_part as usize);
+                let most = x.iter().zip(&y).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+                let n = x.iter().zip(&y).filter(|(a, b)| a != b).count();
+                assert!(most <= 2, "round {seed}, step {step}: {n} values differ by up to {most}: {:?}", f.draws);
+            }
+            m.stored.drain(..).for_each(|s| gpu.release(s.0));
+            m.textures.drain(..).for_each(|t| gpu.drop_texture(t));
+            [a, b].iter().for_each(|id| gpu.detach(*id));
+        }
+        println!("{parts} of {frames} frames were drawn in part");
+        assert!(parts > frames / 5);
     }
 
     /// Draws random frames with the GPU and the CPU, which have to agree. Needs a GPU, or Mesa's lavapipe:
