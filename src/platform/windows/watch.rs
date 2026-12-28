@@ -56,7 +56,7 @@ pub(crate) fn watch(folder: &Path, on: &Watching, tell: &mut dyn FnMut(Vec<PathB
                 lost |= n == 0;
                 let words: &[u16] = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast(), n as usize / 2) };
                 let mut at = 0;
-                while n > 0 {
+                while !words.is_empty() {
                     // Next entry, action, length of the name in bytes, the name.
                     let long = |i: usize| words[at + i] as usize | (words[at + i + 1] as usize) << 16;
                     let name = PathBuf::from(std::ffi::OsString::from_wide(&words[at + 6..at + 6 + long(4) / 2]));

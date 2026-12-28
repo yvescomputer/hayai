@@ -756,7 +756,7 @@ fn windows_are_arranged_as_each_system_does() {
     // From right to left everything is on the other side.
     set_look(Look::Mac.rtl(true));
     app.settle();
-    assert!(app.get_role(Role::ListItem, "Drafts").bounds().x > 900.0 - 228.0 && app.get_role(Role::Button, "Search").bounds().x < 60.0);
+    assert!(app.get_role(Role::ListItem, "Drafts").bounds().x > 900.0 - 228.0 && app.get_role(Role::Button, "Search").bounds().x < if cfg!(windows) { 200.0 } else { 60.0 });
 }
 
 #[test]

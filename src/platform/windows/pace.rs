@@ -116,7 +116,7 @@ impl Blank {
         let wait = unsafe { GetProcAddress(GetModuleHandleW(w!("gdi32.dll")), s!("D3DKMTWaitForVerticalBlankEvent")) };
         let source = match wait {
             Some(f) if unsafe { D3DKMTOpenAdapterFromGdiDisplayName(&mut open) } == 0 => {
-                Source::Driver { wait: unsafe { std::mem::transmute::<_, WaitForBlank>(f) }, adapter: open.hAdapter, output: open.VidPnSourceId }
+                Source::Driver { wait: unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, WaitForBlank>(f) }, adapter: open.hAdapter, output: open.VidPnSourceId }
             }
             _ => Source::Desktop,
         };
