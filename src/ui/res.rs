@@ -77,6 +77,17 @@ impl Sheet {
     pub fn lost(&self) -> bool {
         self.made.iter().any(|m| m.0.lost())
     }
+    /// Updates the solid tint of command `n` in place so a colour change keeps its cached texture.
+    pub fn recolor(&mut self, n: usize, color: u32) {
+        for (_, of) in &mut self.made {
+            if let Ok(i) = of.binary_search_by_key(&n, |m| m.0) {
+                if of[i].1.fill_kind == 0 {
+                    of[i].1.tint = color;
+                    return;
+                }
+            }
+        }
+    }
 }
 
 /// Up to this many pixels a side, masks that stay go into the glyph atlas.

@@ -253,25 +253,81 @@ struct Cell {
     area: f32,
 }
 
-/// Turns curves into short lines and remembers them.
+#[derive(Clone, Copy, Default)]
+struct RowCell {
+    x: i32,
+    cover: f32,
+    area: f32,
+}
+
+/// Up to this many pixels (e.g. icons and small paths), a dense scanline accumulator fits in L1/L2 cache
+/// and avoids cell sorting. Larger masks use sparse row buckets so empty space is skipped.
+const DENSE_MAX: usize = 16_384;
+
 #[derive(Default)]
-struct Lines {
-    all: Vec<[f32; 4]>,
+struct Scratch {
+    moved: Vec<Command>,
+    stroked: Vec<Command>,
+    lines: Vec<[f32; 4]>,
+    acc: Vec<f32>,
+    cells: Vec<Cell>,
+    starts: Vec<u32>,
+    next: Vec<u32>,
+    sorted: Vec<RowCell>,
+}
+
+impl Scratch {
+    fn trim(&mut self) {
+        if self.acc.capacity() > 32_768 {
+            self.acc = Vec::new();
+        }
+        if self.cells.capacity() > 16_384 {
+            self.cells = Vec::new();
+        }
+        if self.sorted.capacity() > 16_384 {
+            self.sorted = Vec::new();
+        }
+        if self.lines.capacity() > 16_384 {
+            self.lines = Vec::new();
+        }
+    }
+}
+
+thread_local!(static SCRATCH: std::cell::Cell<Scratch> = std::cell::Cell::default());
+
+fn with_scratch<R>(f: impl FnOnce(&mut Scratch) -> R) -> R {
+    let mut s = SCRATCH.with(std::cell::Cell::take);
+    let r = f(&mut s);
+    s.trim();
+    SCRATCH.with(|c| c.set(s));
+    r
+}
+
+/// Turns curves into short lines into a reusable buffer.
+struct Lines<'a> {
+    all: &'a mut Vec<[f32; 4]>,
     first: Vector,
     at: Vector,
 }
 
-impl Lines {
+impl<'a> Lines<'a> {
+    fn new(all: &'a mut Vec<[f32; 4]>) -> Self {
+        all.clear();
+        Lines { all, first: Vector::ZERO, at: Vector::ZERO }
+    }
+    #[inline]
     fn line(&mut self, to: Vector) {
         self.all.push([self.at.x, self.at.y, to.x, to.y]);
         self.at = to;
     }
+    #[inline]
     fn end(&mut self) {
         if self.at != self.first {
             self.line(self.first);
         }
     }
     /// How many lines keep a curve closer than a fiftieth of a pixel: `bend` is its largest second difference.
+    #[inline]
     fn steps(bend: f32, k: f32) -> i32 {
         (bend * k / 0.02).sqrt().ceil().clamp(1.0, 200.0) as i32
     }
@@ -285,9 +341,11 @@ impl Lines {
                 Command::LineTo(p) => self.line(p),
                 Command::QuadTo(b, c) => {
                     let a = self.at;
-                    let n = Self::steps((a - b * 2.0 + c).length(), 0.25);
+                    let d = a - b * 2.0 + c;
+                    let n = Self::steps((d.x * d.x + d.y * d.y).sqrt(), 0.25);
+                    let nf = n as f32;
                     for i in 1..n {
-                        let t = i as f32 / n as f32;
+                        let t = i as f32 / nf;
                         let u = 1.0 - t;
                         self.line(a * (u * u) + b * (2.0 * u * t) + c * (t * t));
                     }
@@ -295,11 +353,15 @@ impl Lines {
                 }
                 Command::CurveTo(b, c, d) => {
                     let a = self.at;
-                    let n = Self::steps((a - b * 2.0 + c).length().max((b - c * 2.0 + d).length()), 0.75);
+                    let d1 = a - b * 2.0 + c;
+                    let d2 = b - c * 2.0 + d;
+                    let n = Self::steps((d1.x * d1.x + d1.y * d1.y).max(d2.x * d2.x + d2.y * d2.y).sqrt(), 0.75);
+                    let nf = n as f32;
                     for i in 1..n {
-                        let t = i as f32 / n as f32;
+                        let t = i as f32 / nf;
                         let u = 1.0 - t;
-                        self.line(a * (u * u * u) + b * (3.0 * u * u * t) + c * (3.0 * u * t * t) + d * (t * t * t));
+                        let (u2, t2) = (u * u, t * t);
+                        self.line(a * (u2 * u) + b * (3.0 * u2 * t) + c * (3.0 * u * t2) + d * (t2 * t));
                     }
                     self.line(d);
                 }
@@ -310,20 +372,26 @@ impl Lines {
     }
 }
 
-/// Where everything ends up on screen, or None if some of it is nowhere.
-fn place(path: &Path, scale: f32, at: (f32, f32)) -> Option<Vec<Command>> {
+/// Where everything ends up on screen, or false if some of it is nowhere.
+fn place_into(path: &Path, scale: f32, at: (f32, f32), out: &mut Vec<Command>) -> bool {
+    out.clear();
+    out.reserve(path.cmds.len());
     // Nobody can see that far, and numbers above this get too coarse.
     let on = |p: Vector| {
         let v = p * scale + Vector::new(at.0, at.1);
         (v.x.is_finite() && v.y.is_finite()).then(|| Vector::new(v.x.clamp(-1e7, 1e7), v.y.clamp(-1e7, 1e7)))
     };
-    path.cmds.iter().map(|c| Some(match *c {
-        Command::MoveTo(a) => Command::MoveTo(on(a)?),
-        Command::LineTo(a) => Command::LineTo(on(a)?),
-        Command::QuadTo(a, b) => Command::QuadTo(on(a)?, on(b)?),
-        Command::CurveTo(a, b, c) => Command::CurveTo(on(a)?, on(b)?, on(c)?),
-        Command::Close => Command::Close,
-    })).collect()
+    for c in &path.cmds {
+        let mapped = match *c {
+            Command::MoveTo(a) => match on(a) { Some(v) => Command::MoveTo(v), None => return false },
+            Command::LineTo(a) => match on(a) { Some(v) => Command::LineTo(v), None => return false },
+            Command::QuadTo(a, b) => match (on(a), on(b)) { (Some(a), Some(b)) => Command::QuadTo(a, b), _ => return false },
+            Command::CurveTo(a, b, c) => match (on(a), on(b), on(c)) { (Some(a), Some(b), Some(c)) => Command::CurveTo(a, b, c), _ => return false },
+            Command::Close => Command::Close,
+        };
+        out.push(mapped);
+    }
+    true
 }
 
 /// About how long it is, never less.
@@ -341,7 +409,8 @@ fn length(cmds: &[Command]) -> f32 {
             Command::Close => [first; 3],
         };
         for p in points {
-            sum += (*p - at).length();
+            let d = *p - at;
+            sum += (d.x * d.x + d.y * d.y).sqrt();
             at = *p;
         }
     }
@@ -350,39 +419,70 @@ fn length(cmds: &[Command]) -> f32 {
 
 /// The mask of a path, scaled by `scale` and moved by `at` (physical pixels), cut off at `limit` (x0 y0 x1 y1).
 pub(crate) fn mask(path: &Path, stroke: Option<&Stroke>, scale: f32, at: (f32, f32), limit: [i32; 4]) -> Option<Mask> {
-    let mut moved = place(path, scale, at)?;
-    let mut lines = Lines::default();
-    if let Some(s) = stroke {
-        // Thinner than a pixel it would look dotted: draw one pixel wide and paler instead.
-        let mut style = zeno::Stroke::new((s.width * scale).max(1.0));
-        let dash: Vec<f32> = s.dash.iter().map(|d| (d * scale).max(0.0)).collect();
-        style.join(s.join).cap(s.cap).miter_limit(s.miter_limit);
-        // Too fine or too many to be seen: a solid line.
-        let (one, whole) = (dash.iter().sum::<f32>(), length(&moved));
-        if one > 0.1 && whole / one < 50_000.0 {
-            // Counted from the start of the pattern, as going there step by step takes long.
-            style.dash(&dash, (s.dash_offset * scale).rem_euclid(one * 2.0));
+    with_scratch(|sc| {
+        if !place_into(path, scale, at, &mut sc.moved) {
+            return None;
         }
-        // Many icons draw a dot as a line of hardly any length with round ends. Too short for the stroker when small.
-        for i in 1..moved.len() {
-            if let (Command::MoveTo(a), Command::LineTo(b), None | Some(Command::MoveTo(_))) = (moved[i - 1], moved[i], moved.get(i + 1)) {
-                if (a.x - b.x).abs().max((a.y - b.y).abs()) < 0.05 {
-                    moved[i] = Command::LineTo(zeno::Point::new(a.x + 0.05, a.y));
+        let mut lines = Lines::new(&mut sc.lines);
+        if let Some(s) = stroke {
+            // Thinner than a pixel it would look dotted: draw one pixel wide and paler instead.
+            let mut style = zeno::Stroke::new((s.width * scale).max(1.0));
+            let dash: Vec<f32>;
+            style.join(s.join).cap(s.cap).miter_limit(s.miter_limit);
+            if !s.dash.is_empty() {
+                dash = s.dash.iter().map(|d| (d * scale).max(0.0)).collect();
+                // Too fine or too many to be seen: a solid line.
+                let one: f32 = dash.iter().sum();
+                if one > 0.1 && length(&sc.moved) / one < 50_000.0 {
+                    // Counted from the start of the pattern, as going there step by step takes long.
+                    style.dash(&dash, (s.dash_offset * scale).rem_euclid(one * 2.0));
                 }
             }
+            // Many icons draw a dot as a line of hardly any length with round ends. Too short for the stroker when small.
+            for i in 1..sc.moved.len() {
+                if let (Command::MoveTo(a), Command::LineTo(b), None | Some(Command::MoveTo(_))) = (sc.moved[i - 1], sc.moved[i], sc.moved.get(i + 1)) {
+                    if (a.x - b.x).abs().max((a.y - b.y).abs()) < 0.05 {
+                        sc.moved[i] = Command::LineTo(zeno::Point::new(a.x + 0.05, a.y));
+                    }
+                }
+            }
+            sc.stroked.clear();
+            sc.stroked.reserve(sc.moved.len() * 5);
+            zeno::apply(&sc.moved, style, None, &mut sc.stroked);
+            lines.add(&sc.stroked);
+        } else {
+            lines.add(&sc.moved);
         }
-        let mut out: Vec<Command> = Vec::with_capacity(moved.len() * 5);
-        zeno::apply(&moved, style, None, &mut out);
-        lines.add(&out);
-    } else {
-        lines.add(&moved);
-    }
-    let pale = stroke.map_or(1.0, |s| (s.width * scale).clamp(0.0, 1.0));
-    raster(&lines.all, path.even_odd && stroke.is_none(), pale, limit)
+        let pale = stroke.map_or(1.0, |s| (s.width * scale).clamp(0.0, 1.0));
+        raster(&sc.lines, path.even_odd && stroke.is_none(), pale, limit, &mut sc.acc, &mut sc.cells, &mut sc.starts, &mut sc.next, &mut sc.sorted)
+    })
 }
 
-/// Exact area coverage. Edges leave cells behind, which are then summed up along each row.
-fn raster(lines: &[[f32; 4]], even_odd: bool, strength: f32, limit: [i32; 4]) -> Option<Mask> {
+#[inline]
+fn shade_pixel(v: f32, even_odd: bool, strength: f32) -> u8 {
+    let v = v.abs();
+    let v = if even_odd {
+        let v = v % 2.0;
+        if v > 1.0 { 2.0 - v } else { v }
+    } else {
+        v.min(1.0)
+    };
+    (v * strength * 255.0 + 0.5) as u8
+}
+
+/// Exact area coverage. Uses a dense scanline accumulator for small masks and sparse sorted cells for large ones.
+#[allow(clippy::too_many_arguments)]
+fn raster(
+    lines: &[[f32; 4]],
+    even_odd: bool,
+    strength: f32,
+    limit: [i32; 4],
+    acc: &mut Vec<f32>,
+    cells: &mut Vec<Cell>,
+    starts: &mut Vec<u32>,
+    next: &mut Vec<u32>,
+    sorted: &mut Vec<RowCell>,
+) -> Option<Mask> {
     let b = lines.iter().filter(|l| l.iter().all(|v| v.is_finite())).fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, l| {
         [b[0].min(l[0]).min(l[2]), b[1].min(l[1]).min(l[3]), b[2].max(l[0]).max(l[2]), b[3].max(l[1]).max(l[3])]
     });
@@ -393,9 +493,112 @@ fn raster(lines: &[[f32; 4]], even_odd: bool, strength: f32, limit: [i32; 4]) ->
     }
     let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
     let (right, bottom) = (w as f32, h as f32);
-    let mut cells: Vec<Cell> = Vec::with_capacity(lines.len() * 4);
+    let (fx0, fy0) = (x0 as f32, y0 as f32);
+    if w * h <= DENSE_MAX {
+        let wide = w + 1;
+        acc.clear();
+        acc.resize(wide * h, 0.0);
+        for l in lines {
+            let [mut ax, mut ay, mut bx, mut by] = [l[0] - fx0, l[1] - fy0, l[2] - fx0, l[3] - fy0];
+            let mut dir = 1.0;
+            if ay > by {
+                (ax, ay, bx, by, dir) = (bx, by, ax, ay, -1.0);
+            }
+            if !(ay < by && by > 0.0 && ay < bottom && ax.is_finite() && bx.is_finite()) {
+                continue;
+            }
+            let k = (bx - ax) / (by - ay);
+            let (mut y, end) = (ay.max(0.0), by.min(bottom));
+            let mut x = ax + (y - ay) * k;
+            while y < end {
+                let row_i = y as usize;
+                if row_i >= h {
+                    break;
+                }
+                let ny = (row_i as f32 + 1.0).min(end);
+                let nx = if ny == by { bx } else { ax + (ny - ay) * k };
+                let row = &mut acc[row_i * wide..row_i * wide + wide];
+                // Left of the box still counts for everything to its right.
+                let (left, end_x) = (x.min(nx), x.max(nx));
+                let (from, to) = (left.clamp(0.0, right), end_x.clamp(0.0, right));
+                let mut dy = (ny - y) * dir;
+                if left < 0.0 && end_x > 0.0 || left < right && end_x > right {
+                    let per = dy / (end_x - left);
+                    let before = (from - left) * per;
+                    row[0] += before;
+                    dy = (to - from) * per;
+                }
+                let (i, j) = (from as usize, to as usize);
+                if i == j || to - from < 1e-4 {
+                    if i < w {
+                        let area = dy * (1.0 - (from + to) * 0.5 + i as f32);
+                        row[i] += area;
+                        row[i + 1] += dy - area;
+                    }
+                } else {
+                    let per = dy / (to - from);
+                    let mut p = from;
+                    let end_c = j.min(w - 1);
+                    for c in i..=end_c {
+                        let q = (c as f32 + 1.0).min(to);
+                        let d = (q - p) * per;
+                        let area = d * (1.0 - (p + q) * 0.5 + c as f32);
+                        row[c] += area;
+                        row[c + 1] += d - area;
+                        p = q;
+                    }
+                }
+                (x, y) = (nx, ny);
+            }
+        }
+        let mut data = vec![0u8; w * h];
+        for (y, out) in data.chunks_exact_mut(w).enumerate() {
+            let row = &acc[y * wide..y * wide + w];
+            let mut sum = 0.0f32;
+            if !even_odd && strength == 1.0 {
+                for (o, &delta) in out.iter_mut().zip(row) {
+                    sum += delta;
+                    *o = (sum.abs().min(1.0) * 255.0 + 0.5) as u8;
+                }
+            } else {
+                for (o, &delta) in out.iter_mut().zip(row) {
+                    sum += delta;
+                    *o = shade_pixel(sum, even_odd, strength);
+                }
+            }
+        }
+        return Some(Mask { x: x0, y: y0, w: w as u32, h: h as u32, data });
+    }
+    raster_sparse(lines, even_odd, strength, limit, cells, starts, next, sorted)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn raster_sparse(
+    lines: &[[f32; 4]],
+    even_odd: bool,
+    strength: f32,
+    limit: [i32; 4],
+    cells: &mut Vec<Cell>,
+    starts: &mut Vec<u32>,
+    next: &mut Vec<u32>,
+    sorted: &mut Vec<RowCell>,
+) -> Option<Mask> {
+    let b = lines.iter().filter(|l| l.iter().all(|v| v.is_finite())).fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, l| {
+        [b[0].min(l[0]).min(l[2]), b[1].min(l[1]).min(l[3]), b[2].max(l[0]).max(l[2]), b[3].max(l[1]).max(l[3])]
+    });
+    let (x0, y0) = ((b[0].floor() as i32).max(limit[0]), (b[1].floor() as i32).max(limit[1]));
+    let (x1, y1) = ((b[2].ceil() as i32).min(limit[2]), (b[3].ceil() as i32).min(limit[3]));
+    if x0 >= x1 || y0 >= y1 {
+        return None;
+    }
+    let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
+    let wi = w as i32;
+    let (right, bottom) = (w as f32, h as f32);
+    let (fx0, fy0) = (x0 as f32, y0 as f32);
+    cells.clear();
+    cells.reserve(lines.len() * 4);
     for l in lines {
-        let [mut ax, mut ay, mut bx, mut by] = [l[0] - x0 as f32, l[1] - y0 as f32, l[2] - x0 as f32, l[3] - y0 as f32];
+        let [mut ax, mut ay, mut bx, mut by] = [l[0] - fx0, l[1] - fy0, l[2] - fx0, l[3] - fy0];
         let mut dir = 1.0;
         if ay > by {
             (ax, ay, bx, by, dir) = (bx, by, ax, ay, -1.0);
@@ -422,11 +625,14 @@ fn raster(lines: &[[f32; 4]], even_odd: bool, strength: f32, limit: [i32; 4]) ->
             }
             let (i, j) = (from as i32, to as i32);
             if i == j || to - from < 1e-4 {
-                cells.push(Cell { y: row, x: i, cover: dy, area: dy * (1.0 - (from + to) * 0.5 + i as f32) });
+                if i < wi {
+                    cells.push(Cell { y: row, x: i, cover: dy, area: dy * (1.0 - (from + to) * 0.5 + i as f32) });
+                }
             } else {
                 let per = dy / (to - from);
                 let mut p = from;
-                for c in i..=j {
+                let end_c = j.min(wi - 1);
+                for c in i..=end_c {
                     let q = (c as f32 + 1.0).min(to);
                     let d = (q - p) * per;
                     cells.push(Cell { y: row, x: c, cover: d, area: d * (1.0 - (p + q) * 0.5 + c as f32) });
@@ -436,56 +642,119 @@ fn raster(lines: &[[f32; 4]], even_odd: bool, strength: f32, limit: [i32; 4]) ->
             (x, y) = (nx, ny);
         }
     }
-    // Sorted by row, then within each row.
-    let mut starts = vec![0u32; h + 1];
-    cells.iter().for_each(|c| starts[c.y as usize + 1] += 1);
+    // Bucket cells directly into contiguous row slices so scanning needs no indirect lookups.
+    starts.clear();
+    starts.resize(h + 1, 0);
+    for c in cells.iter() {
+        starts[c.y as usize + 1] += 1;
+    }
     for i in 0..h {
         starts[i + 1] += starts[i];
     }
-    let (mut next, mut order) = (starts.clone(), vec![(0i32, 0u32); cells.len()]);
-    for (i, c) in cells.iter().enumerate() {
+    next.clear();
+    next.extend_from_slice(starts);
+    sorted.clear();
+    sorted.resize(cells.len(), RowCell::default());
+    for c in cells.iter() {
         let at = &mut next[c.y as usize];
-        order[*at as usize] = (c.x, i as u32);
+        sorted[*at as usize] = RowCell { x: c.x, cover: c.cover, area: c.area };
         *at += 1;
     }
-    let shade = |v: f32| {
-        let v = v.abs();
-        let v = if even_odd {
-            let v = v % 2.0;
-            if v > 1.0 { 2.0 - v } else { v }
-        } else {
-            v.min(1.0)
-        };
-        (v * strength * 255.0 + 0.5) as u8
-    };
     let mut data = vec![0u8; w * h];
     for (y, out) in data.chunks_exact_mut(w).enumerate() {
-        let row = &mut order[starts[y] as usize..starts[y + 1] as usize];
-        row.sort_unstable();
+        let row = &mut sorted[starts[y] as usize..starts[y + 1] as usize];
+        if row.is_empty() {
+            continue;
+        }
+        if row.len() == 2 {
+            if row[0].x > row[1].x {
+                row.swap(0, 1);
+            }
+        } else if row.len() <= 16 {
+            for i in 1..row.len() {
+                let key = row[i];
+                let mut j = i;
+                while j > 0 && row[j - 1].x > key.x {
+                    row[j] = row[j - 1];
+                    j -= 1;
+                }
+                row[j] = key;
+            }
+        } else {
+            row.sort_unstable_by_key(|c| c.x);
+        }
         let (mut sum, mut x, mut k) = (0.0f32, 0, 0);
         while k < row.len() {
-            let at = row[k].0;
-            if at as usize > x {
-                let v = shade(sum);
+            let at = row[k].x as usize;
+            if at > x {
+                let v = shade_pixel(sum, even_odd, strength);
                 if v > 0 {
-                    out[x..(at as usize).min(w)].fill(v);
+                    out[x..at.min(w)].fill(v);
                 }
             }
-            let (mut cover, mut area) = (0.0, 0.0);
-            while k < row.len() && row[k].0 == at {
-                let c = &cells[row[k].1 as usize];
-                (cover, area, k) = (cover + c.cover, area + c.area, k + 1);
+            let mut cover = row[k].cover;
+            let mut area = row[k].area;
+            k += 1;
+            while k < row.len() && row[k].x as usize == at {
+                cover += row[k].cover;
+                area += row[k].area;
+                k += 1;
             }
-            if (at as usize) < w {
-                out[at as usize] = shade(sum + area);
+            if at < w {
+                out[at] = shade_pixel(sum + area, even_odd, strength);
             }
             sum += cover;
-            x = at as usize + 1;
+            x = at + 1;
         }
-        let v = shade(sum);
+        let v = shade_pixel(sum, even_odd, strength);
         if v > 0 && x < w {
             out[x..].fill(v);
         }
     }
     Some(Mask { x: x0, y: y0, w: w as u32, h: h as u32, data })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dense_and_sparse_rasterizers_agree() {
+        let shapes = [
+            (Path::new().circle(30.3, 25.7, 22.4), None),
+            (Path::new().rect(1.25, 2.5, 13.5, 11.25).rect(4.0, 5.0, 6.0, 5.0).even_odd(), None),
+            (Path::curve(&[(2.0, 40.0), (20.0, 5.0), (45.0, 45.0), (70.0, 10.0)]), Some(Stroke::new(3.5).dash(&[6.0, 4.0], 1.5))),
+            (Path::new().circle(50.0, 50.0, 40.0), None),
+        ];
+        let limits = [[-100, -100, 200, 200], [20, 10, 60, 75]];
+        for (p, s) in &shapes {
+            for limit in limits {
+                let dense = mask(p, s.as_ref(), 1.5, (0.3, 0.7), limit).unwrap();
+                // Run the sparse cell path on the exact same flattened lines.
+                let sparse = with_scratch(|sc| {
+                    assert!(place_into(p, 1.5, (0.3, 0.7), &mut sc.moved));
+                    let mut lines = Lines::new(&mut sc.lines);
+                    if let Some(st) = s {
+                        let mut style = zeno::Stroke::new((st.width * 1.5).max(1.0));
+                        style.join(st.join).cap(st.cap).miter_limit(st.miter_limit);
+                        let dash: Vec<f32> = st.dash.iter().map(|d| (d * 1.5).max(0.0)).collect();
+                        let one: f32 = dash.iter().sum();
+                        if one > 0.1 {
+                            style.dash(&dash, (st.dash_offset * 1.5).rem_euclid(one * 2.0));
+                        }
+                        sc.stroked.clear();
+                        zeno::apply(&sc.moved, style, None, &mut sc.stroked);
+                        lines.add(&sc.stroked);
+                    } else {
+                        lines.add(&sc.moved);
+                    }
+                    let pale = s.as_ref().map_or(1.0, |s| (s.width * 1.5).clamp(0.0, 1.0));
+                    raster_sparse(&sc.lines, p.even_odd && s.is_none(), pale, limit, &mut sc.cells, &mut sc.starts, &mut sc.next, &mut sc.sorted).unwrap()
+                });
+                assert_eq!((dense.x, dense.y, dense.w, dense.h), (sparse.x, sparse.y, sparse.w, sparse.h));
+                let max_diff = dense.data.iter().zip(&sparse.data).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+                assert!(max_diff <= 1, "max pixel diff {max_diff}");
+            }
+        }
+    }
 }

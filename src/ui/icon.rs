@@ -172,6 +172,10 @@ fn numbers(s: &str) -> Vec<f32> {
     s.split(|c: char| c == ',' || c.is_whitespace()).filter_map(|v| v.trim().trim_end_matches("px").parse().ok()).filter(|v: &f32| v.is_finite()).collect()
 }
 
+fn first_number(s: &str) -> Option<f32> {
+    s.split(|c: char| c == ',' || c.is_whitespace()).find_map(|v| v.trim().trim_end_matches("px").parse::<f32>().ok().filter(|v| v.is_finite()))
+}
+
 fn transform(s: &str) -> [f32; 6] {
     let mut all = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
     for part in s.split(')') {
@@ -237,7 +241,7 @@ fn tags(s: &str) -> impl Iterator<Item = (&str, &str, bool, bool)> {
 fn view(attrs: &[(&str, &str)]) -> Option<[f32; 4]> {
     let get = |n: &str| attrs.iter().find(|a| a.0 == n).map(|a| a.1);
     let v = get("viewBox").map(numbers).filter(|v| v.len() == 4);
-    let v = v.or_else(|| Some(vec![0.0, 0.0, numbers(get("width")?).first().copied()?, numbers(get("height")?).first().copied()?]))?;
+    let v = v.or_else(|| Some(vec![0.0, 0.0, first_number(get("width")?)?, first_number(get("height")?)?]))?;
     (v[2] > 0.0 && v[3] > 0.0).then(|| [v[0], v[1], v[2], v[3]])
 }
 
@@ -246,7 +250,7 @@ fn view(attrs: &[(&str, &str)]) -> Option<[f32; 4]> {
 pub(crate) fn svg_size(s: &str) -> Option<(u32, u32)> {
     let (_, a, ..) = tags(s).find(|t| t.0 == "svg")?;
     let a = attributes(a);
-    let own = |n: &str| a.iter().find(|a| a.0 == n).filter(|a| !a.1.ends_with(|c: char| c == '%' || c == 'm' || c == 't')).and_then(|a| numbers(a.1).first().copied());
+    let own = |n: &str| a.iter().find(|a| a.0 == n).filter(|a| !a.1.ends_with(|c: char| c == '%' || c == 'm' || c == 't')).and_then(|a| first_number(a.1));
     let v = view(&a)?;
     let (w, h) = match (own("width"), own("height")) {
         (Some(w), Some(h)) => (w, h),
@@ -277,19 +281,18 @@ fn parse(s: &str) -> Result<([f32; 4], Vec<Part>), String> {
             size = view(&a);
         }
         for &(k, v) in &a {
-            let n = || numbers(v).first().copied();
             match k {
                 "fill" => st.fill = v != "none" && v != "transparent",
                 "stroke" => st.line = v != "none" && v != "transparent",
                 "fill-rule" => st.even_odd = v == "evenodd",
-                "stroke-width" => st.stroke.width = n().unwrap_or(1.0),
-                "stroke-miterlimit" => st.stroke.miter_limit = n().unwrap_or(4.0),
+                "stroke-width" => st.stroke.width = first_number(v).unwrap_or(1.0),
+                "stroke-miterlimit" => st.stroke.miter_limit = first_number(v).unwrap_or(4.0),
                 "stroke-dasharray" => st.stroke.dash = numbers(v),
                 "stroke-linecap" => st.stroke.cap = match v { "round" => Cap::Round, "square" => Cap::Square, _ => Cap::Butt },
                 "stroke-linejoin" => st.stroke.join = match v { "round" => Join::Round, "bevel" => Join::Bevel, _ => Join::Miter },
-                "opacity" => st.strength *= n().unwrap_or(1.0),
-                "fill-opacity" => st.fill_strength = n().unwrap_or(1.0),
-                "stroke-opacity" => st.line_strength = n().unwrap_or(1.0),
+                "opacity" => st.strength *= first_number(v).unwrap_or(1.0),
+                "fill-opacity" => st.fill_strength = first_number(v).unwrap_or(1.0),
+                "stroke-opacity" => st.line_strength = first_number(v).unwrap_or(1.0),
                 "transform" => st.transform = times(st.transform, transform(v)),
                 "display" if v == "none" => st.hidden = true,
                 _ => {}
@@ -297,7 +300,7 @@ fn parse(s: &str) -> Result<([f32; 4], Vec<Part>), String> {
         }
         st.hidden |= matches!(name, "defs" | "clipPath" | "mask" | "symbol" | "pattern" | "title" | "style" | "metadata");
         let get = |n: &str| a.iter().find(|a| a.0 == n).map(|a| a.1);
-        let num = |n: &str| get(n).and_then(|v| numbers(v).first().copied()).unwrap_or(0.0);
+        let num = |n: &str| get(n).and_then(first_number).unwrap_or(0.0);
         let points = |close: bool| {
             let v = numbers(get("points").unwrap_or(""));
             let p = Path::lines(&v.chunks_exact(2).map(|p| (p[0], p[1])).collect::<Vec<_>>());
