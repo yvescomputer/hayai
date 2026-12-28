@@ -70,12 +70,17 @@ struct Link {
 
 #[inline]
 const fn is_inline_val<T>() -> bool {
-    size_of::<T>() <= INLINE_VAL && align_of::<T>() <= align_of::<u64>()
+    size_of::<T>() <= INLINE_VAL && align_of::<T>() <= align_of::<RawBuf<INLINE_VAL>>()
 }
 #[inline]
 const fn is_inline_fn<F>() -> bool {
-    size_of::<F>() <= INLINE_FN && align_of::<F>() <= align_of::<u64>()
+    size_of::<F>() <= INLINE_FN && align_of::<F>() <= align_of::<RawBuf<INLINE_FN>>()
 }
+
+/// 8-byte aligned raw byte storage that preserves uninitialized bytes and pointer provenance under Miri.
+#[repr(C, align(8))]
+#[derive(Clone, Copy)]
+struct RawBuf<const N: usize>([MaybeUninit<u8>; N]);
 
 /// One signal's value, stored in fixed-size heap pages so references stay valid while `Runtime` grows
 /// or is re-entered from `Signal::with` / `Signal::update`.
@@ -90,7 +95,7 @@ struct ValCell {
     borrow: Cell<i32>,
     /// Freed while borrowed: the last guard drops the value and returns `val_idx` to `free_vals`.
     dead: Cell<bool>,
-    data: UnsafeCell<[MaybeUninit<u64>; 4]>,
+    data: UnsafeCell<RawBuf<INLINE_VAL>>,
 }
 
 impl ValCell {
@@ -100,7 +105,7 @@ impl ValCell {
             drop: Cell::new(None),
             borrow: Cell::new(0),
             dead: Cell::new(false),
-            data: UnsafeCell::new([MaybeUninit::uninit(); 4]),
+            data: UnsafeCell::new(RawBuf([MaybeUninit::uninit(); INLINE_VAL])),
         }
     }
 
@@ -133,13 +138,13 @@ unsafe fn drop_boxed<T>(p: *mut u8) {
 
 /// A value moved out of a `ValCell` so its `Drop` runs outside the `RT` borrow.
 struct DeferredDrop {
-    raw: [MaybeUninit<u64>; 4],
+    raw: RawBuf<INLINE_VAL>,
     drop: unsafe fn(*mut u8),
 }
 impl Drop for DeferredDrop {
     fn drop(&mut self) {
         // SAFETY: `self.raw` holds the bitwise-moved value (inline or boxed pointer) matching `self.drop`.
-        unsafe { (self.drop)(self.raw.as_mut_ptr().cast()) };
+        unsafe { (self.drop)(self.raw.0.as_mut_ptr().cast()) };
     }
 }
 
@@ -252,7 +257,7 @@ struct FnVtable {
 /// Effect closure stored inline up to 24 bytes (align <= 8), boxed otherwise.
 struct InlineFn {
     vtable: &'static FnVtable,
-    data: [MaybeUninit<u64>; 3],
+    data: RawBuf<INLINE_FN>,
 }
 
 unsafe fn call_inline_fn<F: FnMut()>(p: *mut u8) {
@@ -267,7 +272,7 @@ unsafe fn call_boxed_fn<F: FnMut()>(p: *mut u8) {
 impl InlineFn {
     #[inline]
     fn new<F: FnMut() + 'static>(f: F) -> Self {
-        let mut data = [MaybeUninit::uninit(); 3];
+        let mut data = RawBuf([MaybeUninit::uninit(); INLINE_FN]);
         if is_inline_fn::<F>() {
             let vtable = const {
                 &FnVtable {
@@ -276,19 +281,19 @@ impl InlineFn {
                 }
             };
             // SAFETY: `data` is 8-byte aligned and 24 bytes wide, and `is_inline_fn::<F>()` checked fit.
-            unsafe { data.as_mut_ptr().cast::<F>().write(f) };
+            unsafe { data.0.as_mut_ptr().cast::<F>().write(f) };
             InlineFn { vtable, data }
         } else {
             let vtable = const { &FnVtable { call: call_boxed_fn::<F>, drop: Some(drop_boxed::<F>) } };
             // SAFETY: `data` is 8-byte aligned and at least pointer-sized.
-            unsafe { data.as_mut_ptr().cast::<*mut F>().write(Box::into_raw(Box::new(f))) };
+            unsafe { data.0.as_mut_ptr().cast::<*mut F>().write(Box::into_raw(Box::new(f))) };
             InlineFn { vtable, data }
         }
     }
     #[inline]
     fn call(&mut self) {
         // SAFETY: `self.data` holds a live value matching `self.vtable`.
-        unsafe { (self.vtable.call)(self.data.as_mut_ptr().cast()) };
+        unsafe { (self.vtable.call)(self.data.0.as_mut_ptr().cast()) };
     }
     #[inline]
     fn needs_drop(&self) -> bool {
@@ -300,7 +305,7 @@ impl Drop for InlineFn {
     fn drop(&mut self) {
         if let Some(drop_fn) = self.vtable.drop {
             // SAFETY: `self.data` holds a live value matching `self.vtable`.
-            unsafe { drop_fn(self.data.as_mut_ptr().cast()) };
+            unsafe { drop_fn(self.data.0.as_mut_ptr().cast()) };
         }
     }
 }
@@ -412,7 +417,6 @@ struct Runtime {
     runs: u32,
     cleanup_map: Option<Box<FxHashMap<u32, Vec<Box<dyn FnOnce()>>>>>,
     cleanups: usize,
-    borrowed: bool,
 }
 
 impl Runtime {
@@ -436,7 +440,6 @@ impl Runtime {
             runs: 0,
             cleanup_map: None,
             cleanups: 0,
-            borrowed: false,
         }
     }
 }
@@ -457,6 +460,12 @@ impl Drop for Runtime {
     }
 }
 
+/// Keeps the borrow flag outside `UnsafeCell<Runtime>` so `&mut Runtime` never aliases `borrowed`.
+struct RtCell {
+    borrowed: Cell<bool>,
+    inner: UnsafeCell<Runtime>,
+}
+
 struct RtCleanup;
 impl Drop for RtCleanup {
     fn drop(&mut self) {
@@ -469,23 +478,26 @@ impl Drop for RtCleanup {
 }
 
 // `!needs_drop` const TLS pointer avoids Rust's TLS destructor-state function call on every access.
-// `RT_CLEANUP` drops the boxed `Runtime` once when the thread exits.
+// `RT_CLEANUP` drops the boxed `RtCell` once when the thread exits.
 thread_local! {
-    static RT_PTR: Cell<*mut Runtime> = const { Cell::new(ptr::null_mut()) };
+    static RT_PTR: Cell<*mut RtCell> = const { Cell::new(ptr::null_mut()) };
     static RT_CLEANUP: Cell<Option<RtCleanup>> = const { Cell::new(None) };
 }
 
 #[cold]
 #[inline(never)]
-fn rt_init() -> *mut Runtime {
-    let p = Box::into_raw(Box::new(Runtime::new()));
+fn rt_init() -> *mut RtCell {
+    let p = Box::into_raw(Box::new(RtCell {
+        borrowed: Cell::new(false),
+        inner: UnsafeCell::new(Runtime::new()),
+    }));
     RT_PTR.set(p);
     _ = RT_CLEANUP.try_with(|c| c.set(Some(RtCleanup)));
     p
 }
 
 #[inline(always)]
-fn rt_ptr() -> *mut Runtime {
+fn rt_ptr() -> *mut RtCell {
     let p = RT_PTR.get();
     if p.is_null() { rt_init() } else { p }
 }
@@ -804,35 +816,33 @@ impl Runtime {
     }
 }
 
-struct RtBorrow(*mut Runtime);
-impl Drop for RtBorrow {
+struct RtBorrow<'a>(&'a Cell<bool>);
+impl Drop for RtBorrow<'_> {
     #[inline(always)]
     fn drop(&mut self) {
-        // SAFETY: Matches the borrow started in `rt`.
-        unsafe { (*self.0).borrowed = false };
+        self.0.set(false);
     }
 }
 
 #[inline(always)]
 fn rt<R>(f: impl FnOnce(&mut Runtime) -> R) -> R {
     let p = rt_ptr();
-    // SAFETY: `p` belongs exclusively to this thread; `borrowed` guards against re-entrancy.
-    unsafe {
-        assert!(!(*p).borrowed, "re-entrant reactive runtime borrow");
-        (*p).borrowed = true;
-        let _guard = RtBorrow(p);
-        f(&mut *p)
-    }
+    // SAFETY: `p` belongs exclusively to this thread and stays alive until thread exit.
+    let cell = unsafe { &*p };
+    assert!(!cell.borrowed.replace(true), "re-entrant reactive runtime borrow");
+    let _guard = RtBorrow(&cell.borrowed);
+    // SAFETY: `borrowed` guarantees exclusive access to `cell.inner`, disjoint from `cell.borrowed`.
+    f(unsafe { &mut *cell.inner.get() })
 }
 
 #[inline(always)]
 fn rt_ref<R>(f: impl FnOnce(&Runtime) -> R) -> R {
     let p = rt_ptr();
-    // SAFETY: `p` belongs exclusively to this thread; no `&mut Runtime` is active.
-    unsafe {
-        assert!(!(*p).borrowed, "re-entrant reactive runtime borrow");
-        f(&*p)
-    }
+    // SAFETY: `p` belongs exclusively to this thread and stays alive until thread exit.
+    let cell = unsafe { &*p };
+    assert!(!cell.borrowed.get(), "re-entrant reactive runtime borrow");
+    // SAFETY: No `&mut Runtime` is active while `!cell.borrowed.get()`.
+    f(unsafe { &*cell.inner.get() })
 }
 
 /// Frees everything created inside a scope or a previous effect run, and with `all` the scope itself.
@@ -1039,11 +1049,9 @@ impl<T: 'static> Signal<T> {
             return;
         }
         // Check it was not freed during `PartialEq`, then swap in place.
-        // SAFETY: `cell` is still a valid page entry (kept alive or marked `dead` if freed).
-        let c = unsafe { cell.as_ref() };
-        if c.dead.get() || rt_ref(|r| r.read_untracked(self.0, None).is_none()) {
+        let Some((val_idx, cell)) = rt_ref(|r| r.read_untracked(self.0, None)) else {
             return;
-        }
+        };
         {
             // SAFETY: `self.0` is live and `cell` matches `T`.
             let mut g = unsafe { WriteGuard::new::<T>(val_idx, cell) };
@@ -1179,21 +1187,21 @@ pub fn memo<T: PartialEq + Clone + 'static>(mut f: impl FnMut() -> T + 'static) 
         (Signal(out_id, PhantomData), id, prev)
     });
     let dev = dev::effect(site);
-    let initial = f();
+    let mut initial = Some(f());
     _ = dev;
-    let body_fn = move || out.set(f());
-    let _gone = rt(|r| {
+    let mut body_fn = Some(move || out.set(f()));
+    rt(|r| {
         (r.observer, r.owner, r.ambient) = prev;
         if r.get(out.0).is_some() {
-            let val_idx = r.alloc_val(initial);
+            let val_idx = r.alloc_val(initial.take().unwrap());
             r.slots[out.0.0 as usize].val_idx = val_idx;
         }
-        let Some(s) = r.get(id) else {
-            return Some(body_fn);
-        };
-        s.effect = Some(InlineFn::new(body_fn));
-        None
+        if let Some(s) = r.get(id) {
+            s.effect = Some(InlineFn::new(body_fn.take().unwrap()));
+        }
     });
+    // Drop outside `rt` in case `f` freed this memo's scope and `initial`/`f`'s Drop touches signals.
+    drop((initial, body_fn));
     out
 }
 
@@ -1357,8 +1365,11 @@ pub(crate) fn waiting() -> bool {
     if p.is_null() {
         return false;
     }
-    // SAFETY: Single-threaded TLS; no `&mut Runtime` is active.
-    unsafe { (*p).waiting > 0 }
+    // SAFETY: `p` belongs exclusively to this thread; `borrowed` ensures no `&mut Runtime` is active.
+    let cell = unsafe { &*p };
+    assert!(!cell.borrowed.get(), "re-entrant reactive runtime borrow");
+    // SAFETY: No `&mut Runtime` is active.
+    unsafe { (*cell.inner.get()).waiting > 0 }
 }
 
 /// Puts things right after app code panicked half way through an effect.
@@ -1766,5 +1777,60 @@ mod tests {
         assert_eq!(got, "hello:hello");
         assert_eq!(dropped.get(), 1, "dropped once all borrows ended");
         assert!(!sig.alive());
+    }
+
+    #[test]
+    fn memo_whose_scope_ends_in_initial_drops_value_outside_runtime() {
+        #[derive(Clone)]
+        struct OnDrop {
+            sig: Signal<i32>,
+            seen: Rc<Cell<i32>>,
+        }
+        impl PartialEq for OnDrop {
+            fn eq(&self, other: &Self) -> bool {
+                self.sig.0 == other.sig.0
+            }
+        }
+        impl Drop for OnDrop {
+            fn drop(&mut self) {
+                self.seen.set(self.sig.peek());
+                let _ = signal(99);
+            }
+        }
+        let outer = signal(42);
+        let trigger = signal(false);
+        let seen_val = Rc::new(Cell::new(0));
+        let seen_fn = Rc::new(Cell::new(0));
+        let hold: Rc<RefCell<Option<Scope>>> = Rc::new(RefCell::new(None));
+        let (h, sv, sf) = (hold.clone(), seen_val.clone(), seen_fn.clone());
+        let ((), sc) = scope(move || {
+            effect(move || {
+                if trigger.get() {
+                    let (h, sv) = (h.clone(), sv.clone());
+                    let captured = OnDrop { sig: outer, seen: sf.clone() };
+                    let _ = memo(move || {
+                        let _keep = &captured;
+                        // Free the scope owning this memo before `memo` stores `initial`.
+                        drop(h.borrow_mut().take());
+                        OnDrop { sig: outer, seen: sv.clone() }
+                    });
+                }
+            });
+        });
+        *hold.borrow_mut() = Some(sc);
+        trigger.set(true);
+        flush();
+        assert_eq!((seen_val.get(), seen_fn.get()), (42, 42));
+    }
+
+    #[test]
+    fn reentrant_runtime_access_panics_cleanly_and_recovers() {
+        let s = signal(7);
+        rt(|_| {
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rt(|_| ()))).is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rt_ref(|_| ()))).is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(waiting)).is_err());
+        });
+        assert_eq!(s.peek(), 7);
     }
 }
