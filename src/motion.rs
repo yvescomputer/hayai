@@ -27,13 +27,17 @@ pub struct Motion {
     pub spring: Spring,
     /// Seconds to wait first.
     pub delay: f32,
+    /// Whether it comes in at full speed and only slows down, instead of starting from standstill.
+    pub swift: bool,
 }
 
 impl Motion {
     /// No difference at all.
-    pub const NONE: Motion = Motion { x: 0.0, y: 0.0, scale: 1.0, rotate: 0.0, opacity: 1.0, spring: Spring::SNAPPY, delay: 0.0 };
+    pub const NONE: Motion = Motion { x: 0.0, y: 0.0, scale: 1.0, rotate: 0.0, opacity: 1.0, spring: Spring::SNAPPY, delay: 0.0, swift: false };
     /// Invisible.
     pub const FADE: Motion = Motion { opacity: 0.0, ..Motion::NONE };
+    /// A short fade for pages and whatever else a click brings up: it can be read in the first picture.
+    pub const APPEAR: Motion = Motion { opacity: 0.3, spring: Spring { response: 0.12, damping: 1.0 }, swift: true, ..Motion::NONE };
     /// This far from its place, to the right and down.
     pub const fn at(self, x: f32, y: f32) -> Motion {
         Motion { x, y, ..self }
@@ -57,6 +61,11 @@ impl Motion {
     /// Moves back with this spring.
     pub const fn spring(self, spring: Spring) -> Motion {
         Motion { spring, ..self }
+    }
+    /// Comes in at full speed and only slows down. From standstill, a spring shows next to nothing of what fades in for
+    /// the first pictures. For `enter`; what leaves always starts from standstill.
+    pub const fn swift(self) -> Motion {
+        Motion { swift: true, ..self }
     }
     /// Waits this many seconds first. Growing delays let elements come in one after the other.
     pub const fn delay(self, seconds: f32) -> Motion {

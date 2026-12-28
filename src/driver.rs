@@ -942,6 +942,9 @@ impl Driver {
                     from = [p.dx, p.dy, p.scale, p.rotate, from[4]];
                 }
                 m.anim = from.map(crate::motion::Anim::at);
+                if e.swift {
+                    m.anim.iter_mut().zip(targets(p)).for_each(|(a, t)| a.vel = e.spring.rush(t - a.now));
+                }
                 (m.how, m.hold) = (Some(e.spring), e.delay);
             }
         } else {

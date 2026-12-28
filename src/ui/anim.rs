@@ -202,7 +202,8 @@ impl El {
         self.each(move || if is.get() { vec![()] } else { vec![] }, |_| (), move |_| build())
     }
     /// A child that is built again whenever `value` changes: pages, steps, numbers that roll over.
-    /// Old and new are both on screen while one goes and the other comes.
+    /// Old and new are both on screen while one goes and the other comes. `.enter(Motion::APPEAR)` suits pages: they fade in,
+    /// but can be read at once.
     pub fn swap<T: Hash + Eq + Clone + 'static, M>(self, value: impl Prop<T, M>, build: impl Fn(T) -> El + 'static) -> El {
         let now = signal(None);
         value.bind(move |v| now.set(Some(v)));
