@@ -13,12 +13,23 @@ const INF: f32 = f32::INFINITY;
 pub(crate) struct Item {
     id: NodeId,
     main: f32,
+    /// Known exact height when `>= 0.0` (avoids a second `size_in` lookup in rows), or width in columns.
     cross: f32,
     min: f32,
     max: f32,
     grow: f32,
     shrink: f32,
     align: Align,
+}
+
+struct RowScan {
+    sum: f32,
+    can_grow: bool,
+    can_shrink: bool,
+    grows_tight: bool,
+    has_baseline: bool,
+    has_special: bool,
+    has_skipped: bool,
 }
 
 impl Len {
@@ -83,35 +94,45 @@ fn key(w: f32, exact: bool) -> u32 {
     if exact { (-w).to_bits() } else { w.to_bits() }
 }
 
-/// Shares out free or missing space until every item is within its limits.
-fn flex(items: &mut [Item], avail: f32) {
-    let mut free = avail - items.iter().map(|i| i.main).sum::<f32>();
+/// Shares out free or missing space until every item is within its limits. Returns the new sum of `main`.
+/// When `RESET_CROSS` is true (rows), invalidates cached heights on items whose width changed.
+fn flex<const RESET_CROSS: bool>(items: &mut [Item], avail: f32, mut sum_main: f32) -> f32 {
+    let mut free = avail - sum_main;
     let growing = free > 0.0;
     while free.abs() > 0.01 {
         let weight = |i: &Item| if growing { i.grow } else { i.shrink * i.main };
         let sum: f32 = items.iter().map(weight).sum();
         if sum <= 0.0 {
-            return;
+            return sum_main;
         }
         let mut stuck = false;
+        let denom = if growing { sum.max(1.0) } else { sum };
+        let mut new_sum = 0.0;
         for i in items.iter_mut() {
             let w = weight(i);
-            if w <= 0.0 {
-                continue;
+            if w > 0.0 {
+                // Fewer than one share in total takes only that part of the space.
+                let v = i.main + free * w / denom;
+                let to = v.min(i.max).max(if growing { i.main } else { i.min.min(i.main) });
+                if to != v {
+                    (i.grow, i.shrink, stuck) = (0.0, 0.0, true);
+                }
+                if to != i.main {
+                    if RESET_CROSS {
+                        i.cross = -1.0;
+                    }
+                    i.main = to;
+                }
             }
-            // Fewer than one share in total takes only that part of the space.
-            let v = i.main + free * w / if growing { sum.max(1.0) } else { sum };
-            let to = v.min(i.max).max(if growing { i.main } else { i.min.min(i.main) });
-            if to != v {
-                (i.grow, i.shrink, stuck) = (0.0, 0.0, true);
-            }
-            i.main = to;
+            new_sum += i.main;
         }
-        free = avail - items.iter().map(|i| i.main).sum::<f32>();
+        sum_main = new_sum;
+        free = avail - sum_main;
         if !stuck || (free > 0.0) != growing {
-            return;
+            return sum_main;
         }
     }
+    sum_main
 }
 
 /// Where the first item goes and how much space is added between items.
@@ -193,32 +214,33 @@ impl Ui {
         let mut fluid = st.wrap;
         let (mut w, mut h) = (0.0f32, 0.0f32);
         if st.row {
-            self.gather_row(&kids, st, inner, !exact, scale);
+            let scan = self.gather_row(&kids, st, inner, !exact, scale);
             let n = self.items.len() - first;
             let gaps = st.gap[0] * n.saturating_sub(1) as f32;
-            let sum: f32 = self.items[first..].iter().map(|i| i.main).sum();
-            w = sum + gaps;
+            w = scan.sum + gaps;
             // Those with a width of their own may not have been measured yet.
-            fluid |= self.items[first..].iter().any(|i| i.grow > 0.0 || self.nodes.at(i.id).fluid || self.nodes.at(i.id).st.leans());
+            fluid |= scan.can_grow || self.items[first..].iter().any(|i| self.nodes.at(i.id).fluid || self.nodes.at(i.id).st.leans());
             if st.wrap {
                 w = 0.0;
                 let mut a = first;
                 while a < first + n {
                     let b = self.line_end(a, first + n, st.gap[0], inner);
                     let gaps = st.gap[0] * (b - a - 1) as f32;
-                    if exact {
-                        self.fit_row(a, b, st, inner, inner - gaps, scale);
-                    }
-                    w = w.max(self.items[a..b].iter().map(|i| i.main).sum::<f32>() + gaps);
+                    let line_sum = if exact {
+                        self.fit_row(a, b, st, inner, inner - gaps, scale)
+                    } else {
+                        self.items[a..b].iter().map(|i| i.main).sum::<f32>()
+                    };
+                    w = w.max(line_sum + gaps);
                     h += self.line_height(a, b, scale) + if a > first { st.gap[1] } else { 0.0 };
                     a = b;
                 }
             } else {
                 if let Some(room) = room.filter(|r| *r > w) {
-                    self.fit_row(first, first + n, st, room, room - gaps, scale);
+                    self.fit_row_with(first, first + n, st, room, room - gaps, scale, scan.sum, scan.can_grow, scan.can_shrink, scan.grows_tight);
                 } else if exact || w > inner {
-                    self.fit_row(first, first + n, st, inner, inner - gaps, scale);
-                    w = self.items[first..].iter().map(|i| i.main).sum::<f32>() + gaps;
+                    let sum = self.fit_row_with(first, first + n, st, inner, inner - gaps, scale, scan.sum, scan.can_grow, scan.can_shrink, scan.grows_tight);
+                    w = sum + gaps;
                 }
                 h = self.line_height(first, first + n, scale);
             }
@@ -228,11 +250,11 @@ impl Ui {
             let (inner, exact) = wide.map_or((inner, exact), |w| (w, true));
             let mut gap = 0.0;
             for &c in &kids {
-                let cs = self.nodes.at(c).st;
+                let cs = &self.nodes.at(c).st;
                 if !cs.in_flow() {
                     continue;
                 }
-                let (cw, ch) = self.col_child(c, &cs, st, inner, exact, scale);
+                let (cw, ch) = self.col_child_in(c, st, inner, exact, scale);
                 h += ch + std::mem::replace(&mut gap, st.gap[1]);
                 w = w.max(cw);
                 fluid |= self.nodes.at(c).fluid;
@@ -263,51 +285,106 @@ impl Ui {
             self.size_in(c, inner, false, scale)
         }
     }
+    /// Same as `col_child`, reading `c`'s style in place without copying `Style`.
+    #[inline]
+    fn col_child_in(&mut self, c: NodeId, st: &Style, inner: f32, exact: bool, scale: f32) -> (f32, f32) {
+        let cs = &self.nodes.at(c).st;
+        let stretch = exact && cs.across(st) == Align::Stretch && cs.w == Len::Auto && (cs.aspect.is_none() || cs.h == Len::Auto);
+        if stretch {
+            let lim = cs.limit(inner, 0, inner);
+            self.size_in(c, lim, true, scale)
+        } else {
+            self.size_in(c, inner, false, scale)
+        }
+    }
 
     #[inline(always)]
     fn item(&mut self, c: NodeId, st: &Style, inner: f32, natural: bool, scale: f32) -> Item {
         let cs = &self.nodes.at(c).st;
         let ((min, max), own, grow, align) = (cs.limits(0, inner), cs.w.of(inner), cs.grow, cs.across(st));
         let shrink = cs.shrink.unwrap_or(if own.is_none() && grow == 0.0 { 1.0 } else { 0.0 });
-        let main = own.unwrap_or_else(|| if grow > 0.0 && !natural { 0.0 } else { self.size_in(c, inner, false, scale).0 });
-        Item { id: c, main: main.min(max).max(min), cross: 0.0, min, max, grow, shrink, align }
+        let (main, cross) = match own {
+            Some(w) => (w.min(max).max(min), -1.0),
+            None if grow > 0.0 && !natural => (min, -1.0),
+            None => {
+                let (mw, mh) = self.size_in(c, inner, false, scale);
+                let main = mw.min(max).max(min);
+                // When `main` matches the measured natural width of a non-fluid child, `size_in(c, main, true)` returns `mh`.
+                let cross = if main == mw && mw <= inner && !self.nodes.at(c).fluid { mh } else { -1.0 };
+                (main, cross)
+            }
+        };
+        Item { id: c, main, cross, min, max, grow, shrink, align }
     }
 
     /// Lists the children of a row with the width each starts from.
-    fn gather_row(&mut self, kids: &[NodeId], st: &Style, inner: f32, natural: bool, scale: f32) {
+    fn gather_row(&mut self, kids: &[NodeId], st: &Style, inner: f32, natural: bool, scale: f32) -> RowScan {
+        const TIGHT: f32 = 200.0;
         let (first, mut share) = (self.items.len(), 0.0f32);
+        let mut scan = RowScan { sum: 0.0, can_grow: false, can_shrink: false, grows_tight: false, has_baseline: false, has_special: false, has_skipped: false };
         for &c in kids {
-            if !self.nodes.at(c).st.in_flow() {
+            let cs = &self.nodes.at(c).st;
+            scan.has_special |= cs.sticky || cs.abs.is_some();
+            if !cs.in_flow() {
+                scan.has_skipped = true;
                 continue;
             }
             let i = self.item(c, st, inner, natural, scale);
             if natural && i.grow > 0.0 && self.nodes.at(c).st.w.of(inner).is_none() {
                 share = share.max(i.main / i.grow);
             }
+            scan.sum += i.main;
+            scan.can_grow |= i.grow > 0.0;
+            scan.can_shrink |= i.shrink > 0.0;
+            scan.grows_tight |= i.grow > 0.0 && i.main < TIGHT;
+            scan.has_baseline |= i.align == Align::Baseline;
             self.items.push(i);
         }
         // What is shared later has to be enough for the one that needs most.
-        for i in &mut self.items[first..] {
-            i.main = i.main.max((share * i.grow).min(i.max));
+        if share > 0.0 {
+            scan.sum = 0.0;
+            scan.grows_tight = false;
+            for i in &mut self.items[first..] {
+                let to = i.main.max((share * i.grow).min(i.max));
+                if to != i.main {
+                    i.cross = -1.0;
+                    i.main = to;
+                }
+                scan.sum += i.main;
+                scan.grows_tight |= i.grow > 0.0 && i.main < TIGHT;
+            }
         }
+        scan
     }
 
     /// Shares out the width of a row. Words stay whole: nothing gets narrower than its longest one, unless the app said `shrink`.
-    fn fit_row(&mut self, a: usize, b: usize, st: &Style, inner: f32, avail: f32, scale: f32) {
+    fn fit_row(&mut self, a: usize, b: usize, st: &Style, inner: f32, avail: f32, scale: f32) -> f32 {
         // Whoever grows starts from nothing. Only what stays narrow can be too narrow for a word.
         const TIGHT: f32 = 200.0;
-        let (mut sum, mut grows) = (0.0, false);
+        let (mut sum, mut can_grow, mut can_shrink, mut grows) = (0.0, false, false, false);
         for i in &self.items[a..b] {
             sum += i.main;
+            can_grow |= i.grow > 0.0;
+            can_shrink |= i.shrink > 0.0;
             grows |= i.grow > 0.0 && i.main < TIGHT;
         }
-        if sum > avail + 0.01 {
+        self.fit_row_with(a, b, st, inner, avail, scale, sum, can_grow, can_shrink, grows)
+    }
+    fn fit_row_with(&mut self, a: usize, b: usize, st: &Style, inner: f32, avail: f32, scale: f32, mut sum: f32, can_grow: bool, can_shrink: bool, grows: bool) -> f32 {
+        const TIGHT: f32 = 200.0;
+        let free = avail - sum;
+        if free > 0.01 {
+            if can_grow {
+                sum = flex::<true>(&mut self.items[a..b], avail, sum);
+            }
+        } else if free < -0.01 && can_shrink {
             self.keep_words(a, b, scale);
+            sum = flex::<true>(&mut self.items[a..b], avail, sum);
         }
-        flex(&mut self.items[a..b], avail);
         if grows && self.items[a..b].iter().any(|i| i.main < TIGHT && self.nodes.at(i.id).st.grow > 0.0) {
-            self.widen(a, b, st, inner, avail, scale);
+            sum = self.widen(a, b, st, inner, avail, scale);
         }
+        sum
     }
     fn keep_words(&mut self, a: usize, b: usize, scale: f32) {
         for k in a..b {
@@ -319,7 +396,7 @@ impl Ui {
     }
     /// Those that grow and did not get enough for a word get that first, and the others share the rest.
     #[cold]
-    fn widen(&mut self, a: usize, b: usize, st: &Style, inner: f32, avail: f32, scale: f32) {
+    fn widen(&mut self, a: usize, b: usize, st: &Style, inner: f32, avail: f32, scale: f32) -> f32 {
         let mut wants = vec![];
         for k in a..b {
             let (i, cs) = (self.items[k], &self.nodes.at(self.items[k].id).st);
@@ -331,16 +408,21 @@ impl Ui {
             }
         }
         if wants.is_empty() {
-            return;
+            return self.items[a..b].iter().map(|i| i.main).sum();
         }
         for k in a..b {
             self.items[k] = self.item(self.items[k].id, st, inner, false, scale);
         }
         for (k, least) in wants {
-            self.items[k].main = self.items[k].main.max(least);
+            let to = self.items[k].main.max(least);
+            if to != self.items[k].main {
+                self.items[k].cross = -1.0;
+                self.items[k].main = to;
+            }
         }
         self.keep_words(a, b, scale);
-        flex(&mut self.items[a..b], avail);
+        let sum = self.items[a..b].iter().map(|i| i.main).sum();
+        flex::<true>(&mut self.items[a..b], avail, sum)
     }
     /// The narrowest an element can be without breaking its words. After `left` elements it is good enough.
     fn least(&mut self, id: NodeId, scale: f32, left: &mut u32) -> f32 {
@@ -387,8 +469,8 @@ impl Ui {
     fn line_height(&mut self, a: usize, b: usize, scale: f32) -> f32 {
         let (mut line, mut up, mut down) = (0.0f32, 0.0f32, 0.0f32);
         for i in a..b {
-            let Item { id, main, align, .. } = self.items[i];
-            let h = self.size_in(id, main, true, scale).1;
+            let Item { id, main, cross, align, .. } = self.items[i];
+            let h = if cross >= 0.0 { cross } else { self.size_in(id, main, true, scale).1 };
             self.items[i].cross = h;
             if align == Align::Baseline {
                 let base = self.baseline(id, main, h, scale);
@@ -465,6 +547,7 @@ impl Ui {
         crate::dev::laid_out(id, n.site);
         let mut scrolls = [false; 2];
         let mut ix = None;
+        let mut grid = false;
         if let Some(e) = &n.ext {
             if let Some(s) = e.size.filter(|_| (old.w, old.h) != (r.w, r.h)) {
                 self.resized.push((s, (r.w, r.h)));
@@ -483,7 +566,7 @@ impl Ui {
                 }
                 return;
             }
-            (scrolls, ix) = (e.scrolls, e.list);
+            (scrolls, ix, grid) = (e.scrolls, e.list, e.grid.is_some());
         }
         if n.children.is_empty() {
             return;
@@ -491,26 +574,34 @@ impl Ui {
         let (st, text) = (n.st, n.text.is_some());
         let kids = std::mem::take(&mut n.children);
         let inner = Rect { x: st.pad[if st.mirror { 2 } else { 0 }], y: st.pad[1], w: st.inner(r.w), h: (r.h - st.pad[1] - st.pad[3]).max(0.0) };
-        if let Some(ix) = ix {
+        let (has_special, known_loose) = if let Some(ix) = ix {
             self.arrange_list(id, ix, &st, r, scale);
+            (true, None)
         } else if text {
             self.arrange_inside(id, &kids, scale);
-        } else if self.is_grid(id) {
+            (true, None)
+        } else if grid {
             self.arrange_grid(id, &kids, &st, inner, scale);
+            (true, None)
         } else if st.row {
-            self.arrange_row(&kids, &st, inner, scrolls[0], scale);
+            self.arrange_row(&kids, &st, inner, r, scrolls[0], scale)
         } else {
-            self.arrange_col(&kids, &st, inner, scrolls, scale);
-        }
-        for &c in &kids[self.inside_count(id)..] {
-            let cs = self.nodes.at(c).st;
-            if cs.sticky {
-                // How far it may be pushed depends on its parent.
-                self.mark_props(c);
-            }
-            if let Some(pin) = cs.abs.filter(|_| !cs.hidden && !cs.leaving && !cs.floating) {
-                let pin = if st.mirror { [pin[2], pin[1], pin[0], pin[3]] } else { pin };
-                self.arrange_pinned(c, &cs, pin, r, scale);
+            self.arrange_col(&kids, &st, inner, r, scrolls, scale)
+        };
+        if has_special {
+            let start = if text { self.inside_count(id) } else { 0 };
+            for &c in &kids[start..] {
+                let cs = &self.nodes.at(c).st;
+                let (sticky, abs) = (cs.sticky, cs.abs.filter(|_| !cs.hidden && !cs.leaving && !cs.floating));
+                if sticky {
+                    // How far it may be pushed depends on its parent.
+                    self.mark_props(c);
+                }
+                if let Some(pin) = abs {
+                    let cs = self.nodes.at(c).st;
+                    let pin = if st.mirror { [pin[2], pin[1], pin[0], pin[3]] } else { pin };
+                    self.arrange_pinned(c, &cs, pin, r, scale);
+                }
             }
         }
         if scrolls != [false; 2] {
@@ -524,98 +615,171 @@ impl Ui {
             let size = self.list_size(id).unwrap_or((w + st.pad[2], h + st.pad[3]));
             self.set_scroll_size(id, size);
         }
-        let out = |v: f32, size: f32, max: f32| v < -0.01 || v + size > max + 0.01;
-        let loose = kids.iter().any(|&c| {
-            let k = self.nodes.at(c);
-            k.loose || k.layer.is_some() || out(k.rect.x, k.rect.w, r.w) || out(k.rect.y, k.rect.h, r.h)
+        let loose = known_loose.unwrap_or_else(|| {
+            let out = |v: f32, size: f32, max: f32| v < -0.01 || v + size > max + 0.01;
+            kids.iter().any(|&c| {
+                let k = self.nodes.at(c);
+                k.loose || k.layer.is_some() || out(k.rect.x, k.rect.w, r.w) || out(k.rect.y, k.rect.h, r.h)
+            })
         });
         self.nodes.at_mut(id).children = kids;
         if loose { self.loosen(id) } else { self.nodes.at_mut(id).loose = false }
     }
 
-    fn arrange_row(&mut self, kids: &[NodeId], st: &Style, inner: Rect, scrolls: bool, scale: f32) {
+    fn arrange_row(&mut self, kids: &[NodeId], st: &Style, inner: Rect, r: Rect, scrolls: bool, scale: f32) -> (bool, Option<bool>) {
         let first = self.items.len();
-        self.gather_row(kids, st, if scrolls { INF } else { inner.w }, scrolls, scale);
+        let scan = self.gather_row(kids, st, if scrolls { INF } else { inner.w }, scrolls, scale);
         let end = self.items.len();
         let (mut a, mut top) = (first, inner.y);
+        let track_loose = !scan.has_special && !scan.has_skipped;
+        let mut loose = false;
+        let out = |x: f32, y: f32, w: f32, h: f32| x < -0.01 || x + w > r.w + 0.01 || y < -0.01 || y + h > r.h + 0.01;
         while a < end {
             let b = if st.wrap { self.line_end(a, end, st.gap[0], inner.w) } else { end };
             let gaps = st.gap[0] * (b - a - 1) as f32;
-            let mut avail = inner.w - gaps;
-            if scrolls {
-                avail = avail.max(self.items[a..b].iter().map(|i| i.main).sum());
-            }
-            self.fit_row(a, b, st, inner.w, avail, scale);
-            let line = if st.wrap { self.line_height(a, b, scale) } else { inner.h };
-            let (mut up, mut based) = (0.0f32, false);
-            for i in a..b {
-                let Item { id, main, align, .. } = self.items[i];
-                let cs = &self.nodes.at(id).st;
-                let (min, max) = cs.limits(1, line);
-                let h = match (cs.h.of(line), cs.aspect) {
-                    (Some(h), _) => h,
-                    (None, Some(a)) => main / a,
-                    (None, None) if align == Align::Stretch => line,
-                    _ => self.size_in(id, main, true, scale).1,
-                };
-                self.items[i].cross = h.min(max).max(min);
-                if align == Align::Baseline {
-                    based = true;
-                    up = up.max(self.baseline(id, main, h, scale));
+            let (avail, sum) = if st.wrap {
+                let (mut s, mut cg, mut cs, mut gt) = (0.0, false, false, false);
+                for i in &self.items[a..b] {
+                    s += i.main;
+                    cg |= i.grow > 0.0;
+                    cs |= i.shrink > 0.0;
+                    gt |= i.grow > 0.0 && i.main < 200.0;
                 }
-            }
-            let free = avail - self.items[a..b].iter().map(|i| i.main).sum::<f32>();
-            let (mut x, between) = spread(st.justify, free, b - a);
-            for i in a..b {
-                let Item { id, main, cross, align, .. } = self.items[i];
-                let off = match align {
-                    Align::Center => (line - cross) / 2.0,
-                    Align::End => line - cross,
-                    Align::Baseline if based => up - self.baseline(id, main, cross, scale),
-                    _ => 0.0,
-                };
-                let at = if st.mirror && !scrolls { inner.w - x - main } else { x };
-                self.arrange(id, Rect { x: inner.x + at, y: top + off, w: main, h: cross }, scale);
-                x += main + st.gap[0] + between;
+                let mut avail = inner.w - gaps;
+                if scrolls {
+                    avail = avail.max(s);
+                }
+                (avail, self.fit_row_with(a, b, st, inner.w, avail, scale, s, cg, cs, gt))
+            } else {
+                let mut avail = inner.w - gaps;
+                if scrolls {
+                    avail = avail.max(scan.sum);
+                }
+                (avail, self.fit_row_with(a, b, st, inner.w, avail, scale, scan.sum, scan.can_grow, scan.can_shrink, scan.grows_tight))
+            };
+            let line = if st.wrap { self.line_height(a, b, scale) } else { inner.h };
+            let (mut x, between) = spread(st.justify, avail - sum, b - a);
+            if !scan.has_baseline {
+                for i in a..b {
+                    let Item { id, main, cross, align, .. } = self.items[i];
+                    let cs = &self.nodes.at(id).st;
+                    let (min, max) = cs.limits(1, line);
+                    let h = match (cs.h.of(line), cs.aspect) {
+                        (Some(h), _) => h,
+                        (None, Some(a)) => main / a,
+                        (None, None) if align == Align::Stretch => line,
+                        _ if cross >= 0.0 => cross,
+                        _ => self.size_in(id, main, true, scale).1,
+                    };
+                    let cross = h.min(max).max(min);
+                    let off = match align {
+                        Align::Center => (line - cross) / 2.0,
+                        Align::End => line - cross,
+                        _ => 0.0,
+                    };
+                    let at = if st.mirror && !scrolls { inner.w - x - main } else { x };
+                    let cr = Rect { x: inner.x + at, y: top + off, w: main, h: cross };
+                    self.arrange(id, cr, scale);
+                    if track_loose && !loose {
+                        let k = self.nodes.at(id);
+                        loose = k.loose || k.layer.is_some() || out(cr.x, cr.y, cr.w, cr.h);
+                    }
+                    x += main + st.gap[0] + between;
+                }
+            } else {
+                let (mut up, mut based) = (0.0f32, false);
+                for i in a..b {
+                    let Item { id, main, cross, align, .. } = self.items[i];
+                    let cs = &self.nodes.at(id).st;
+                    let (min, max) = cs.limits(1, line);
+                    let h = match (cs.h.of(line), cs.aspect) {
+                        (Some(h), _) => h,
+                        (None, Some(a)) => main / a,
+                        (None, None) if align == Align::Stretch => line,
+                        _ if cross >= 0.0 => cross,
+                        _ => self.size_in(id, main, true, scale).1,
+                    };
+                    self.items[i].cross = h.min(max).max(min);
+                    if align == Align::Baseline {
+                        based = true;
+                        up = up.max(self.baseline(id, main, h, scale));
+                    }
+                }
+                for i in a..b {
+                    let Item { id, main, cross, align, .. } = self.items[i];
+                    let off = match align {
+                        Align::Center => (line - cross) / 2.0,
+                        Align::End => line - cross,
+                        Align::Baseline if based => up - self.baseline(id, main, cross, scale),
+                        _ => 0.0,
+                    };
+                    let at = if st.mirror && !scrolls { inner.w - x - main } else { x };
+                    let cr = Rect { x: inner.x + at, y: top + off, w: main, h: cross };
+                    self.arrange(id, cr, scale);
+                    if track_loose && !loose {
+                        let k = self.nodes.at(id);
+                        loose = k.loose || k.layer.is_some() || out(cr.x, cr.y, cr.w, cr.h);
+                    }
+                    x += main + st.gap[0] + between;
+                }
             }
             top += line + st.gap[1];
             a = b;
         }
         self.items.truncate(first);
+        (scan.has_special, track_loose.then_some(loose))
     }
 
-    fn arrange_col(&mut self, kids: &[NodeId], st: &Style, inner: Rect, scrolls: [bool; 2], scale: f32) {
+    fn arrange_col(&mut self, kids: &[NodeId], st: &Style, inner: Rect, r: Rect, scrolls: [bool; 2], scale: f32) -> (bool, Option<bool>) {
         let first = self.items.len();
         let wide = if scrolls[0] { self.widest(kids, inner.w, scale) } else { inner.w };
+        let (mut sum, mut can_grow, mut can_shrink, mut has_special, mut has_skipped) = (0.0f32, false, false, false, false);
         for &c in kids {
-            let cs = self.nodes.at(c).st;
+            let cs = &self.nodes.at(c).st;
+            has_special |= cs.sticky || cs.abs.is_some();
             if !cs.in_flow() {
+                has_skipped = true;
                 continue;
             }
             let (min, max) = cs.limits(1, inner.h);
             let own = cs.h.of(inner.h);
             let grows = cs.grow > 0.0 && !scrolls[1];
+            let grow = if grows { cs.grow } else { 0.0 };
+            let shrink = cs.shrink.unwrap_or(0.0);
+            let align = cs.across(st);
             // The height is only worked out when it matters.
             let (w, main) = match own {
-                None if !grows => self.col_child(c, &cs, st, wide, true, scale),
+                None if !grows => self.col_child_in(c, st, wide, true, scale),
                 _ => {
-                    let stretch = cs.across(st) == Align::Stretch;
-                    let w = match (cs.w.of(wide), cs.aspect, own) {
+                    let stretch = align == Align::Stretch;
+                    let (cw, aspect) = (cs.w.of(wide), cs.aspect);
+                    let (wmin, wmax) = cs.limits(0, wide);
+                    let w = match (cw, aspect, own) {
                         (Some(w), ..) => w,
                         (None, Some(a), Some(h)) => h * a,
                         _ if stretch => wide,
                         _ => self.size_in(c, wide, false, scale).0,
                     };
-                    (cs.limit(w, 0, wide), own.unwrap_or(0.0))
+                    (w.min(wmax).max(wmin), own.unwrap_or(0.0))
                 }
             };
-            self.items.push(Item { id: c, main: main.min(max).max(min), cross: w, min, max, grow: if grows { cs.grow } else { 0.0 }, shrink: cs.shrink.unwrap_or(0.0), align: cs.across(st) });
+            let main = main.min(max).max(min);
+            sum += main;
+            can_grow |= grow > 0.0;
+            can_shrink |= shrink > 0.0;
+            self.items.push(Item { id: c, main, cross: w, min, max, grow, shrink, align });
         }
         let end = self.items.len();
         let gaps = st.gap[1] * (end - first).saturating_sub(1) as f32;
-        flex(&mut self.items[first..], inner.h - gaps);
-        let free = inner.h - gaps - self.items[first..].iter().map(|i| i.main).sum::<f32>();
-        let (mut y, between) = spread(st.justify, free, end - first);
+        let avail = inner.h - gaps;
+        let free = avail - sum;
+        if (free > 0.01 && can_grow) || (free < -0.01 && can_shrink) {
+            sum = flex::<false>(&mut self.items[first..], avail, sum);
+        }
+        let (mut y, between) = spread(st.justify, avail - sum, end - first);
+        let track_loose = !has_special && !has_skipped;
+        let mut loose = false;
+        let out = |x: f32, y: f32, w: f32, h: f32| x < -0.01 || x + w > r.w + 0.01 || y < -0.01 || y + h > r.h + 0.01;
         for i in first..end {
             let Item { id, main, cross, align, .. } = self.items[i];
             let off = match align {
@@ -624,10 +788,16 @@ impl Ui {
                 _ => 0.0,
             };
             let off = if st.mirror { wide - cross - off } else { off };
-            self.arrange(id, Rect { x: inner.x + off, y: inner.y + y, w: cross, h: main }, scale);
+            let cr = Rect { x: inner.x + off, y: inner.y + y, w: cross, h: main };
+            self.arrange(id, cr, scale);
+            if track_loose && !loose {
+                let k = self.nodes.at(id);
+                loose = k.loose || k.layer.is_some() || out(cr.x, cr.y, cr.w, cr.h);
+            }
             y += main + st.gap[1] + between;
         }
         self.items.truncate(first);
+        (has_special, track_loose.then_some(loose))
     }
 
     fn arrange_pinned(&mut self, c: NodeId, cs: &Style, [l, t, rr, b]: [Option<f32>; 4], r: Rect, scale: f32) {
@@ -824,11 +994,18 @@ impl El {
         let n = &mut u.nodes[self.0 as usize];
         let st = &mut n.st;
         if n.dirty && n.cached == 0 && n.spot.epoch == 0 && n.parent == NONE && n.layer.is_none() {
-            return f(st); // new: all of it is still to be worked out
+            f(st); // new: all of it is still to be worked out
+            if st.align == Align::Baseline || st.align_self == Some(Align::Baseline) {
+                u.has_baseline = true;
+            }
+            return;
         }
         let old = *st;
         f(st);
         if *st != old {
+            if st.align == Align::Baseline || st.align_self == Some(Align::Baseline) {
+                u.has_baseline = true;
+            }
             if (st.hidden, st.z) != (old.hidden, old.z) {
                 u.mark_structure(self.0);
                 // An element with a layer of its own is listed in the one around it.

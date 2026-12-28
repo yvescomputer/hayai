@@ -146,41 +146,48 @@ fn extent(t: &[(f32, f32)], at: usize, n: usize) -> (f32, f32) {
 fn size_tracks(tracks: &[Track], want: &[f32], avail: f32, gap: f32, stretch: bool) -> Vec<(f32, f32)> {
     let gaps = gap * tracks.len().saturating_sub(1) as f32;
     let known = avail.is_finite();
-    let mut size: Vec<f32> = tracks.iter().zip(want).map(|(t, want)| match *t {
-        Track::Px(v) => v,
-        Track::Part(p) if known => avail * p,
-        Track::MinMax(min, max) => want.clamp(min, max.max(min)),
-        Track::Fit(max) => want.min(max),
-        Track::MinFr(min, _) if known => min,
-        Track::MinFr(min, _) => want.max(min),
-        Track::Fr(_) if known => 0.0,
-        _ => *want,
+    let mut out: Vec<(f32, f32)> = tracks.iter().zip(want).map(|(t, want)| {
+        let s = match *t {
+            Track::Px(v) => v,
+            Track::Part(p) if known => avail * p,
+            Track::MinMax(min, max) => want.clamp(min, max.max(min)),
+            Track::Fit(max) => want.min(max),
+            Track::MinFr(min, _) if known => min,
+            Track::MinFr(min, _) => want.max(min),
+            Track::Fr(_) if known => 0.0,
+            _ => *want,
+        };
+        (0.0, s)
     }).collect();
     if known {
-        let mut free = avail - gaps - size.iter().sum::<f32>();
+        let mut free = avail - gaps - out.iter().map(|t| t.1).sum::<f32>();
         // Too much content: automatic tracks give way, so text wraps instead of leaving the grid.
         let gives = |t: &Track| matches!(t, Track::Auto | Track::Fit(_));
-        let auto: f32 = tracks.iter().zip(&size).filter(|t| gives(t.0)).map(|t| t.1).sum();
+        let auto: f32 = tracks.iter().zip(&out).filter(|t| gives(t.0)).map(|t| t.1.1).sum();
         if free < 0.0 && auto > 0.0 && stretch {
             let k = (1.0 + free / auto).max(0.0);
-            size.iter_mut().zip(tracks).filter(|t| gives(t.1)).for_each(|t| *t.0 *= k);
+            out.iter_mut().zip(tracks).filter(|t| gives(t.1)).for_each(|t| t.0.1 *= k);
         }
         // Tracks with an upper limit grow first, evenly.
-        let most = |i: usize| match tracks[i] {
-            Track::MinMax(_, max) => max,
-            Track::Fit(_) => want[i],
-            _ => 0.0,
-        };
-        while free > 0.01 {
-            let open: Vec<usize> = (0..size.len()).filter(|&i| size[i] < most(i) - 0.01).collect();
-            if open.is_empty() {
-                break;
-            }
-            let each = free / open.len() as f32;
-            for i in open {
-                let add = each.min(most(i) - size[i]);
-                size[i] += add;
-                free -= add;
+        if free > 0.01 && tracks.iter().any(|t| matches!(t, Track::MinMax(..) | Track::Fit(_))) {
+            let most = |i: usize| match tracks[i] {
+                Track::MinMax(_, max) => max,
+                Track::Fit(_) => want[i],
+                _ => 0.0,
+            };
+            let mut open = Vec::new();
+            while free > 0.01 {
+                open.clear();
+                open.extend((0..out.len()).filter(|&i| out[i].1 < most(i) - 0.01));
+                if open.is_empty() {
+                    break;
+                }
+                let each = free / open.len() as f32;
+                for &i in &open {
+                    let add = each.min(most(i) - out[i].1);
+                    out[i].1 += add;
+                    free -= add;
+                }
             }
         }
         // Then shares. One that would be below its minimum keeps the minimum, the rest share again.
@@ -189,39 +196,59 @@ fn size_tracks(tracks: &[Track], want: &[f32], avail: f32, gap: f32, stretch: bo
             Track::MinFr(min, f) => Some((f, min)),
             _ => None,
         };
-        let mut open: Vec<usize> = (0..size.len()).filter(|&i| share(i).is_some()).collect();
-        let shared = !open.is_empty();
-        while !open.is_empty() {
-            let fixed: f32 = (0..size.len()).filter(|i| !open.contains(i)).map(|i| size[i]).sum();
-            let unit = ((avail - gaps - fixed) / open.iter().map(|&i| share(i).unwrap().0).sum::<f32>()).max(0.0);
-            let n = open.len();
-            open.retain(|&i| {
-                let (f, min) = share(i).unwrap();
-                size[i] = (unit * f).max(min);
-                unit * f >= min
-            });
-            if open.len() == n {
-                break;
+        let mut shared = false;
+        if tracks.iter().any(|t| matches!(t, Track::Fr(_) | Track::MinFr(..))) {
+            shared = true;
+            let mut open: Vec<usize> = Vec::new();
+            let mut fixed = 0.0f32;
+            let mut total_fr = 0.0f32;
+            for i in 0..out.len() {
+                match share(i) {
+                    Some((f, _)) => {
+                        open.push(i);
+                        total_fr += f;
+                    }
+                    None => fixed += out[i].1,
+                }
+            }
+            while !open.is_empty() {
+                let unit = ((avail - gaps - fixed) / total_fr).max(0.0);
+                let n = open.len();
+                open.retain(|&i| {
+                    let (f, min) = share(i).unwrap();
+                    let v = unit * f;
+                    out[i].1 = v.max(min);
+                    if v < min {
+                        fixed += min;
+                        total_fr -= f;
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if open.len() == n {
+                    break;
+                }
             }
         }
         if !shared && stretch && free > 0.0 {
             let n = tracks.iter().filter(|t| gives(t)).count() as f32;
-            size.iter_mut().zip(tracks).filter(|t| gives(t.1)).for_each(|t| *t.0 += free / n);
+            out.iter_mut().zip(tracks).filter(|t| gives(t.1)).for_each(|t| t.0.1 += free / n);
         }
     }
     let mut at = 0.0;
-    size.into_iter().map(|s| {
-        let here = at;
-        at += s + gap;
-        (here, s)
-    }).collect()
+    for t in &mut out {
+        t.0 = at;
+        at += t.1 + gap;
+    }
+    out
 }
 
 /// Puts children into free cells, row by row.
-fn place(kids: impl Iterator<Item = (NodeId, [u16; 4])>, cols: usize) -> (Vec<Placed>, usize) {
-    let mut out: Vec<Placed> = vec![];
+fn place(kids: impl Iterator<Item = (NodeId, [u16; 4])>, cols: usize, cap: usize) -> (Vec<Placed>, usize, bool) {
+    let mut out: Vec<Placed> = Vec::with_capacity(cap);
     let mut taken: Vec<bool> = vec![];
-    let (mut at, mut rows) = (0, 0);
+    let (mut at, mut rows, mut row_span) = (0, 0, false);
     // Without spans and fixed places every child simply takes the next cell.
     let mut plain = true;
     for (id, [c, r, cs, rs]) in kids {
@@ -235,6 +262,7 @@ fn place(kids: impl Iterator<Item = (NodeId, [u16; 4])>, cols: usize) -> (Vec<Pl
             taken = vec![true; at];
         }
         let (cs, rs) = ((cs.max(1) as usize).min(cols), rs.max(1) as usize);
+        row_span |= rs > 1;
         let free = |taken: &[bool], x: usize, y: usize| {
             x + cs <= cols && (y..y + rs).all(|y| (x..x + cs).all(|x| !taken.get(y * cols + x).copied().unwrap_or(false)))
         };
@@ -258,7 +286,7 @@ fn place(kids: impl Iterator<Item = (NodeId, [u16; 4])>, cols: usize) -> (Vec<Pl
         rows = rows.max(y + rs);
         out.push(Placed(id, [x, y, cs, rs]));
     }
-    (out, rows)
+    (out, rows, row_span)
 }
 
 impl Ui {
@@ -267,18 +295,26 @@ impl Ui {
     }
 
     fn plan(&mut self, grid: &Grid, kids: &[NodeId], st: &Style, w: f32, h: f32, fits: bool, scale: f32) -> Plan {
-        let flow: Vec<(NodeId, [u16; 4])> = kids.iter().map(|&c| (c, self.n(c).st)).filter(|c| c.1.in_flow()).map(|c| (c.0, c.1.cell)).collect();
-        let tracks = match &grid.cols {
-            Columns::Tracks(t) => t.clone(),
+        let (tracks_buf, tracks): (Vec<Track>, &[Track]) = match &grid.cols {
+            Columns::Tracks(t) => (vec![], t),
             Columns::Fill(min) | Columns::Fit(min) => {
-                let mut n = if w.is_finite() { ((w + st.gap[0]) / (min + st.gap[0]).max(1.0) + 0.001).floor().max(1.0) as usize } else { flow.len().max(1) };
+                let mut n = if w.is_finite() { ((w + st.gap[0]) / (min + st.gap[0]).max(1.0) + 0.001).floor().max(1.0) as usize } else { kids.iter().filter(|&&c| self.nodes.at(c).st.in_flow()).count().max(1) };
                 if matches!(grid.cols, Columns::Fit(_)) {
-                    n = n.min(flow.iter().map(|f| f.1[2].max(1) as usize).sum::<usize>().max(1));
+                    let count: usize = kids.iter().filter_map(|&c| {
+                        let s = &self.nodes.at(c).st;
+                        s.in_flow().then_some(s.cell[2].max(1) as usize)
+                    }).sum();
+                    n = n.min(count.max(1));
                 }
-                vec![if w.is_finite() { Track::Fr(1.0) } else { Track::Px(*min) }; n]
+                let v = vec![if w.is_finite() { Track::Fr(1.0) } else { Track::Px(*min) }; n];
+                (v, &[])
             }
         };
-        let (items, rows) = place(flow.into_iter(), tracks.len());
+        let tracks = if tracks_buf.is_empty() { tracks } else { &tracks_buf };
+        let (items, rows, row_span) = place(kids.iter().filter_map(|&c| {
+            let s = &self.nodes.at(c).st;
+            s.in_flow().then_some((c, s.cell))
+        }), tracks.len(), kids.len());
         let mut want = vec![0.0f32; tracks.len()];
         for Placed(id, [x, _, n, _]) in &items {
             let ask = match tracks[*x] {
@@ -291,15 +327,16 @@ impl Ui {
             }
         }
         let avail = if fits { w } else { f32::INFINITY };
-        let mut cols = size_tracks(&tracks, &want, avail, st.gap[0], true);
+        let mut cols = size_tracks(tracks, &want, avail, st.gap[0], true);
         if !fits && ends(&cols) > w {
-            cols = size_tracks(&tracks, &want, w, st.gap[0], true);
+            cols = size_tracks(tracks, &want, w, st.gap[0], true);
         }
         let rt: Vec<Track> = (0..rows).map(|i| grid.rows.get(i).copied().unwrap_or(grid.auto_row)).collect();
         let mut want = vec![0.0f32; rows];
         let fixed = |t: &Track| matches!(t, Track::Px(_));
         // Children that cover several rows come last: they only add what is still missing.
-        for pass in [false, true] {
+        let passes: &[bool] = if row_span { &[false, true] } else { &[false] };
+        for &pass in passes {
             for Placed(id, [x, y, cs, rs]) in items.iter().filter(|p| (p.1[3] > 1) == pass) {
                 if rt[*y..y + rs].iter().all(fixed) {
                     continue;

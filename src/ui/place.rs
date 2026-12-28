@@ -148,6 +148,9 @@ impl Ui {
 
     /// Which of the elements whose place somebody wants to know have moved, and where to.
     pub fn moved_to(&mut self) -> Vec<(Signal<Rect>, Rect)> {
+        if self.placed.is_empty() {
+            return vec![];
+        }
         let mut watched = std::mem::take(&mut self.placed);
         watched.retain(|w| w.1.alive());
         let moved = watched.iter_mut().filter_map(|w| {
@@ -162,6 +165,32 @@ impl Ui {
     /// The box around the element in its window.
     pub fn bounds(&self, id: NodeId) -> Rect {
         let r = self.n(id).rect;
+        let (mut x, mut y, mut cur) = (0.0f32, 0.0f32, id);
+        let mut transformed = false;
+        loop {
+            let n = self.n(cur);
+            if n.layer.as_ref().is_some_and(|(_, p)| p.scale != 1.0 || p.rotate != 0.0) {
+                transformed = true;
+                break;
+            }
+            let (sx, sy) = self.spot(cur);
+            x += sx;
+            y += sy;
+            if n.parent == NONE {
+                break;
+            }
+            cur = n.parent;
+            let ([ox, oy], k) = self.content_shift(cur);
+            if k != 1.0 {
+                transformed = true;
+                break;
+            }
+            x += ox;
+            y += oy;
+        }
+        if !transformed {
+            return Rect { x: x.min(x + r.w), y: y.min(y + r.h), w: r.w.abs(), h: r.h.abs() };
+        }
         let p = [(0.0, 0.0), (r.w, 0.0), (0.0, r.h), (r.w, r.h)].map(|(x, y)| self.to_window(id, x, y));
         let (x, y) = p.iter().fold((f32::MAX, f32::MAX), |a, p| (a.0.min(p.0), a.1.min(p.1)));
         let (x1, y1) = p.iter().fold((f32::MIN, f32::MIN), |a, p| (a.0.max(p.0), a.1.max(p.1)));
