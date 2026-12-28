@@ -295,6 +295,13 @@ impl Ui {
         out
     }
     pub fn is_text_field(&self, id: NodeId) -> bool {
+        let Some(e) = self.n(id).ext.as_ref() else { return false };
+        if e.edit.is_some() || e.semantics.role == Role::TextInput || e.semantics.text.is_some() {
+            return true;
+        }
+        if e.widget.is_none() {
+            return false;
+        }
         let m = self.meaning(id);
         m.role == Role::TextInput || m.text.is_some()
     }
@@ -401,14 +408,129 @@ impl Ui {
 
     // ---- Moving ----
 
+    fn active_focus(&self, id: NodeId) -> bool {
+        let n = self.n(id);
+        !n.st.away() && !n.ext.as_ref().is_some_and(|e| e.semantics.hidden || e.semantics.disabled)
+    }
+
+    /// First (or last when `back`) Tab stop in `id`, and whether `add_stops` would emit anything in it.
+    fn first_stop_in(&self, id: NodeId, top: bool, back: bool) -> (Option<NodeId>, bool) {
+        if !self.active_focus(id) {
+            return (None, false);
+        }
+        let e = self.n(id).ext.as_deref();
+        let own = e.is_some_and(|e| e.takes_focus());
+        let own_tab = own && !e.unwrap().keys.skip_tab;
+        if !back && own_tab {
+            return (Some(id), true);
+        }
+        let mut any = own;
+        if !top && self.arrows(id).is_some() {
+            let inner = self.members(id);
+            if let Some(stop) = self.entry(id, &inner) {
+                return (Some(stop), true);
+            }
+        } else if !back {
+            for &c in &self.n(id).children {
+                let (found, a) = self.first_stop_in(c, false, false);
+                any |= a;
+                if found.is_some() {
+                    return (found, true);
+                }
+            }
+        } else {
+            for &c in self.n(id).children.iter().rev() {
+                let (found, a) = self.first_stop_in(c, false, true);
+                any |= a;
+                if found.is_some() {
+                    return (found, true);
+                }
+            }
+        }
+        if back && own_tab {
+            return (Some(id), true);
+        }
+        if !any && self.overflows(id) {
+            return (Some(id), true);
+        }
+        (None, any)
+    }
+
+    /// Next (or previous when `back`) Tab stop from `now` below `root`, matching `stops(root, now)`.
+    pub(crate) fn next_stop(&self, root: NodeId, now: NodeId, back: bool) -> Option<NodeId> {
+        if now == NONE || !self.usable(now, root) {
+            return self.first_stop_in(root, true, back).0;
+        }
+        // An outer non-root arrows group collapses its descendants to one Tab stop.
+        let mut group = None;
+        let mut p = self.n(now).parent;
+        while p != NONE && p != root {
+            if self.arrows(p).is_some() {
+                group = Some(p);
+            }
+            p = self.n(p).parent;
+        }
+        let start = if let Some(g) = group {
+            let inner = self.members(g);
+            let entry = self.entry(g, &inner);
+            let Some(stop) = entry.filter(|_| inner.contains(&now)) else {
+                return self.first_stop_in(root, true, back).0;
+            };
+            if !back && stop != now {
+                return Some(stop);
+            }
+            if back && self.n(g).ext.as_ref().is_some_and(|e| e.takes_focus() && !e.keys.skip_tab) {
+                return Some(g);
+            }
+            g
+        } else {
+            if !back {
+                if now != root && self.arrows(now).is_some() {
+                    if let Some(s) = self.entry(now, &self.members(now)) {
+                        return Some(s);
+                    }
+                } else {
+                    for &c in &self.n(now).children {
+                        if let Some(s) = self.first_stop_in(c, false, false).0 {
+                            return Some(s);
+                        }
+                    }
+                }
+            }
+            now
+        };
+        let mut cur = start;
+        while cur != root {
+            let p = self.n(cur).parent;
+            let kids = &self.n(p).children;
+            if let Some(pos) = kids.iter().position(|&c| c == cur) {
+                if !back {
+                    for &sib in &kids[pos + 1..] {
+                        if let Some(s) = self.first_stop_in(sib, false, false).0 {
+                            return Some(s);
+                        }
+                    }
+                } else {
+                    for &sib in kids[..pos].iter().rev() {
+                        if let Some(s) = self.first_stop_in(sib, false, true).0 {
+                            return Some(s);
+                        }
+                    }
+                }
+            }
+            if back && self.n(p).ext.as_ref().is_some_and(|e| e.takes_focus() && !e.keys.skip_tab) {
+                return Some(p);
+            }
+            cur = p;
+        }
+        self.first_stop_in(root, true, back).0
+    }
+
     /// Tab order is the order in the tree.
     pub fn move_focus(&mut self, win: WindowId, back: bool) -> Calls {
         let Some((root, now)) = self.win(win).map(|w| (w.root, w.focus)) else { return vec![] };
-        let order = self.stops(self.scope(win).unwrap_or(root), now);
-        let n = order.len();
-        let at = order.iter().position(|s| s.0 == now).unwrap_or(if back { 0 } else { n.max(1) - 1 });
-        let next = (1..=n).map(|i| order[(at + if back { n - i } else { i }) % n]).find(|s| s.1);
-        next.map_or(vec![], |s| self.focus(win, s.0))
+        let top = self.scope(win).unwrap_or(root);
+        self.next_stop(top, now, back).map_or(vec![], |s| self.focus(win, s))
     }
 
     fn next_in_group(&self, group: NodeId, now: NodeId, k: &KeyEvent) -> Option<NodeId> {
@@ -743,5 +865,53 @@ impl Ui {
         let l = self.ring_layer();
         commit.ops.push(Op::Content(l, c));
         commit.ops.push(Op::Props(l, Box::new(Props { window, x: rect.x, y: rect.y, w: rect.w, h: rect.h, ..Default::default() })));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TestApp;
+
+    #[test]
+    fn next_stop_matches_stops_for_every_node() {
+        let ids: Rc<RefCell<Vec<NodeId>>> = Rc::default();
+        let out = ids.clone();
+        let app = TestApp::new(400.0, 400.0, move || {
+            let keep = |e: El| {
+                out.borrow_mut().push(e.0);
+                e
+            };
+            let b1 = keep(col().size(20.0, 20.0).on_click(|| {}));
+            let b2 = keep(col().size(20.0, 20.0).on_click(|| {}).skip_tab());
+            let b3 = keep(col().size(20.0, 20.0).on_click(|| {}).disabled(true));
+            let b4 = keep(col().size(20.0, 20.0).on_click(|| {}).visible(false));
+            let g1a = keep(col().size(20.0, 20.0).on_click(|| {}));
+            let g1b = keep(col().size(20.0, 20.0).on_click(|| {}).checked(true));
+            let g1 = keep(row().role(Role::RadioGroup).children([g1a, g1b]));
+            let g2a = keep(col().size(20.0, 20.0).on_click(|| {}));
+            let g2 = keep(row().focusable().arrow_keys(Arrows::Row).child(g2a));
+            let sc = keep(col().size(40.0, 40.0).scroll().child(col().size(40.0, 200.0)));
+            let b5 = keep(col().size(20.0, 20.0).on_click(|| {}));
+            let root = keep(col().children([b1, b2, b3, b4, g1, g2, sc, b5]));
+            root
+        });
+        let _ = &app;
+        ui(|u| {
+            let root = u.windows[0].root;
+            let mut all = ids.borrow().clone();
+            all.push(NONE);
+            all.push(root);
+            for now in all {
+                for back in [false, true] {
+                    let order = u.stops(root, now);
+                    let n = order.len();
+                    let at = order.iter().position(|s| s.0 == now).unwrap_or(if back { 0 } else { n.max(1) - 1 });
+                    let expected = (1..=n).map(|i| order[(at + if back { n - i } else { i }) % n]).find(|s| s.1).map(|s| s.0);
+                    let got = u.next_stop(root, now, back);
+                    assert_eq!(got, expected, "now={now} back={back} order={order:?}");
+                }
+            }
+        });
     }
 }

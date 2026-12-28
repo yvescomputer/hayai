@@ -165,10 +165,14 @@ impl Command {
 /// and enabled, in the order they appear.
 pub fn commands(win: WindowId) -> Vec<Command> {
     ui(|u| {
+        if u.shortcuts.is_empty() {
+            return vec![];
+        }
         let Some(root) = u.win(win).map(|w| w.root) else { return vec![] };
         let mut out = vec![];
-        for id in u.under(root).into_iter().filter(|id| u.shortcuts.contains(id)) {
-            for s in &u.n(id).ext.as_ref().unwrap().keys.shortcuts {
+        for id in u.under(root) {
+            let Some(shortcuts) = u.n(id).ext.as_ref().map(|e| &e.keys.shortcuts).filter(|s| !s.is_empty()) else { continue };
+            for s in shortcuts {
                 let name = s.name.clone().unwrap_or_else(|| if id == root { String::new() } else { u.spoken(id) });
                 out.push(Command { name, keys: s.shown(), el: El(id), run: s.run.clone() });
             }
@@ -217,9 +221,16 @@ pub(crate) fn run_shortcut(win: WindowId, k: &KeyEvent) -> bool {
     if matches!(k.key, Key::Other(_)) && k.text.is_none() {
         return false; // most likely Shift or Control by itself
     }
-    let chord = in_chord(win);
     let (used, run) = ui(|u| {
         let Some(w) = u.win(win) else { return (false, None) };
+        let chord = w.chord.1.is_some_and(|t| clock::now() - t < Duration::from_secs(2));
+        if !chord {
+            w.chord = Chord::default();
+        }
+        if u.shortcuts.is_empty() && !chord {
+            return (false, None);
+        }
+        let w = u.win(win).unwrap();
         let (root, focus) = (w.root, w.focus);
         let typed = std::mem::take(&mut w.chord).0;
         let typing = focus != NONE && !chord && u.is_text_field(focus);
