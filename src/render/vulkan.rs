@@ -110,6 +110,27 @@ struct Chunk {
 struct Stored {
     block: Option<Block>,
     at: [u64; 4],
+    ground: Option<Ground>,
+}
+
+/// The shape a content begins with, if it is nothing but one opaque colour: its number, box and colour. Where it covers
+/// all there is to draw, nothing below it is drawn, and clearing costs much less than a shape.
+#[derive(Clone, Copy)]
+struct Ground {
+    at: u32,
+    rect: [f32; 4],
+    color: u32,
+}
+impl Ground {
+    fn of(at: u32, s: &Shape) -> Option<Ground> {
+        let plain = s.fill_kind == 0 && s.colors[0] >> 24 == 255 && s.radii == [0.0; 4] && s.border_width <= 0.0;
+        plain.then_some(Ground { at, rect: s.rect, color: s.colors[0] })
+    }
+    fn covers(&self, l: &super::LayerData, area: Scissor) -> bool {
+        let ([a, b, c, d], [x, y, w, h], area) = (l.m, self.rect, area.map(|v| v as f32));
+        a > 0.0 && d > 0.0 && b == 0.0 && c == 0.0 && l.opacity == 1.0 && l.clip.radius <= 0.0
+            && x * a + l.t[0] <= area[0] && y * d + l.t[1] <= area[1] && (x + w) * a + l.t[0] >= area[2] && (y + h) * d + l.t[1] >= area[3]
+    }
 }
 
 struct PerFrame {
@@ -673,21 +694,23 @@ impl Gpu {
             size = (size + p.len() as u64).next_multiple_of(16);
         }
         if size == 0 {
-            return Ok(Stored { block: None, at });
+            return Ok(Stored { block: None, at, ground: None });
         }
+        let first = c.runs.first().filter(|r| matches!(r.kind, RunKind::Shapes)).map(|r| r.start);
+        let ground = first.and_then(|i| Ground::of(i, c.shapes.get(i as usize)?));
         let block = self.alloc(size)?;
         for (at, p) in at.iter_mut().zip(parts) {
             self.write(&block, *at, p);
             *at += self.address(&block);
         }
-        Ok(Stored { block: Some(block), at })
+        Ok(Stored { block: Some(block), at, ground })
     }
 
     /// Writes what changed into the copies of frame `at`. The GPU must be done with that frame.
     fn apply_patches(&mut self, at: usize) {
         let mut all = std::mem::take(&mut self.patches[at]);
         for (c, p) in all.drain(..) {
-            let Some(Stored { block: Some(b), at: [shapes, glyphs, ..] }) = self.stored(at, c) else { continue };
+            let Some(Stored { block: Some(b), at: [shapes, glyphs, ..], .. }) = self.stored(at, c) else { continue };
             let start = self.address(b);
             Patch::pieces(&p.shapes_at, &p.shapes, |i, v| self.write(b, shapes - start + size_of_val(&p.shapes[..1]) as u64 * i as u64, cast_slice(v)));
             Patch::pieces(&p.glyphs_at, &p.glyphs, |i, v| self.write(b, glyphs - start + size_of_val(&p.glyphs[..1]) as u64 * i as u64, cast_slice(v)));
@@ -1060,18 +1083,32 @@ impl Gpu {
         }
     }
 
+    /// The last draw that begins with one colour all over `area`, and that colour. Only looks at the first few.
+    fn ground(&self, f: &Frame, area: Scissor) -> Option<(usize, [f32; 4])> {
+        let draws = f.draws.iter().take(20).take_while(|d| matches!(d, Draw::Runs { .. })).enumerate();
+        draws.filter_map(|(i, d)| {
+            let Draw::Runs { content: Some(c), first, layer, scissor, .. } = d else { return None };
+            let g = self.contents[c.0 as usize].as_ref()?.ground?;
+            let r = f.runs.get(*first as usize)?;
+            let fine = matches!(r.kind, RunKind::Shapes) && r.start == g.at && r.count > 0 && cut(*scissor, area) == area && g.covers(&f.layers[*layer as usize], area);
+            fine.then_some((i, g.color.to_le_bytes().map(|v| v as f32 / 255.0)))
+        }).last()
+    }
+
     /// Everything between the first and the last pixel. `screen` is ready to be drawn into, before and after.
     unsafe fn record(&mut self, cmd: vk::CommandBuffer, t: &mut Target, f: &Frame, screen: &mut Surf, layers: u64, own_shapes: u64) -> R<()> {
         unsafe {
             let vp = [t.extent.width as f32, t.extent.height as f32];
             let everything = [0, 0, t.extent.width as i32, t.extent.height as i32];
+            let ground = self.ground(f, screen.area);
             let mut stack: Vec<Surf> = vec![];
-            self.begin(cmd, screen.view, everything, Some(if t.empty { [0.0; 4] } else { f.clear }), vp);
+            let clear = if t.empty { [0.0; 4] } else { f.clear };
+            self.begin(cmd, screen.view, everything, Some(ground.map_or(clear, |g| g.1)), vp);
             let mut b = Bound::default();
             // Panels of glass whose blur is there already, for as long as it is.
             let mut blurred: Vec<(usize, [f32; 4])> = vec![];
             let push = DrawPush { data: 0, layers, viewport: vp, layer: 0, time: f.time };
-            for (i, draw) in f.draws.iter().enumerate() {
+            for (i, draw) in f.draws.iter().enumerate().skip(ground.map_or(0, |g| g.0)) {
                 if !matches!(draw, Draw::Runs { .. }) {
                     self.finish_stretch(cmd, &mut b, push);
                 }
@@ -1092,7 +1129,15 @@ impl Gpu {
                             },
                             None => [own_shapes, 0, 0, 0],
                         };
-                        for r in &f.runs[*first as usize..(*first + *count) as usize] {
+                        for (n, r) in f.runs[*first as usize..(*first + *count) as usize].iter().enumerate() {
+                            let mut r = *r;
+                            if n == 0 && ground.is_some_and(|g| g.0 == i) {
+                                // That is what was cleared to.
+                                (r.start, r.count) = (r.start + 1, r.count - 1);
+                                if r.count == 0 {
+                                    continue;
+                                }
+                            }
                             let (p, data, set) = match r.kind {
                                 RunKind::Shapes | RunKind::Glyphs => {
                                     let glyphs = matches!(r.kind, RunKind::Glyphs);
@@ -1477,6 +1522,13 @@ impl Renderer for Gpu {
     }
     fn patch(&mut self, c: ContentId, p: Box<Patch>) -> R<()> {
         let p: Arc<Patch> = p.into();
+        if let Some(s) = &mut self.contents[c.0 as usize] && let Some(Ground { at, .. }) = s.ground {
+            Patch::pieces(&p.shapes_at, &p.shapes, |i, v| {
+                if let Some(new) = (at as usize).checked_sub(i).and_then(|n| v.get(n)) {
+                    s.ground = Ground::of(at, new);
+                }
+            });
+        }
         for at in 0..FRAMES {
             self.patches[at].push((c.0, p.clone()));
             // A window that is not shown draws no frames that would take them.
@@ -1699,6 +1751,46 @@ mod tests {
             }
             println!("{n} panels, {}: {best:.1} us of CPU time a frame, {:.0} us on the GPU", if apart > 0.0 { "each over the last" } else { "each on its own" }, gpu.gpu_time * 1e6);
         }
+    }
+
+    /// What is below a plain colour is not drawn, and nobody can tell.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_colour_all_over_hides_what_is_below() {
+        use crate::{render::soft::Soft, scene::Run};
+        let (id, all) = (WindowId(0), [0, 0, 64, 48]);
+        let plain = |rect, color| Shape { rect, colors: [color; 4], ..Default::default() };
+        let content = |shapes: Vec<Shape>| Content { runs: vec![Run { kind: RunKind::Shapes, start: 0, count: shapes.len() as u32 }], shapes, changing: true, ..Default::default() };
+        let below = content(vec![plain([-10.0, -10.0, 200.0, 200.0], 0xFF20_40FF), plain([4.0, 4.0, 9.0, 9.0], 0xFF00_FF00)]);
+        let above = content(vec![plain([0.0, 0.0, 64.0, 48.0], 0xFF80_3010), plain([20.0, 9.0, 9.0, 9.0], 0x80FF_FFFF)]);
+        let here = LayerData { m: [1.0, 0.0, 0.0, 1.0], t: [0.0; 2], opacity: 1.0, lcd: 0.0, clip: Clip::NONE };
+        let round = Clip { rect: [0.0, 0.0, 64.0, 48.0], radius: 9.0, ..Clip::NONE };
+        let cases = [
+            (Some(1), here, all), (Some(1), LayerData { m: [2.0, 0.0, 0.0, 2.0], ..here }, all), (Some(0), LayerData { t: [0.5, 0.0], ..here }, all), (Some(0), LayerData { opacity: 0.5, ..here }, all),
+            (Some(0), LayerData { m: [0.8, 0.6, -0.6, 0.8], ..here }, all), (Some(0), LayerData { clip: round, ..here }, all), (Some(0), here, [0, 0, 64, 40]),
+        ];
+        let (mut gpu, mut cpu) = (Gpu::new().unwrap(), Soft::new());
+        let ids = [&mut gpu as &mut dyn Renderer, &mut cpu].map(|r| {
+            r.attach(id, RawWindow::Headless, 64, 48).unwrap();
+            [&below, &above].map(|c| r.upload(c).unwrap())
+        });
+        let frame = |ids: [ContentId; 2], layer, scissor| {
+            let draw = |i: usize| Draw::Runs { content: Some(ids[i]), first: i as u32, count: 1, layer: i as u32, scissor: if i == 1 { scissor } else { all }, box_: [-99.0, -99.0, 199.0, 199.0] };
+            Frame { layers: vec![here, layer], runs: vec![below.runs[0], above.runs[0]], draws: vec![draw(0), draw(1)], ..Default::default() }
+        };
+        let mut check = |gpu: &mut Gpu, want: Option<usize>, layer, scissor| {
+            assert_eq!(gpu.ground(&frame(ids[0], layer, scissor), all).map(|g| g.0), want, "{layer:?} {scissor:?}");
+            gpu.draw(id, &frame(ids[0], layer, scissor), &mut || ()).unwrap();
+            cpu.draw(id, &frame(ids[1], layer, scissor), &mut || ()).unwrap();
+            let (a, b) = (gpu.read(id).unwrap().2, cpu.read(id).unwrap().2);
+            let most = a.iter().zip(&b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(most <= 3, "differs by {most}: {layer:?} {scissor:?}");
+        };
+        cases.into_iter().for_each(|(want, layer, scissor)| check(&mut gpu, want, layer, scissor));
+        // It gets see-through while it is there.
+        let change = Patch { shapes_at: vec![(0, 1)], shapes: vec![plain([0.0, 0.0, 64.0, 48.0], 0x8000_00FF)], ..Default::default() };
+        gpu.patch(ids[0][1], Box::new(change)).unwrap();
+        assert_eq!(gpu.ground(&frame(ids[0], here, all), all).map(|g| g.0), Some(0));
     }
 
     /// Draws random frames with the GPU and the CPU, which have to agree. Needs a GPU, or Mesa's lavapipe:
