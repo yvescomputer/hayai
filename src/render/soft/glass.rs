@@ -37,8 +37,14 @@ fn smooth(t: f32) -> (i32, [f32; 4]) {
     (i as i32 - 1, [a, b, 1.0 - a - b - d, d])
 }
 
+dual! {
+    mod edge_span (g: &Glass, back: &Level, row: &mut [u32], x0: i32, y: i32) {
+        eights!(row, x0, |p, x| edge(g, back, p, x, y));
+    }
+}
+
 #[inline(always)]
-pub fn draw_glass(g: &Glass, back: &Level, to: &Surface, a: Area) {
+fn draw_glass_inner<const WIDE: bool>(g: &Glass, back: &Level, to: &Surface, a: Area) {
     let [x, y, w, h] = g.rect;
     let (half, mid) = ([w / 2.0, h / 2.0], [x + w / 2.0, y + h / 2.0]);
     let bezel = (g.refraction * 1.6).max(1.0);
@@ -52,6 +58,18 @@ pub fn draw_glass(g: &Glass, back: &Level, to: &Surface, a: Area) {
     }
     let cut = clips(&g.clip, a);
     let mut under = [0; 256];
+    let run_edge = |row: &mut [u32], x0: i32, y: i32| {
+        let _ = WIDE;
+        if row.is_empty() {
+            return;
+        }
+        #[cfg(target_arch = "x86_64")]
+        if WIDE {
+            unsafe { edge_span::wide(g, back, row, x0, y) };
+            return;
+        }
+        edge_span::base(g, back, row, x0, y);
+    };
     for row in a[1]..a[3] {
         if cut {
             let old = to.row(a[0], a[2], row);
@@ -70,7 +88,7 @@ pub fn draw_glass(g: &Glass, back: &Level, to: &Surface, a: Area) {
         let (from, end) = if alike > 0.0 { ((mid[0] - alike).ceil() as i32, (mid[0] + alike).floor() as i32) } else { (a[2], a[2]) };
         let (from, end) = (from.clamp(a[0], a[2]), end.clamp(a[0], a[2]));
         let (from, end) = if from < end { (from, end) } else { (a[2], a[2]) };
-        eights(to.row(a[0], from, row), a[0], |p, x| edge(g, back, p, x, row));
+        run_edge(to.row(a[0], from, row), a[0], row);
         let span = to.row(from, end, row);
         if !span.is_empty() && ay < 0.0 {
             let e = (1.0 + ay / bezel).clamp(0.0, 1.0);
@@ -83,20 +101,39 @@ pub fn draw_glass(g: &Glass, back: &Level, to: &Surface, a: Area) {
         } else if !span.is_empty() && g.shadow_color >> 24 != 0 {
             let k = unpack(g.shadow_color);
             let v = shadow_cover(F::new(0.0), F::new(py - g.shadow[1]), sh_half, F::new(sh_corner), g.shadow[2]).0[0] * k[3] * g.opacity;
-            eights(span, from, |p, _| blend(p, [k[0] * v, k[1] * v, k[2] * v, v].map(F::new), F::new(v)));
+            let sh = [F::new(k[0] * v), F::new(k[1] * v), F::new(k[2] * v), F::new(v)];
+            let cov = F::new(v);
+            eights!(span, from, |p, _x| blend(p, sh, cov));
         }
-        eights(to.row(end, a[2], row), end, |p, x| edge(g, back, p, x, row));
+        run_edge(to.row(end, a[2], row), end, row);
         if cut {
             let mut old = under[..(a[2] - a[0]) as usize].chunks(N);
-            eights(to.row(a[0], a[2], row), a[0], |p, x| {
+            eights!(to.row(a[0], a[2], row), a[0], |p, x| {
                 let v = clip_cover(&g.clip, F::ramp(x as f32 + 0.5), F::new(py + mid[1]));
                 let mut t = [0; N];
                 let o = old.next().unwrap();
                 t[..o.len()].copy_from_slice(o);
                 let (new, old) = (load(p), load(&t));
-                store(p, std::array::from_fn(|i| old[i] + (new[i] - old[i]) * v));
+                store(p, [
+                    old[0] + (new[0] - old[0]) * v,
+                    old[1] + (new[1] - old[1]) * v,
+                    old[2] + (new[2] - old[2]) * v,
+                    old[3] + (new[3] - old[3]) * v,
+                ]);
             });
         }
+    }
+}
+
+pub mod glass_draw {
+    use super::*;
+    pub fn base(g: &Glass, back: &Level, to: &Surface, a: Area) {
+        draw_glass_inner::<false>(g, back, to, a);
+    }
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,fma")]
+    pub unsafe fn wide(g: &Glass, back: &Level, to: &Surface, a: Area) {
+        draw_glass_inner::<true>(g, back, to, a);
     }
 }
 
@@ -120,25 +157,33 @@ fn inside(g: &Glass, back: &Level, span: &mut [u32], x0: i32, y: i32, columns: &
         *o = tinted(g, &tint, c, add);
     }
     let mut colors = [[0.0f32; 4]; N];
-    let (keep, fy) = (F::new(1.0 - g.opacity), F::new(y as f32 + 0.5));
-    let mut at = 0;
-    eights(span, x0, |p, x| {
+    let (keep, fy, scale) = (F::new(1.0 - g.opacity), F::new(y as f32 + 0.5), 255.0 * g.opacity);
+    eights!(span, x0, |p, x| {
+        let at = (x - x0) as usize;
         for (o, (i, w)) in colors.iter_mut().zip(&columns[at..(at + N).min(columns.len())]) {
             let t = &line[((i - first) as usize).min(132)..][..4];
             for c in 0..4 {
                 o[c] = t[0][c] * w[0] + t[1][c] * w[1] + t[2][c] * w[2] + t[3][c] * w[3];
             }
         }
-        at += N;
         let n = noise(F::ramp(x as f32 + 0.5), fy);
         let d = load(p);
-        store(p, std::array::from_fn(|c| {
-            let mut v = [0.0; N];
-            for i in 0..N {
-                v[i] = colors[i][c];
-            }
-            (F(v) + n).clamp(0.0, 1.0) * (255.0 * g.opacity) + d[c] * keep
-        }));
+        let mut r = [0.0; N];
+        let mut gr = [0.0; N];
+        let mut b = [0.0; N];
+        let mut al = [0.0; N];
+        for i in 0..N {
+            r[i] = colors[i][0];
+            gr[i] = colors[i][1];
+            b[i] = colors[i][2];
+            al[i] = colors[i][3];
+        }
+        store(p, [
+            (F(r) + n).clamp(0.0, 1.0) * scale + d[0] * keep,
+            (F(gr) + n).clamp(0.0, 1.0) * scale + d[1] * keep,
+            (F(b) + n).clamp(0.0, 1.0) * scale + d[2] * keep,
+            (F(al) + n).clamp(0.0, 1.0) * scale + d[3] * keep,
+        ]);
     });
 }
 
@@ -149,8 +194,8 @@ fn edge(g: &Glass, back: &Level, p: &mut [u32; N], x0: i32, y: i32) {
     let half = [w / 2.0, h / 2.0];
     let (fx, fy) = (F::ramp(x0 as f32 + 0.5), F::new(y as f32 + 0.5));
     let (px, py) = (fx - (x + half[0]), fy - (y0 + half[1]));
-    let dist = |px, py| distance(px, py, half, [g.radius; 4], g.smoothing);
-    let d = dist(px, py);
+    let radii = [g.radius; 4];
+    let d = distance(px, py, half, radii, g.smoothing);
     let one = F::new(1.0);
     let zero = F::new(0.0);
     let c = (F::new(0.5) - d).clamp(0.0, 1.0);
@@ -162,7 +207,8 @@ fn edge(g: &Glass, back: &Level, p: &mut [u32; N], x0: i32, y: i32) {
         o = [a * k[0], a * k[1], a * k[2], a];
     }
     if c.gt(0.0).any() {
-        let (nx, ny) = (dist(px + 1.0, py) - dist(px - 1.0, py), dist(px, py + 1.0) - dist(px, py - 1.0));
+        let nx = distance(px + 1.0, py, half, radii, g.smoothing) - distance(px - 1.0, py, half, radii, g.smoothing);
+        let ny = distance(px, py + 1.0, half, radii, g.smoothing) - distance(px, py - 1.0, half, radii, g.smoothing);
         let len = nx.hypot(ny).max(F::new(1e-4));
         let (nx, ny) = (nx / len, ny / len);
         let bezel = (g.refraction * 1.6).max(1.0);
@@ -198,11 +244,11 @@ fn edge(g: &Glass, back: &Level, p: &mut [u32; N], x0: i32, y: i32) {
             }
         }
         let n = noise(fx, fy);
-        for i in 0..3 {
-            o[i] = o[i] + (F(s[i]) + n).clamp(0.0, 1.0) * c;
-        }
+        o[0] = o[0] + (F(s[0]) + n).clamp(0.0, 1.0) * c;
+        o[1] = o[1] + (F(s[1]) + n).clamp(0.0, 1.0) * c;
+        o[2] = o[2] + (F(s[2]) + n).clamp(0.0, 1.0) * c;
         o[3] = o[3] + c;
     }
-    let o = o.map(|v| v * g.opacity);
+    let o = [o[0] * g.opacity, o[1] * g.opacity, o[2] * g.opacity, o[3] * g.opacity];
     blend(p, o, o[3]);
 }

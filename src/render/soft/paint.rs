@@ -40,21 +40,25 @@ pub type Px = [F; 4];
 
 #[inline(always)]
 pub fn load(p: &[u32; N]) -> Px {
-    let ch = |shift: u32| {
-        let mut o = [0.0; N];
-        for i in 0..N {
-            o[i] = (p[i] >> shift & 255) as i32 as f32;
-        }
-        F(o)
-    };
-    [ch(16), ch(8), ch(0), ch(24)]
+    let (mut r, mut g, mut b, mut a) = ([0.0; N], [0.0; N], [0.0; N], [0.0; N]);
+    for i in 0..N {
+        let px = p[i];
+        r[i] = ((px >> 16) & 255) as i32 as f32;
+        g[i] = ((px >> 8) & 255) as i32 as f32;
+        b[i] = (px & 255) as i32 as f32;
+        a[i] = (px >> 24) as i32 as f32;
+    }
+    [F(r), F(g), F(b), F(a)]
 }
 /// Colours from 0 to 255.
 #[inline(always)]
 pub fn store(p: &mut [u32; N], c: Px) {
-    let q = c.map(|v| v + 0.5);
+    let (r, g, b, a) = (c[0] + 0.5, c[1] + 0.5, c[2] + 0.5, c[3] + 0.5);
     for i in 0..N {
-        let [r, g, b, a] = [q[0].0[i], q[1].0[i], q[2].0[i], q[3].0[i]].map(|v| unsafe { v.to_int_unchecked::<i32>() } as u32);
+        let r = unsafe { r.0[i].to_int_unchecked::<i32>() } as u32;
+        let g = unsafe { g.0[i].to_int_unchecked::<i32>() } as u32;
+        let b = unsafe { b.0[i].to_int_unchecked::<i32>() } as u32;
+        let a = unsafe { a.0[i].to_int_unchecked::<i32>() } as u32;
         p[i] = a << 24 | r << 16 | g << 8 | b;
     }
 }
@@ -63,23 +67,42 @@ pub fn store(p: &mut [u32; N], c: Px) {
 pub fn blend(p: &mut [u32; N], c: Px, cover: F) {
     let d = load(p);
     let keep = F::new(1.0) - cover.clamp(0.0, 1.0);
+    let max = F::new(255.0);
     // Noise can lift a colour over its alpha.
-    store(p, std::array::from_fn(|i| (c[i].clamp(0.0, 1.0) * 255.0 + d[i] * keep).min(F::new(255.0))));
+    store(p, [
+        (c[0].clamp(0.0, 1.0) * 255.0 + d[0] * keep).min(max),
+        (c[1].clamp(0.0, 1.0) * 255.0 + d[1] * keep).min(max),
+        (c[2].clamp(0.0, 1.0) * 255.0 + d[2] * keep).min(max),
+        (c[3].clamp(0.0, 1.0) * 255.0 + d[3] * keep).min(max),
+    ]);
 }
-/// Runs `f` on a row in groups of eight; the last group works on a copy.
-#[inline(always)]
-pub fn eights(row: &mut [u32], x0: i32, mut f: impl FnMut(&mut [u32; N], i32)) {
-    let (whole, rest) = row.as_chunks_mut::<N>();
-    for (i, p) in whole.iter_mut().enumerate() {
-        f(p, x0 + (i * N) as i32);
-    }
-    if !rest.is_empty() {
-        let mut t = [0; N];
-        t[..rest.len()].copy_from_slice(rest);
-        f(&mut t, x0 + (whole.len() * N) as i32);
-        rest.copy_from_slice(&t[..rest.len()]);
-    }
+/// Runs a body on a row in groups of eight; the last group works on a copy.
+/// A macro instead of a closure so it always inherits the caller's target features (AVX2 + FMA).
+macro_rules! eights {
+    ($row:expr, $x0:expr, |$p:ident, $x:ident| $body:expr) => {{
+        let row: &mut [u32] = $row;
+        let x0: i32 = $x0;
+        let len = row.len();
+        let mut off = 0usize;
+        let mut tmp = [0u32; N];
+        while off < len {
+            let n = (len - off).min(N);
+            let $x = x0 + off as i32;
+            let $p: &mut [u32; N] = if n == N {
+                (&mut row[off..off + N]).try_into().unwrap()
+            } else {
+                tmp[..n].copy_from_slice(&row[off..off + n]);
+                &mut tmp
+            };
+            let _ = $body;
+            if n != N {
+                row[off..off + n].copy_from_slice(&tmp[..n]);
+            }
+            off += N;
+        }
+    }};
 }
+pub(super) use eights;
 
 pub fn unpack(c: u32) -> [f32; 4] {
     [c & 255, c >> 8 & 255, c >> 16 & 255, c >> 24].map(|v| v as f32 / 255.0)
@@ -96,11 +119,16 @@ fn flat_span(row: &mut [u32], c: [f32; 4]) {
     if c[3] >= 0.9999 {
         row.fill(to_bgra(c));
     } else if c[3] > 0.0 {
-        let s = c.map(|v| F::new(v.clamp(0.0, 1.0) * 255.0));
+        let s = [
+            F::new(c[0].clamp(0.0, 1.0) * 255.0),
+            F::new(c[1].clamp(0.0, 1.0) * 255.0),
+            F::new(c[2].clamp(0.0, 1.0) * 255.0),
+            F::new(c[3].clamp(0.0, 1.0) * 255.0),
+        ];
         let keep = F::new(1.0 - c[3]);
-        eights(row, 0, |p, _| {
+        eights!(row, 0, |p, _x| {
             let d = load(p);
-            store(p, std::array::from_fn(|i| s[i] + d[i] * keep));
+            store(p, [s[0] + d[0] * keep, s[1] + d[1] * keep, s[2] + d[2] * keep, s[3] + d[3] * keep]);
         });
     }
 }
@@ -234,15 +262,20 @@ fn oklab(c: [f32; 4]) -> [f32; 4] {
     ]
 }
 #[inline(always)]
+fn srgb_encode(v: F) -> F {
+    v.gt(0.0031308).pick(v.max(F::new(1e-9)).pow(1.0 / 2.4) * 1.055 - 0.055, v * 12.92)
+}
+#[inline(always)]
 fn from_oklab(l: F, a: F, b: F) -> [F; 3] {
-    let k = [l + a * 0.3963377774 + b * 0.2158037573, l - a * 0.1055613458 - b * 0.0638541728, l - a * 0.0894841775 - b * 1.2914855480];
-    let [x, y, z] = k.map(|v| v * v * v);
+    let k0 = l + a * 0.3963377774 + b * 0.2158037573;
+    let k1 = l - a * 0.1055613458 - b * 0.0638541728;
+    let k2 = l - a * 0.0894841775 - b * 1.2914855480;
+    let (x, y, z) = (k0 * k0 * k0, k1 * k1 * k1, k2 * k2 * k2);
     [
-        x * 4.0767416621 - y * 3.3077115913 + z * 0.2309699292,
-        x * -1.2684380046 + y * 2.6097574011 - z * 0.3413193965,
-        x * -0.0041960863 - y * 0.7034186147 + z * 1.7076147010,
+        srgb_encode(x * 4.0767416621 - y * 3.3077115913 + z * 0.2309699292),
+        srgb_encode(x * -1.2684380046 + y * 2.6097574011 - z * 0.3413193965),
+        srgb_encode(x * -0.0041960863 - y * 0.7034186147 + z * 1.7076147010),
     ]
-    .map(|v| v.gt(0.0031308).pick(v.max(F::new(1e-9)).pow(1.0 / 2.4) * 1.055 - 0.055, v * 12.92))
 }
 #[inline(always)]
 fn atan2(y: F, x: F) -> F {
@@ -408,13 +441,18 @@ impl ShapeOp {
                 let b = (d + s.border_width * self.px + 0.5).clamp(0.0, 1.0);
                 let (b0, b1) = (unpack(s.border[0]), unpack(s.border[1]));
                 let k = ((y - s.rect[1]) / s.rect[3]).clamp(0.0, 1.0);
-                let bc: Px = std::array::from_fn(|i| F::new(b0[i]).mix(F::new(b1[i]), k));
+                let bc: Px = [
+                    F::new(b0[0]).mix(F::new(b1[0]), k),
+                    F::new(b0[1]).mix(F::new(b1[1]), k),
+                    F::new(b0[2]).mix(F::new(b1[2]), k),
+                    F::new(b0[3]).mix(F::new(b1[3]), k),
+                ];
                 let a = bc[3] * b;
                 let under = F::new(1.0) - a;
                 f = [bc[0] * a + f[0] * under, bc[1] * a + f[1] * under, bc[2] * a + f[2] * under, a + f[3] * under];
             }
             let under = (F::new(1.0) - c) * (F::new(1.0) - f[3] * c);
-            o = std::array::from_fn(|i| f[i] * c + o[i] * under);
+            o = [f[0] * c + o[0] * under, f[1] * c + o[1] * under, f[2] * c + o[2] * under, f[3] * c + o[3] * under];
         }
         let mut k = F::new(l.opacity);
         if clipped {
@@ -425,24 +463,36 @@ impl ShapeOp {
             let e = 1.0;
             k = inside(px, self.half[0] + e, py, self.half[1] + e, k, self.shadow);
         }
-        let o = o.map(|v| v * k);
+        let o = [o[0] * k, o[1] * k, o[2] * k, o[3] * k];
         blend(p, o, o[3]);
     }
 
     #[inline(always)]
-    pub fn draw(&self, to: &Surface, a: Area) {
+    fn draw_inner<const WIDE: bool>(&self, to: &Surface, a: Area) {
         let clipped = clips(&self.layer.clip, a);
         let s = &self.s;
+        let shade = |row: &mut [u32], x0: i32, y: i32, clipped: bool| {
+            let _ = WIDE;
+            if row.is_empty() {
+                return;
+            }
+            #[cfg(target_arch = "x86_64")]
+            if WIDE {
+                unsafe { shade_span::wide(self, row, x0, y, clipped) };
+                return;
+            }
+            shade_span::base(self, row, x0, y, clipped);
+        };
         if !self.exact || clipped || s.fill_kind > 1 {
             let hole = if s.fill_kind == 4 { self.unshaded() } else { [0; 4] };
             for y in a[1]..a[3] {
                 if y >= hole[1] && y < hole[3] {
-                    eights(to.row(a[0], hole[0].clamp(a[0], a[2]), y), a[0], |p, x| self.shade(p, x, y, clipped));
+                    shade(to.row(a[0], hole[0].clamp(a[0], a[2]), y), a[0], y, clipped);
                     let x = hole[2].clamp(a[0], a[2]);
-                    eights(to.row(x, a[2], y), x, |p, x| self.shade(p, x, y, clipped));
+                    shade(to.row(x, a[2], y), x, y, clipped);
                     continue;
                 }
-                eights(to.row(a[0], a[2], y), a[0], |p, x| self.shade(p, x, y, clipped));
+                shade(to.row(a[0], a[2], y), a[0], y, clipped);
             }
             return;
         }
@@ -500,13 +550,13 @@ impl ShapeOp {
                 continue;
             }
             let (from, to_) = if from < to_ { (from.clamp(start, end), to_.clamp(start, end)) } else { (end, end) };
-            eights(to.row(start, from, row), start, |p, x| self.shade(p, x, row, false));
+            shade(to.row(start, from, row), start, row, false);
             let color = color.map(|v| v * l.opacity);
             match gradient {
                 None => flat_span(to.row(from, to_, row), color),
                 Some(edge) => self.gradient_span(to.row(from, to_, row), from, row, edge),
             }
-            eights(to.row(to_, end, row), to_, |p, x| self.shade(p, x, row, false));
+            shade(to.row(to_, end, row), to_, row, false);
         }
     }
 
@@ -532,11 +582,11 @@ impl ShapeOp {
         let one = self.gradient_at(x0, fy);
         let o = l.opacity;
         let under = F::new(1.0 - edge[3]);
-        eights(row, x0, |p, x| {
+        eights!(row, x0, |p, x| {
             let n = noise(F::ramp(x as f32 + 0.5), fy);
             let g = if level { one } else { self.gradient_at(x, fy) };
             let c: Px = [(g[0] + n) * g[3], (g[1] + n) * g[3], (g[2] + n) * g[3], g[3]];
-            let c: Px = std::array::from_fn(|i| (c[i] * under + edge[i]) * o);
+            let c: Px = [(c[0] * under + edge[0]) * o, (c[1] * under + edge[1]) * o, (c[2] * under + edge[2]) * o, (c[3] * under + edge[3]) * o];
             blend(p, c, c[3]);
         });
     }
@@ -617,8 +667,41 @@ fn over(p: &mut u32, c: [f32; 4], cover: [f32; 4]) {
     *p = a << 24 | r << 16 | g << 8 | b;
 }
 
+dual! {
+    mod shade_span (op: &ShapeOp, row: &mut [u32], x0: i32, y: i32, clipped: bool) {
+        eights!(row, x0, |p, x| op.shade(p, x, y, clipped));
+    }
+}
+
+pub mod shape_draw {
+    use super::*;
+    pub fn base(op: &ShapeOp, to: &Surface, a: Area) {
+        op.draw_inner::<false>(to, a);
+    }
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,fma")]
+    pub unsafe fn wide(op: &ShapeOp, to: &Surface, a: Area) {
+        op.draw_inner::<true>(to, a);
+    }
+}
+
 #[inline(always)]
-pub fn draw_glyph(g: &Glyph, l: &LayerData, atlas: &Atlas, to: &Surface, a: Area) {
+fn glyph_put(p: &mut u32, flags: u32, c: [f32; 4], light: [f32; 3], t: [f32; 4], m: [f32; 3], o: f32) {
+    if flags == 1 {
+        let a = t[3] * o * c[3];
+        over(p, [t[0] * a, t[1] * a, t[2] * a, a], [a; 4]);
+    } else {
+        // Light text is lifted, as in glyph.frag.
+        let m0 = (m[0] + m[0] * (1.0 - m[0]) * light[0] * (0.55 - 0.36 * m[0])) * c[3] * o;
+        let m1 = (m[1] + m[1] * (1.0 - m[1]) * light[1] * (0.55 - 0.36 * m[1])) * c[3] * o;
+        let m2 = (m[2] + m[2] * (1.0 - m[2]) * light[2] * (0.55 - 0.36 * m[2])) * c[3] * o;
+        let a = m0.max(m1).max(m2);
+        over(p, [c[0] * m0, c[1] * m1, c[2] * m2, a], [m0, m1, m2, a]);
+    }
+}
+
+#[inline(always)]
+fn draw_glyph_inner(g: &Glyph, l: &LayerData, atlas: &Atlas, to: &Surface, a: Area) {
     let size = ATLAS_SIZE as usize;
     let (u, v) = ((g.atlas[0] & 0xFFFF) as i32, (g.atlas[0] >> 16) as i32);
     let clipped = clips(&l.clip, a);
@@ -633,18 +716,6 @@ pub fn draw_glyph(g: &Glyph, l: &LayerData, atlas: &Atlas, to: &Surface, a: Area
         _ if lcd => [c[0], c[1], c[2]],
         _ => [c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114; 3],
     };
-    let rounded = |x: i32, y: i32| if clipped { clip_cover(&l.clip, F::new(x as f32 + 0.5), F::new(y as f32 + 0.5)).0[0] } else { 1.0 };
-    let put = |p: &mut u32, t: [f32; 4], m: [f32; 3], o: f32| {
-        if g.flags == 1 {
-            let a = t[3] * o * c[3];
-            over(p, [t[0] * a, t[1] * a, t[2] * a, a], [a; 4]);
-        } else {
-            // Light text is lifted, as in glyph.frag.
-            let m: [f32; 3] = std::array::from_fn(|i| (m[i] + m[i] * (1.0 - m[i]) * light[i] * (0.55 - 0.36 * m[i])) * c[3] * o);
-            let a = m[0].max(m[1]).max(m[2]);
-            over(p, [c[0] * m[0], c[1] * m[1], c[2] * m[2], a], [m[0], m[1], m[2], a]);
-        }
-    };
     if whole {
         let (gx, gy) = (at[0] as i32, at[1] as i32);
         for y in a[1]..a[3] {
@@ -655,13 +726,13 @@ pub fn draw_glyph(g: &Glyph, l: &LayerData, atlas: &Atlas, to: &Surface, a: Area
                 if *t == 0 {
                     continue;
                 }
-                let o = k * rounded(a[0] + i as i32, y);
+                let o = if clipped { k * clip_cover(&l.clip, F::new((a[0] + i as i32) as f32 + 0.5), F::new(y as f32 + 0.5)).0[0] } else { k };
                 let b = [*t & 255, *t >> 8 & 255, *t >> 16 & 255];
                 if g.flags == 1 {
-                    put(p, unpack(*t), [0.0; 3], o);
+                    glyph_put(p, g.flags, c, light, unpack(*t), [0.0; 3], o);
                 } else {
-                    let m = if lcd { b.map(|v| v as f32 / 255.0) } else { [(b[0] + b[1] + b[2]) as f32 / 765.0; 3] };
-                    put(p, [0.0; 4], m, o);
+                    let m = if lcd { [b[0] as f32 * (1.0 / 255.0), b[1] as f32 * (1.0 / 255.0), b[2] as f32 * (1.0 / 255.0)] } else { [(b[0] + b[1] + b[2]) as f32 * (1.0 / 765.0); 3] };
+                    glyph_put(p, g.flags, c, light, [0.0; 4], m, o);
                 }
             }
         }
@@ -686,19 +757,27 @@ pub fn draw_glyph(g: &Glyph, l: &LayerData, atlas: &Atlas, to: &Surface, a: Area
             let texel = |dx: i32, dy: i32| {
                 let (x, y) = ((ix as i32 + dx).clamp(0, size as i32 - 1) as usize, (iy as i32 + dy).clamp(0, size as i32 - 1) as usize);
                 let t = atlas.px[y * size + x];
-                [t & 255, t >> 8 & 255, t >> 16 & 255, t >> 24].map(|v| v as f32)
+                [(t & 255) as f32, (t >> 8 & 255) as f32, (t >> 16 & 255) as f32, (t >> 24) as f32]
             };
             let (t00, t10, t01, t11) = (texel(0, 0), texel(1, 0), texel(0, 1), texel(1, 1));
-            let t: [f32; 4] = std::array::from_fn(|i| {
-                let (top, low) = (t00[i] + (t10[i] - t00[i]) * kx, t01[i] + (t11[i] - t01[i]) * kx);
-                top + (low - top) * ky
-            });
+            let mut t = [0.0; 4];
+            for ch in 0..4 {
+                let (top, low) = (t00[ch] + (t10[ch] - t00[ch]) * kx, t01[ch] + (t11[ch] - t01[ch]) * kx);
+                t[ch] = top + (low - top) * ky;
+            }
             if t == [0.0; 4] {
                 continue;
             }
-            let t = t.map(|v| v / 255.0);
-            let m = if lcd { [t[0], t[1], t[2]] } else { [(t[0] + t[1] + t[2]) / 3.0; 3] };
-            put(p, t, m, k * rounded(a[0] + i as i32, y));
+            let t = [t[0] * (1.0 / 255.0), t[1] * (1.0 / 255.0), t[2] * (1.0 / 255.0), t[3] * (1.0 / 255.0)];
+            let m = if lcd { [t[0], t[1], t[2]] } else { [(t[0] + t[1] + t[2]) * (1.0 / 3.0); 3] };
+            let o = if clipped { k * clip_cover(&l.clip, F::new((a[0] + i as i32) as f32 + 0.5), F::new(y as f32 + 0.5)).0[0] } else { k };
+            glyph_put(p, g.flags, c, light, t, m, o);
         }
+    }
+}
+
+dual! {
+    pub mod glyph_draw (g: &Glyph, l: &LayerData, atlas: &Atlas, to: &Surface, a: Area) {
+        draw_glyph_inner(g, l, atlas, to, a);
     }
 }
