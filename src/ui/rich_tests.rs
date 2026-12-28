@@ -295,6 +295,19 @@ fn markdown_keeps_what_was_written() {
     t.update();
 }
 
+/// What stands between the marks, before the first and after the last is all still there.
+#[test]
+fn markdown_marks_and_the_words_between_them() {
+    for (written, read) in [
+        ("\u{fc} \\*no\\* **\u{e4}**!", "\u{fc} *no* \u{e4}!"), ("a\\\\b\\", "a\\b\\"), ("h http h", "h http h"), ("![pic](x) and [l](y).", "pic and l."), ("a (b) [c] (d)", "a (b) [c] (d)"),
+        ("``a`b`` c`", "a`b c`"), ("~~x~~ ~y~", "x ~y~"), ("1 < 2 <https://a.b>", "1 < 2 https://a.b"), ("*a **b* c", "a **b c"), ("| not | a table", "| not | a table"),
+    ] {
+        let t = TestApp::new(500.0, 100.0, move || markdown(written, &Markdown::default()));
+        let all = t.elements();
+        assert_eq!(all.iter().filter_map(|e| e.text.as_deref()).collect::<Vec<_>>(), [read], "{written}");
+    }
+}
+
 #[test]
 fn markdown_tables() {
     let mut t = TestApp::new(400.0, 400.0, || markdown(
