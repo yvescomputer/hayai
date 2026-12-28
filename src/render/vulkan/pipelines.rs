@@ -91,15 +91,22 @@ impl Pipelines {
         Ok(p)
     }
 
+    /// Until none is being made any more: drivers may crash when the process ends in the middle of that.
+    pub fn wait(&mut self) {
+        for (k, p) in self.making.drain(..) {
+            self.ready.extend(p.recv().ok().and_then(R::ok).map(|p| (k, p)));
+        }
+    }
+
     /// When nothing is drawn any more. Waits for what is being made.
     pub fn end(&mut self) {
-        let made = self.making.drain(..).filter_map(|m| m.1.recv().ok()?.ok());
+        self.wait();
         let programs = self.programs.drain().filter_map(|(_, p)| match p {
             Program::Making(p) => p.recv().ok()?.ok(),
             Program::Ready(p) => Some(p),
             Program::Failed => None,
         });
-        for p in self.ready.drain(..).map(|r| r.1).chain(made).chain(programs) {
+        for p in self.ready.drain(..).map(|r| r.1).chain(programs) {
             unsafe { self.device.destroy_pipeline(p, None) };
         }
     }

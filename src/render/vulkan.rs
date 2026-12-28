@@ -225,6 +225,8 @@ pub struct Gpu {
     pending: Vec<AtlasUpload>,
     /// For trying what happens then: the device counts as lost after this many frames.
     lose: Option<i32>,
+    /// Nothing was drawn yet.
+    first: bool,
     /// Made for the first window that needs it.
     #[cfg(windows)]
     composer: Option<R<compose::Composer>>,
@@ -493,6 +495,7 @@ impl Gpu {
                 atlas_lines: 0,
                 frames, at: 0, queries, tick_ns: props.limits.timestamp_period, gpu_time: 0.0, contents: vec![], many, stretch: Default::default(), twins: Default::default(), patches: Default::default(), free_contents: vec![], targets: Default::default(), pending: vec![],
                 lose: std::env::var("HAYAI_LOSE").ok().and_then(|n| n.parse().ok()),
+                first: true,
                 #[cfg(windows)]
                 composer: None,
             };
@@ -1526,6 +1529,10 @@ impl Renderer for Gpu {
         let Some(mut t) = self.targets.remove(&id) else { return Ok(true) };
         let r = self.draw_target(&mut t, f, before_present);
         self.targets.insert(id, t);
+        if std::mem::take(&mut self.first) {
+            // Can take a driver 20 ms. Made when it is needed, the first fade would begin with a pause that long.
+            self.pipelines.prepare(Kind::Group(Blend::Normal));
+        }
         r
     }
     fn read(&mut self, id: WindowId) -> Option<(u32, u32, Vec<u8>)> {
@@ -1544,6 +1551,7 @@ impl Renderer for Gpu {
     fn finish(&mut self) {
         // The driver frees everything with the process; only frames in flight need waiting for.
         unsafe { _ = self.device.device_wait_idle() };
+        self.pipelines.wait();
     }
 }
 
@@ -1649,6 +1657,16 @@ mod tests {
             assert!(px.chunks(4).all(|p| p.iter().zip(want).all(|(a, b)| (*a as f32 - b).abs() <= 1.0)), "{:?} for {want:?}", &px[..4]);
         }
         unsafe { gpu.destroy_target(t) };
+    }
+
+    #[test]
+    fn the_first_fade_has_its_pipeline() {
+        let Ok(mut gpu) = Gpu::new() else { return eprintln!("no GPU here, so nothing was tested") };
+        let id = WindowId(0);
+        gpu.attach(id, RawWindow::Headless, 64, 64).unwrap();
+        gpu.draw(id, &Frame::default(), &mut || ()).unwrap();
+        gpu.finish();
+        assert!(gpu.pipelines.if_ready(Kind::Group(Blend::Normal)).is_some());
     }
 
     #[test]
