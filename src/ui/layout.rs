@@ -485,7 +485,8 @@ impl Ui {
             }
             (scrolls, ix) = (e.scrolls, e.list);
         }
-        if n.children.is_empty() {
+        // A list without rows yet has to know where it begins before it builds any.
+        if n.children.is_empty() && ix.and_then(|ix| self.lists[ix].as_ref()).is_none_or(|l| l.is_empty()) {
             return;
         }
         let (st, text) = (n.st, n.text.is_some());
@@ -652,13 +653,20 @@ impl Ui {
         let e = self.nodes[id as usize].ext();
         if e.scroll_size != size {
             let old = std::mem::replace(&mut e.scroll_size, size);
-            if let Some(t) = e.stick.as_mut().filter(|t| t.heading.is_some() || e.exact[1] + r.h as f64 >= old.1 as f64 - 2.0) {
+            if let Some(t) = e.stick.as_mut().filter(|t| t.heading.is_some() || t.ended.unwrap_or(e.exact[1] + r.h as f64 >= old.1 as f64 - 2.0)) {
                 let end = (size.1 - r.h).max(0.0) as f64;
                 // More came while it was still jumping: it goes on with that and does not start to glide.
                 let glides = t.heading.map_or(old.1 > r.h, |h| h.1);
                 t.heading = (end > 0.0).then_some((end, glides));
+                if !glides && e.list.is_some() {
+                    // The rows to build are those at the end, not those where it was.
+                    e.exact[1] = end;
+                    e.scroll_at[1] = end as f32;
+                    self.tell_scrolled(id);
+                }
                 self.scroll_to.push((id, [None, Some(size.1 as f64)], glides));
             }
+            let e = self.nodes[id as usize].ext();
             if let Some(s) = e.content {
                 self.resized.push((s, size));
             }
