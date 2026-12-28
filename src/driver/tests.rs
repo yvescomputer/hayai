@@ -348,7 +348,7 @@ fn a_page_that_appears_can_be_read_in_the_first_picture() {
     let seen = come(Motion::APPEAR);
     assert!(seen[0] > 0.4 && seen[1] > 0.5 && seen[12] > 0.9, "{:?}", &seen[..13]);
     // The same spring, once from standstill: it gets there, only later.
-    let (slow, swift) = (come(Motion::FADE), come(Motion::FADE.swift()));
+    let (slow, swift) = (come(Motion::NONE.opacity(0.0)), come(Motion::FADE));
     assert!(slow[0] < 0.02 && swift[0] > 0.09, "{} {}", slow[0], swift[0]);
     assert!(slow.iter().zip(&swift).all(|(a, b)| *a <= b + 0.005));
     assert_eq!([slow[199], swift[199]], [1.0; 2]);
