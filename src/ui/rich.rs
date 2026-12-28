@@ -4,9 +4,9 @@ use super::*;
 use crate::{input::PointerButton, text::*};
 use std::ops::Range;
 
-/// What a text element shows.
+/// What a text element shows, and whether it already listens to the pointer for its links.
 #[derive(Default)]
-pub(crate) struct NodeText(pub String, pub TextStyle, pub Vec<SpanRun>, pub Option<Box<Inside>>);
+pub(crate) struct NodeText(pub String, pub TextStyle, pub Vec<SpanRun>, pub Option<Box<Inside>>, pub bool);
 
 /// Links and elements in a text. The children of the node are the elements, then one for each link:
 /// that one takes the keyboard's focus and tells screen readers, while the pointer goes to the text.
@@ -145,39 +145,42 @@ impl From<String> for Rich {
 #[cfg_attr(feature = "dev", track_caller)]
 pub fn rich<M>(r: impl Prop<Rich, M>) -> El {
     let el = new_node(|n| n.text = Some(Box::default()));
-    let mut listens = false;
-    r.bind(move |r: Rich| {
-        el.clear();
-        let links = r.links.iter().map(|(range, _, f)| {
-            let (f, name) = (f.clone(), r.text[range.clone()].to_string());
-            let e = new_node(|n| {
-                n.st.abs = Some([None; 4]);
-                n.st.ghost = true;
-            });
-            e.on_click(move || f()).role(Role::Link).label(name)
-        });
-        let links: Vec<El> = links.collect();
-        let inside = (!r.links.is_empty() || !r.elements.is_empty()).then(|| Box::new(Inside {
-            elements: r.elements.iter().map(|e| (e.0, e.2.clone())).collect(),
-            links: r.links.iter().map(|l| (l.0.clone(), l.1.clone())).collect(),
-            hovered: None,
-        }));
-        if !links.is_empty() && !std::mem::replace(&mut listens, true) {
-            el.on_event(move |e| over_links(el, e)).on_hover(move |on| if !on { hover_link(el, None) });
-        }
-        let kids: Vec<El> = r.elements.iter().map(|e| e.1).chain(links).collect();
-        ui(|u| {
-            let t = u.nodes[el.0 as usize].text.as_mut().unwrap();
-            let shapes = |s: &[SpanRun]| s.iter().filter(|s| s.style.shapes()).map(|s| (s.range.clone(), SpanStyle { color: None, background: None, underline: None, strike: false, radius: 0.0, ..s.style })).collect::<Vec<_>>();
-            let same = t.0 == r.text && inside.is_none() && t.3.is_none() && shapes(&t.2) == shapes(&r.spans);
-            (t.0, t.2, t.3) = (r.text, r.spans, inside);
-            if same { u.mark_paint(el.0) } else { u.mark_text(el.0) }
-        });
-        if !kids.is_empty() {
-            el.children(kids);
-        }
-    });
+    r.bind(move |r: Rich| show(el, r));
     el
+}
+/// Lets a text element show something else.
+pub(super) fn show(el: El, r: Rich) {
+    if ui(|u| !u.n(el.0).children.is_empty()) {
+        el.clear();
+    }
+    let links = r.links.iter().map(|(range, _, f)| {
+        let (f, name) = (f.clone(), r.text[range.clone()].to_string());
+        let e = new_node(|n| {
+            n.st.abs = Some([None; 4]);
+            n.st.ghost = true;
+        });
+        e.on_click(move || f()).role(Role::Link).label(name)
+    });
+    let links: Vec<El> = links.collect();
+    let inside = (!r.links.is_empty() || !r.elements.is_empty()).then(|| Box::new(Inside {
+        elements: r.elements.iter().map(|e| (e.0, e.2.clone())).collect(),
+        links: r.links.iter().map(|l| (l.0.clone(), l.1.clone())).collect(),
+        hovered: None,
+    }));
+    if !links.is_empty() && !ui(|u| std::mem::replace(&mut u.nodes[el.0 as usize].text.as_mut().unwrap().4, true)) {
+        el.on_event(move |e| over_links(el, e)).on_hover(move |on| if !on { hover_link(el, None) });
+    }
+    let kids: Vec<El> = r.elements.iter().map(|e| e.1).chain(links).collect();
+    ui(|u| {
+        let t = u.nodes[el.0 as usize].text.as_mut().unwrap();
+        let shapes = |s: &[SpanRun]| s.iter().filter(|s| s.style.shapes()).map(|s| (s.range.clone(), SpanStyle { color: None, background: None, underline: None, strike: false, radius: 0.0, ..s.style })).collect::<Vec<_>>();
+        let same = t.0 == r.text && inside.is_none() && t.3.is_none() && shapes(&t.2) == shapes(&r.spans);
+        (t.0, t.2, t.3) = (r.text, r.spans, inside);
+        if same { u.mark_paint(el.0) } else { u.mark_text(el.0) }
+    });
+    if !kids.is_empty() {
+        el.children(kids);
+    }
 }
 
 // ---- Style ----
@@ -388,7 +391,7 @@ fn over_links(el: El, e: &Event) -> bool {
 
 fn hover_link(el: El, k: Option<usize>) {
     ui(|u| {
-        let Some(NodeText(_, _, spans, Some(i))) = u.nodes[el.0 as usize].text.as_deref_mut() else { return };
+        let Some(NodeText(_, _, spans, Some(i), _)) = u.nodes[el.0 as usize].text.as_deref_mut() else { return };
         if i.hovered.as_ref().map(|h| h.0) == k {
             return;
         }

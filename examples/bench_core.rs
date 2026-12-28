@@ -92,6 +92,7 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("springs: change 200 targets", 2750.0, 1.2),
     ("springs: frame of 200 moving", 305000.0, 0.0),
     ("layers: frame of 5,000 layers", 250000.0, 0.0),
+    ("markdown: a word more", 490000.0, 68.0),
     ("table: 250 live texts", 9700.0, 2.3),
     ("theme: 10k elements read a signal", 1900.0, 0.1),
     ("edit: letters in a short field", 205000.0, 95.0),
@@ -256,6 +257,14 @@ fn main() {
         let mut h = Headless::new(2560.0, 1440.0, 1.5, || col().children((0..100).map(|_| row().children((0..100).map(|_| col().size(20.0, 10.0).bg(move || if dark.get() { rgb(0) } else { rgb(0xFFFFFF) })).collect::<Vec<_>>())).collect::<Vec<_>>()));
         h.update();
         time("theme: 10k elements read a signal", 10_000, 15, |i| { dark.set(i % 2 == 0); h.update(); });
+    }
+    if on("markdown: a word") {
+        // An answer that is still being written, word by word.
+        let said = signal((0..12).map(|i| format!("## Part {i}\n\nSome words that fill a few lines of this answer.\n\n- One\n- Two **words**\n\n")).collect::<String>());
+        let look = Markdown::new(rgb(0xE8E8EC));
+        let mut h = Headless::new(1100.0, 900.0, 1.5, move || col().child(col().grow().scroll().stick_to_end().child(markdown(said, &look))));
+        for _ in 0..200 { h.update(); h.apply(); h.frame(); }
+        time("markdown: a word more", 1, 101, |_| { said.update(|s| s.push_str("word ")); h.update(); h.apply(); h.frame(); });
     }
     if on("edit") {
         let tap = |h: &mut Headless, key: Key, text: Option<&str>| {

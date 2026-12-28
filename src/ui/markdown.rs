@@ -36,29 +36,71 @@ impl Markdown {
 #[cfg_attr(feature = "dev", track_caller)]
 pub fn markdown<M>(s: impl Prop<String, M>, look: &Markdown) -> El {
     let (out, look) = (col().gap(look.text.size * 0.75), *look);
-    // The blocks there are, and where in the text each of them starts.
-    let shown = Rc::new(RefCell::new(Vec::<(usize, El, Scope)>::new()));
+    let shown = Rc::new(RefCell::new(Vec::<Shown>::new()));
     let (kept, mut was) = (shown.clone(), String::new());
     on_cleanup(move || drop(kept.take()));
     s.bind(move |s: String| {
         let mut shown = shown.borrow_mut();
-        let same = was.bytes().zip(s.bytes()).take_while(|(a, b)| a == b).count();
+        // Nearly always something is added.
+        let same = if s.as_bytes().starts_with(was.as_bytes()) { was.len() } else { was.bytes().zip(s.bytes()).take_while(|(a, b)| a == b).count() };
         // The one before the first that changed may go on now.
-        let keep = shown.iter().rposition(|b| b.0 <= same).unwrap_or(0).saturating_sub(1);
-        let from = shown.get(keep).map_or(0, |b| b.0);
-        let old: Vec<_> = shown.drain(keep..).collect();
-        super::anim::dismiss(out.0, &old.iter().map(|b| b.1.0).collect::<Vec<_>>());
+        let keep = shown.iter().rposition(|b| b.at <= same).unwrap_or(0).saturating_sub(1);
+        let from = shown.get(keep).map_or(0, |b| b.at);
         let lines: Vec<&str> = s[from..].lines().collect();
-        let mut i = 0;
+        let (mut i, mut k, mut new) = (0, keep, vec![]);
         while let Some(start) = next(&lines, &mut i) {
             let at = lines[start].as_ptr() as usize - s.as_ptr() as usize;
-            let (el, scope) = scope(|| block(&lines, &mut i, &look, 0));
-            shown.push((at, el, scope));
+            let b = block(&lines, &mut i, 0);
+            if new.is_empty() && let Some(old) = shown.get_mut(k) && (old.block == b || change(old.el, &old.block, &b, &look, &mut old.scopes)) {
+                (old.at, old.block) = (at, b);
+                k += 1;
+                continue;
+            }
+            let (el, scope) = scope(|| build(&b, &look));
+            new.push(Shown { at, block: b, el, scopes: vec![scope] });
         }
-        out.children(shown[keep..].iter().map(|b| b.1).collect::<Vec<_>>());
+        let old: Vec<_> = shown.drain(k..).collect();
+        if !old.is_empty() {
+            super::anim::dismiss(out.0, &old.iter().map(|b| b.el.0).collect::<Vec<_>>());
+        }
+        if !new.is_empty() {
+            out.children(new.iter().map(|b| b.el).collect::<Vec<_>>());
+            shown.extend(new);
+        }
         was = s;
     });
     out
+}
+
+/// A block on the screen.
+struct Shown {
+    /// Where in the text it starts.
+    at: usize,
+    block: Block,
+    el: El,
+    /// Of the element, and of what was added to it.
+    scopes: Vec<Scope>,
+}
+
+/// What Markdown says, before it is made into elements.
+#[derive(PartialEq)]
+enum Block {
+    /// As it is written, where too much lies in each other.
+    Plain(String),
+    Text(String),
+    Heading(usize, String),
+    Code(String),
+    Rule,
+    Quote(Vec<Block>),
+    /// To which side the columns go, and all cells row by row.
+    Table(Vec<f32>, Vec<String>),
+    List(Vec<(Mark, Vec<Block>)>),
+}
+#[derive(PartialEq, Clone, Copy)]
+enum Mark {
+    Bullet,
+    Number(u32),
+    Task(bool),
 }
 
 /// Goes to the next line that is not empty.
@@ -118,22 +160,22 @@ fn fence(l: &str) -> Option<&'static str> {
 /// How deep quotes, lists and marks may lie in each other. Text from others must not be able to exhaust the stack.
 const DEEPEST: u8 = 24;
 
-fn blocks(lines: &[&str], look: &Markdown, depth: u8) -> Vec<El> {
+fn blocks(lines: &[&str], depth: u8) -> Vec<Block> {
     if depth == DEEPEST {
-        return vec![text(lines.join("\n")).text_as(look.text)];
+        return vec![Block::Plain(lines.join("\n"))];
     }
     let (mut out, mut i) = (vec![], 0);
     while next(lines, &mut i).is_some() {
-        out.push(block(lines, &mut i, look, depth));
+        out.push(block(lines, &mut i, depth));
     }
     out
 }
 
 /// The block that starts in line `at`, which goes to the line behind it.
-fn block(lines: &[&str], at: &mut usize, look: &Markdown, depth: u8) -> El {
+fn block(lines: &[&str], at: &mut usize, depth: u8) -> Block {
     let l = lines[*at];
     let mut i = *at + 1;
-    let el = if let Some(f) = fence(l) {
+    let out = if let Some(f) = fence(l) {
         let from = i;
         while i < lines.len() && !lines[i].trim_start().starts_with(f) {
             i += 1;
@@ -141,14 +183,11 @@ fn block(lines: &[&str], at: &mut usize, look: &Markdown, depth: u8) -> El {
         let cut = indent(l);
         let code: Vec<&str> = lines[from..i].iter().map(|l| dedent(l, cut)).collect();
         i += 1;
-        let st = TextStyle { font: Font::MONO, size: look.text.size * 0.9, line_height: 1.5, wrap: false, ellipsis: crate::text::Ellipsis::None, ..look.text };
-        col().bg(look.tint).radius(8.0).scroll_x().child(row().pad(14.0, 10.0).child(text(code.join("\n")).text_as(st)))
+        Block::Code(code.join("\n"))
     } else if let Some((n, t)) = heading(l) {
-        let size = look.text.size * [1.75, 1.4, 1.2, 1.05, 1.0, 1.0][n - 1];
-        let st = TextStyle { size, weight: 650.0, line_height: 1.3, color: look.heading, tracking: -0.01, ..look.text };
-        rich(Rich::markdown(t)).text_as(st).role(Role::Heading).semantics(|s| s.level = n as u8)
+        Block::Heading(n, t.to_string())
     } else if is_rule(l) {
-        row().h(1.0).bg(look.tint)
+        Block::Rule
     } else if l.trim_start().starts_with('>') {
         let from = i - 1;
         while i < lines.len() && !lines[i].trim().is_empty() {
@@ -158,19 +197,14 @@ fn block(lines: &[&str], at: &mut usize, look: &Markdown, depth: u8) -> El {
             let t = l.trim_start();
             t.strip_prefix('>').map_or(t, |t| t.strip_prefix(' ').unwrap_or(t))
         }).collect();
-        let quiet = Markdown { text: TextStyle { color: look.quiet, ..look.text }, ..*look };
-        row().gap(14.0).children([
-            col().w(3.0).radius(1.5).bg(look.tint.a(0.5)),
-            col().grow().gap(look.text.size * 0.6).children(blocks(&inner, &quiet, depth + 1)),
-        ])
-    } else if let Some((columns, sides)) = table_at(&lines[i - 1..]) {
-        let from = i + 1;
-        i = from;
+        Block::Quote(blocks(&inner, depth + 1))
+    } else if let Some((mut all, sides)) = table_at(&lines[i - 1..]) {
+        i += 1;
         while i < lines.len() && !lines[i].trim().is_empty() && !starts_block(lines[i]) {
+            all.extend(cells(lines[i]).into_iter().chain(std::iter::repeat(String::new())).take(sides.len()));
             i += 1;
         }
-        let rows = std::iter::once(columns).chain(lines[from..i].iter().map(|l| cells(l)));
-        table_of(rows, &sides, look)
+        Block::Table(sides, all)
     } else if let Some((_, _, first)) = bullet(l) {
         i -= 1;
         let base = indent(l);
@@ -196,18 +230,18 @@ fn block(lines: &[&str], at: &mut usize, look: &Markdown, depth: u8) -> El {
                 body[0] = &body[0][4..];
             }
             let mark = match (task, n) {
-                (Some(t), _) => tick(t > 0, look),
-                (_, Some(k)) => text(format!("{k}.")).text_as(TextStyle { color: look.quiet, tabular: true, align: 1.0, ..look.text }).w(look.text.size * 1.4),
-                _ => text("\u{2022}").text_as(TextStyle { color: look.quiet, align: 1.0, ..look.text }).w(look.text.size * 0.8),
+                (Some(t), _) => Mark::Task(t > 0),
+                (_, Some(k)) => Mark::Number(k),
+                _ => Mark::Bullet,
             };
             n = n.map(|k| k + 1);
-            items.push(row().gap(look.text.size * 0.55).children([mark, col().grow().gap(look.text.size * 0.35).children(blocks(&body, look, depth + 1))]));
+            items.push((mark, blocks(&body, depth + 1)));
             // Empty lines between items.
             while i < lines.len() && lines[i].trim().is_empty() && lines.get(i + 1).is_some_and(|n| bullet(n).is_some()) {
                 i += 1;
             }
         }
-        col().gap(look.text.size * 0.35).children(items)
+        Block::List(items)
     } else {
         let mut t = l.trim_start().to_string();
         while i < lines.len() && !lines[i].trim().is_empty() && !starts_block(lines[i]) && bullet(lines[i]).is_none() && table_at(&lines[i..]).is_none() {
@@ -219,10 +253,104 @@ fn block(lines: &[&str], at: &mut usize, look: &Markdown, depth: u8) -> El {
             t.push_str(lines[i].trim_start());
             i += 1;
         }
-        rich(Rich::markdown(t.trim_end())).text_as(look.text)
+        t.truncate(t.trim_end().len());
+        Block::Text(t)
     };
     *at = i;
-    el
+    out
+}
+
+impl Markdown {
+    /// How it looks inside of a quote.
+    fn quoted(&self) -> Markdown {
+        Markdown { text: TextStyle { color: self.quiet, ..self.text }, ..*self }
+    }
+}
+
+fn build_all(all: &[Block], look: &Markdown) -> Vec<El> {
+    all.iter().map(|b| build(b, look)).collect()
+}
+fn build(b: &Block, look: &Markdown) -> El {
+    let size = look.text.size;
+    match b {
+        Block::Plain(t) => text(&t[..]).text_as(look.text),
+        Block::Text(t) => rich(Rich::markdown(t)).text_as(look.text),
+        Block::Heading(n, t) => {
+            let size = size * [1.75, 1.4, 1.2, 1.05, 1.0, 1.0][n - 1];
+            let (st, level) = (TextStyle { size, weight: 650.0, line_height: 1.3, color: look.heading, tracking: -0.01, ..look.text }, *n as u8);
+            rich(Rich::markdown(t)).text_as(st).role(Role::Heading).semantics(move |s| s.level = level)
+        }
+        Block::Code(t) => {
+            let st = TextStyle { font: Font::MONO, size: size * 0.9, line_height: 1.5, wrap: false, ellipsis: crate::text::Ellipsis::None, ..look.text };
+            col().bg(look.tint).radius(8.0).scroll_x().child(row().pad(14.0, 10.0).child(text(&t[..]).text_as(st)))
+        }
+        Block::Rule => row().h(1.0).bg(look.tint),
+        Block::Quote(all) => row().gap(14.0).children([
+            col().w(3.0).radius(1.5).bg(look.tint.a(0.5)),
+            col().grow().gap(size * 0.6).children(build_all(all, &look.quoted())),
+        ]),
+        Block::Table(sides, all) => {
+            let grid = grid(vec![Track::Auto; sides.len()]).role(Role::Table).children(all.iter().enumerate().map(|(i, t)| cell(i, t, sides, look)));
+            row().child(col().max_w(Len::Part(1.0)).radius(8.0).border(1.0, look.tint).scroll_x().child(grid))
+        }
+        Block::List(items) => col().gap(size * 0.35).children(items.iter().map(|i| item(i, look))),
+    }
+}
+fn item((mark, body): &(Mark, Vec<Block>), look: &Markdown) -> El {
+    let size = look.text.size;
+    let mark = match *mark {
+        Mark::Task(on) => tick(on, look),
+        Mark::Number(k) => text(format!("{k}.")).text_as(TextStyle { color: look.quiet, tabular: true, align: 1.0, ..look.text }).w(size * 1.4),
+        Mark::Bullet => text("\u{2022}").text_as(TextStyle { color: look.quiet, align: 1.0, ..look.text }).w(size * 0.8),
+    };
+    row().gap(size * 0.55).children([mark, col().grow().gap(size * 0.35).children(build_all(body, look))])
+}
+
+/// An element inside of `el`: which child, which child of that, and so on.
+fn inside(el: El, path: &[usize]) -> El {
+    ui(|u| El(path.iter().fold(el.0, |id, k| u.n(id).children[*k])))
+}
+/// Makes the element of one block that of another by adding to it or changing its words, so that all that stays the
+/// same is neither built nor laid out again. False if that does not work.
+fn change(el: El, old: &Block, new: &Block, look: &Markdown, made: &mut Vec<Scope>) -> bool {
+    match (old, new) {
+        (Block::Text(_), Block::Text(t)) => super::rich::show(el, Rich::markdown(t)),
+        (Block::Heading(m, _), Block::Heading(n, t)) if m == n => super::rich::show(el, Rich::markdown(t)),
+        (Block::Code(_), Block::Code(t)) => super::rich::show(inside(el, &[0, 0]), Rich::new().text(t)),
+        (Block::Quote(a), Block::Quote(b)) => return change_all(inside(el, &[1]), a, b, &look.quoted(), made),
+        (Block::Table(sides, a), Block::Table(now, b)) if sides == now && a.len() <= b.len() => {
+            let grid = inside(el, &[0, 0]);
+            for (i, (_, t)) in a.iter().zip(b).enumerate().filter(|(_, (a, b))| a != b) {
+                super::rich::show(inside(grid, &[i, 0]), Rich::markdown(t));
+            }
+            add(grid, made, || (a.len()..b.len()).map(|i| cell(i, &b[i], sides, look)).collect());
+        }
+        (Block::List(a), Block::List(b)) if a.len() <= b.len() && a.iter().zip(b).all(|(a, b)| a.0 == b.0) => {
+            for (i, (a, b)) in a.iter().zip(b).enumerate() {
+                if !change_all(inside(el, &[i, 1]), &a.1, &b.1, look, made) {
+                    return false;
+                }
+            }
+            add(el, made, || b[a.len()..].iter().map(|i| item(i, look)).collect());
+        }
+        _ => return false,
+    }
+    true
+}
+/// The same for all blocks in `el`.
+fn change_all(el: El, old: &[Block], new: &[Block], look: &Markdown, made: &mut Vec<Scope>) -> bool {
+    if old.len() > new.len() || !old.iter().zip(new).enumerate().all(|(i, (a, b))| a == b || change(inside(el, &[i]), a, b, look, made)) {
+        return false;
+    }
+    add(el, made, || build_all(&new[old.len()..], look));
+    true
+}
+fn add(el: El, made: &mut Vec<Scope>, build: impl FnOnce() -> Vec<El>) {
+    let (new, scope) = scope(build);
+    if !new.is_empty() {
+        el.children(new);
+        made.push(scope);
+    }
 }
 
 fn starts_block(l: &str) -> bool {
@@ -263,22 +391,13 @@ fn table_at(lines: &[&str]) -> Option<(Vec<String>, Vec<f32>)> {
     let titles = cells(head);
     sides.filter(|s| s.len() == titles.len()).map(|s| (titles, s))
 }
-/// Columns are as wide as what is in them, up to a point. A table wider than its place can be scrolled.
-fn table_of(rows: impl Iterator<Item = Vec<String>>, sides: &[f32], look: &Markdown) -> El {
-    let size = look.text.size;
-    let line = || col().h(1.0).bg(look.tint);
-    let mut all = vec![];
-    for (y, row) in rows.enumerate() {
-        let mut row = row.into_iter();
-        for side in sides {
-            let st = TextStyle { align: *side, weight: if y == 0 { 650.0 } else { look.text.weight }, color: if y == 0 { look.heading } else { look.text.color }, tabular: true, ..look.text };
-            let t = rich(Rich::markdown(&row.next().unwrap_or_default())).text_as(st);
-            let c = col().max_w(size * 22.0).pad(size * 0.8, size * 0.4).role(if y == 0 { Role::ColumnHeader } else { Role::Cell }).child(t);
-            all.push(if y == 0 { c.bg(look.tint) } else { c.child(line().pin(Some(0.0), Some(0.0), Some(0.0), None)) });
-        }
-    }
-    let grid = grid(vec![Track::Auto; sides.len()]).role(Role::Table).children(all);
-    row().child(col().max_w(Len::Part(1.0)).radius(8.0).border(1.0, look.tint).scroll_x().child(grid))
+/// Cell `i` of a table, counted row by row. Columns are as wide as what is in them, up to a point. A table wider than its
+/// place can be scrolled.
+fn cell(i: usize, t: &str, sides: &[f32], look: &Markdown) -> El {
+    let (size, head) = (look.text.size, i < sides.len());
+    let st = TextStyle { align: sides[i % sides.len()], weight: if head { 650.0 } else { look.text.weight }, color: if head { look.heading } else { look.text.color }, tabular: true, ..look.text };
+    let c = col().max_w(size * 22.0).pad(size * 0.8, size * 0.4).role(if head { Role::ColumnHeader } else { Role::Cell }).child(rich(Rich::markdown(t)).text_as(st));
+    if head { c.bg(look.tint) } else { c.child(col().h(1.0).bg(look.tint).pin(Some(0.0), Some(0.0), Some(0.0), None)) }
 }
 
 fn tick(on: bool, look: &Markdown) -> El {
