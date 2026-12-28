@@ -252,7 +252,7 @@ fn main() {
     }
     if on("edit") {
         let tap = |h: &mut Headless, key: Key, text: Option<&str>| {
-            h.input(Input::Key(KeyEvent { key: key.clone(), text: text.map(Into::into), down: true, repeat: false, mods: Mods::default() }));
+            h.input(Input::Key(KeyEvent { key, text: text.map(Into::into), down: true, repeat: false, mods: Mods::default() }));
             h.input(Input::Key(KeyEvent { key, text: None, down: false, repeat: false, mods: Mods::default() }));
             h.update();
             h.apply();

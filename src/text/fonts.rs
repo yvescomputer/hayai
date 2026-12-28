@@ -185,6 +185,10 @@ impl Lang {
     pub fn system() -> Lang {
         static LANG: std::sync::OnceLock<Lang> = std::sync::OnceLock::new();
         *LANG.get_or_init(|| {
+            // Windows and macOS do not say it in the environment, or only what the terminal thinks.
+            if let Some(l) = super::system::language() {
+                return l.as_str().into();
+            }
             let v = ["LC_ALL", "LC_CTYPE", "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()));
             v.as_deref().map(|v| v.split(['.', '@']).next().unwrap()).filter(|v| !matches!(*v, "C" | "POSIX")).unwrap_or("en").into()
         })

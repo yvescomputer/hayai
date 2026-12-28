@@ -21,7 +21,15 @@ crash. [ARCHITECTURE.md](ARCHITECTURE.md) says how each of them is built.
 
 This is a young project. What is listed here has been seen working; everything else is written to the documentation and may surprise you.
 
-TESTED
+| | Seen working | Not seen yet |
+|---|---|---|
+| Linux, Wayland | Sway and Hyprland, one NVIDIA card, several screens and scales, 60 to 240 Hz | AMD and Intel cards, GNOME, KDE, touch screens |
+| Linux, X11 | Xwayland with Openbox and picom, typing through fcitx5 | Xorg on a real screen |
+| macOS | macOS 27 on Apple silicon: all tests, all looks, the native controls | Intel Macs, how smooth it is on a screen (the test machine was locked) |
+| Windows | Windows 11 in a virtual machine, drawn without a graphics card: windows, snapping, scaling, dialogs, clipboard, notifications | any real graphics card, Mica and acrylic, touch, pen, Windows 10 |
+| Screen readers | what they are told, checked by scripts | people using them |
+
+If you try it on something in the right column, please open an issue and say how it went, also if it went well.
 
 ## Linux
 

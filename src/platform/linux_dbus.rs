@@ -484,9 +484,11 @@ impl Bus {
     }
 
     /// Answers calls from others with `f`, on the D-Bus thread. `f` must not use `call`.
+    #[cfg_attr(not(feature = "a11y"), allow(dead_code))]
     pub fn serve(&self, f: impl FnMut(&Msg) -> Result<Vec<V>, String> + Send + 'static) {
         *self.server.lock().unwrap() = Some(Box::new(f));
     }
+    #[cfg_attr(not(feature = "a11y"), allow(dead_code))]
     pub fn close(&self) {
         _ = self.out.lock().unwrap().shutdown(std::net::Shutdown::Both);
     }

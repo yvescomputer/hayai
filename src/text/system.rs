@@ -425,6 +425,25 @@ mod mac {
     }
 }
 
+/// The first of the languages the user wants to read, where the system has a list of them.
+#[cfg(target_os = "macos")]
+pub(super) fn language() -> Option<String> {
+    let l = objc2_foundation::NSUserDefaults::standardUserDefaults().stringArrayForKey(&objc2_foundation::NSString::from_str("AppleLanguages"))?;
+    Some(l.firstObject()?.to_string())
+}
+#[cfg(windows)]
+pub(super) fn language() -> Option<String> {
+    use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
+    let (mut n, mut b, mut len) = (0, [0u16; 512], 512);
+    // One name after the other, each with a 0 at its end.
+    let ok = unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut n, b.as_mut_ptr(), &mut len) };
+    (ok != 0 && n > 0).then(|| String::from_utf16_lossy(b.split(|c| *c == 0).next().unwrap()))
+}
+#[cfg(not(any(target_os = "macos", windows)))]
+pub(super) fn language() -> Option<String> {
+    None
+}
+
 /// Reads the font folders itself.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod other {
@@ -488,7 +507,9 @@ mod other {
                 Want::Char { c, lang, weight, italic, .. } => (*c, *weight, *italic, match lang.as_str().get(..2) {
                     Some("ja") => &["Yu Gothic UI"],
                     Some("ko") => &["Malgun Gothic"],
-                    _ if lang.as_str().contains("hant") || lang.as_str().ends_with("tw") => &["Microsoft JhengHei UI"],
+                    _ if lang.as_str().contains("hant") || ["-tw", "-hk", "-mo"].iter().any(|e| lang.as_str().ends_with(e)) => &["Microsoft JhengHei UI"],
+                    // Chinese fonts have kana too, but not ones that go with Japanese text.
+                    _ if matches!(c, '\u{3040}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' | '\u{FF66}'..='\u{FF9F}') => &["Yu Gothic UI"],
                     _ => &[],
                 }),
                 Want::Look => return None,
@@ -508,6 +529,22 @@ mod other {
                 }) == Some(true)
             })?.1;
             self.open(id)
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn finds_what_windows_would() {
+        let mut f = Finder::new();
+        assert!(!language().unwrap().is_empty());
+        for (c, lang, weight, family) in [
+            ('あ', "", 400, "Yu Gothic UI"), ('語', "ja", 600, "Yu Gothic UI"), ('你', "zh-cn", 400, "Microsoft YaHei UI"), ('你', "zh-hk", 400, "Microsoft JhengHei UI"),
+            ('한', "", 400, "Malgun Gothic"),
+        ] {
+            // Not every Windows has every font, and Wine has none of them.
+            if f.db.faces().any(|i| i.families[0].0 == family) {
+                let d = f.find(&Want::Char { c, lang: lang.into(), weight, italic: false, mono: false }).unwrap();
+                assert_eq!((d.family.as_str(), d.weight), (family, weight as f32), "{c}");
+            }
         }
     }
 }

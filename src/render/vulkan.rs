@@ -1633,7 +1633,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn direct3d_gets_what_vulkan_drew() {
-        let mut gpu = Gpu::new().unwrap();
+        let Ok(mut gpu) = Gpu::new() else { return eprintln!("no GPU here, so nothing was tested") };
         gpu.composer = Some(Ok(compose::Composer::new(&gpu, false).unwrap()));
         let mut t = Target { composed: Some(gpu.composer.as_ref().unwrap().as_ref().unwrap().window(std::ptr::null_mut()).unwrap()), ..Target::default() };
         // Several frames and a new size: the picture has to change hands every time.
@@ -1663,6 +1663,7 @@ mod tests {
 
     /// What panels of glass cost, with and without content between them that they show.
     /// hb cargo test --release time_of_glass -- --ignored --nocapture
+    #[cfg(unix)]
     #[test]
     #[ignore = "only prints numbers"]
     fn time_of_glass() {

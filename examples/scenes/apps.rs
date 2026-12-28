@@ -52,7 +52,7 @@ pub fn chat() -> El {
             return line.child(row().w(760.0).justify(Justify::End).child(row().radius(18.0).pad(16.0, 10.0).bg(rgb(0x22252D)).child(text(ask).font(15.0, 400.0).color(INK))));
         }
         let body = col().w(760.0).align(Align::Stretch);
-        line.child(if i == N - 1 { body.child(markdown(said, &look)) } else { body.child(markdown(&answer(&prose, i), &look)) })
+        line.child(if i == N - 1 { body.child(markdown(said, &look)) } else { body.child(markdown(answer(&prose, i), &look)) })
     }).stick_to_end().fill()
 }
 
@@ -100,7 +100,7 @@ pub fn table_live() -> El {
     fn change((_, was, now): (usize, u32, u32)) -> Color { if now < was { rgb(0xF27A7A) } else { rgb(0x5BD6A2) } }
     table(Rows::N, 28.0, [
         column("Rank", 110.0, |i| text((i + 1).to_string()).font(13.0, 450.0).color(QUIET).one_line()).align(1.0),
-        column("Symbol", 130.0, cell(|r| format!("{}{}", &NAMES[r.0 % 8][..3].to_uppercase(), r.0), |_| INK)),
+        column("Symbol", 130.0, cell(|r| format!("{}{}", NAMES[r.0 % 8][..3].to_uppercase(), r.0), |_| INK)),
         column("Company", 260.0, cell(|r| format!("{} {}", NAMES[r.0 % 8], r.0 / 8), |_| INK)).grow(1.0),
         column("Price", 140.0, cell(|r| format!("{}.{:02}", r.2 / 100, r.2 % 100), change)).align(1.0),
         column("Change", 140.0, cell(|r| format!("{:+.2}", (r.2 as f32 - r.1 as f32) / 100.0), change)).align(1.0),

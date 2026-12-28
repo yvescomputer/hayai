@@ -275,7 +275,7 @@ impl Paint {
         TEXT
     }
     fn style(&self, base: &SpanStyle, is: Is) -> SpanStyle {
-        let mut s = base.clone();
+        let mut s = *base;
         if is.hidden {
             return SpanStyle { object: Some((0.0, 0.0)), ..Default::default() };
         }
@@ -464,7 +464,7 @@ mod tests {
                 line.push_str(bits[n as usize / 7 % bits.len()]);
             }
             n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407) >> 1;
-            let here = (n % 3 == 0).then(|| hayai_floor(&line, n as usize / 11 % (line.len() + 1)));
+            let here = n.is_multiple_of(3).then(|| hayai_floor(&line, n as usize / 11 % (line.len() + 1)));
             let mut look = LineLook::default();
             paint.line(n / 13 % 4, &line, here, &mut look);
             assert!(look.spans.iter().all(|s| line.get(s.range.clone()).is_some()) && look.spans.windows(2).all(|s| s[0].range.end <= s[1].range.start), "{line:?} {:?}", look.spans.iter().map(|s| &s.range).collect::<Vec<_>>());

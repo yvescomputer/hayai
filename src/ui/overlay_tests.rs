@@ -442,6 +442,7 @@ fn what_a_panel_opens_is_a_window_of_its_own() {
     app.use_window(app.windows()[2]);
     assert!(app.find("One").is_some());
 }
+#[cfg(target_os = "linux")]
 fn button_with_menu(name: &'static str) -> El {
     text(name).menu(|| vec![crate::menu::AppMenuItem::new("One", || ())])
 }

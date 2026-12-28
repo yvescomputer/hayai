@@ -428,7 +428,7 @@ impl Chart {
         plot.role(Role::Image).label(move || data.with(|d| d.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")));
         plot.value(move || data.with(|d| d.iter().filter_map(|s| {
             let real = || s.values.iter().copied().filter(|v| v.is_finite());
-            Some(format!("{}: {} \u{2013} {}, {}", s.name, v(real().reduce(f64::min)?), v(real().reduce(f64::max)?), v(real().last()?)))
+            Some(format!("{}: {} \u{2013} {}, {}", s.name, v(real().reduce(f64::min)?), v(real().reduce(f64::max)?), v(real().next_back()?)))
         }).collect::<Vec<_>>().join("; ")));
         let el = fit(col(), |t| Room { gap: t.size.gap + 2.0, ..Default::default() }).labelled_by(plot);
         el.child_if(move || data.with(|d| d.len() > 1), move || legend(data, off, shape)).child(plot)

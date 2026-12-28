@@ -260,6 +260,7 @@ pub trait Renderer {
         false
     }
     /// Changes some instances of content uploaded as `changing`, for frames drawn from now on.
+    #[allow(clippy::boxed_local)]
     fn patch(&mut self, _c: ContentId, _p: Box<Patch>) -> R<()> {
         Ok(())
     }

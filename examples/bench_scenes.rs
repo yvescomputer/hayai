@@ -13,7 +13,7 @@ fn share() -> usize {
 
 fn heat(v: u32) -> Color {
     let k = v % 1000;
-    rgb(0x16202C + (k / 8 << 16) + (k / 12 << 8))
+    rgb(0x16202C + ((k / 8) << 16) + ((k / 12) << 8))
 }
 
 /// Live numbers, all of them on screen.

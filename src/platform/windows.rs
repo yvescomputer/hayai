@@ -474,6 +474,7 @@ fn set_icon(w: &Win, i: &Icon) {
         SendMessageW(w.hwnd.get(), WM_SETICON, which as usize, icon as isize);
         icon
     });
+    dialogs::ICON.store(new[0] as usize, Relaxed);
     for old in w.icons.replace(new) {
         unsafe { DestroyIcon(old) };
     }

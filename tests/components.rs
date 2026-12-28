@@ -234,7 +234,7 @@ fn a_sidebar_folds_and_shows_what_is_chosen() {
     app.click(app.get("Beta"));
     assert_eq!(at.peek(), "b");
     app.key(Key::Up);
-    assert_eq!(app.focused().map(|e| app.semantics(e).label.unwrap_or_default()).unwrap_or_default().starts_with("Alpha"), true);
+    assert!(app.focused().map(|e| app.semantics(e).label.unwrap_or_default()).unwrap_or_default().starts_with("Alpha"));
     app.click(app.get("More"));
     app.advance_ms(600);
     assert!(!open.peek() && app.semantics(app.get_role(Role::Button, "More")).expanded == Some(false));

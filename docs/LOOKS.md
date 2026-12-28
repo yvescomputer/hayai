@@ -61,13 +61,14 @@ fn look() -> Skin {
 
 ## Your own elements
 
-`theme()` has the same values for what you draw yourself. In the closure of a property it is followed like a signal:
+`theme()` has the same values for what you draw yourself. In the closure of a property it is followed like a signal. `themed` is for the properties that
+only take a value:
 
 ```rust
 use hayai::{*, kit::*};
 
 fn panel(inside: El) -> El {
-    col().pad(16.0, 16.0).radius(|| theme().radius.card).bg(|| theme().surface).border(1.0, || theme().line).child(inside)
+    col().pad(16.0, 16.0).bg(|| theme().surface).border(1.0, || theme().line).themed(|e, t| _ = e.radius(t.radius.card)).child(inside)
 }
 ```
 

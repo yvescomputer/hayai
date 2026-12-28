@@ -23,3 +23,6 @@ id = "hayai-notes"
 icon = "assets/icon"
 categories = "Utility;TextEditor"
 actions = [["capture", "New quick note", "--capture"]]
+
+[lints]
+workspace = true

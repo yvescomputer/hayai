@@ -137,7 +137,7 @@ fn sliders_drag_step_and_jump() {
     app.press();
     app.move_to(b.x + b.w + 200.0, y);
     app.settle();
-    let thumb = app.elements().into_iter().filter(|f| (f.bounds.w, f.bounds.h) == (12.0, 20.0)).last().unwrap().el;
+    let thumb = app.elements().into_iter().filter(|f| (f.bounds.w, f.bounds.h) == (12.0, 20.0)).next_back().unwrap().el;
     let t = app.on_screen(thumb);
     assert!((t.x + t.w / 2.0 - (b.x + b.w - 6.0)).abs() < 1.0, "{t:?} on {b:?}");
     app.release();
@@ -303,7 +303,7 @@ fn with_less_motion_things_are_there_at_once_and_nothing_runs() {
     part.set(Some(0.5));
     app.advance_ms(9);
     let knob = app.get_role(Role::Switch, "Quiet");
-    let at = app.on_screen(app.elements().into_iter().filter(|f| f.bounds.w == 18.0).last().unwrap().el);
+    let at = app.on_screen(app.elements().into_iter().filter(|f| f.bounds.w == 18.0).next_back().unwrap().el);
     assert!(at.x > knob.bounds().x + 15.0, "{at:?}");
     app.settle();
     let before = app.frames();
@@ -749,7 +749,8 @@ fn windows_are_arranged_as_each_system_does() {
         assert_eq!(words.x < t.size.side, look == Look::Fluent, "{look:?} {words:?}");
         assert!(words.y + words.h < t.size.bar);
         let last = app.get_role(Role::Button, "Search").bounds();
-        assert!(last.x + last.w > 850.0 && last.y > 0.0 && last.y + last.h < t.size.bar, "{look:?} {last:?}");
+        // Left of the buttons Windows has there.
+        assert!(last.x + last.w > if cfg!(windows) { 720.0 } else { 850.0 } && last.y > 0.0 && last.y + last.h < t.size.bar, "{look:?} {last:?}");
         app.assert_accessible();
     }
     // From right to left everything is on the other side.

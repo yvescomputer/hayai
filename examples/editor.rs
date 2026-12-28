@@ -236,7 +236,7 @@ fn main() {
         let saved = signal(String::new());
         let save = move || {
             let Some(p) = &path else { return };
-            match write(&p, &b1.peek()) {
+            match write(p, &b1.peek()) {
                 Ok(()) => {
                     b1.mark_saved();
                     saved.set("Saved".into());

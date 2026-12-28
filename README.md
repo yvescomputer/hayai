@@ -7,7 +7,7 @@
   <a href="docs/BENCHMARKS.md">Benchmarks</a> · <a href="docs/ARCHITECTURE.md">How it works</a>
 </p>
 
-![100,000 rows under a glass bar](docs/images/demo.webp)
+![An app made with Hayai: cards, a drawing, lists that can be sorted by hand](docs/images/layout.webp)
 
 ```rust,no_run
 use hayai::*;
@@ -76,6 +76,8 @@ cargo run --release -p hayai-notes               # a notes app
 - **Accessibility.** Screen readers on all three systems, keyboard use everywhere, less motion for those who asked for it.
 - **Tools.** Live reload in about 0.2 s that keeps the state, an inspector and a profiler (Ctrl+Shift+I), and tests that click, type and compare pictures
   without a window.
+
+![Glass over a shader, pictures and blending](docs/images/graphics.webp)
 
 ## How it stays fast
 

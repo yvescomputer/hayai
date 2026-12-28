@@ -119,6 +119,8 @@ unsafe fn path(item: &Com) -> Result<PathBuf, String> {
 
 /// The window that hears about clicks.
 pub static HUB: AtomicUsize = AtomicUsize::new(0);
+/// The icon of a window, for programs that have none in their file.
+pub static ICON: AtomicUsize = AtomicUsize::new(0);
 static NEXT: AtomicU32 = AtomicU32::new(1);
 static SHOWN: Mutex<Vec<(u32, Option<OnClick>)>> = Mutex::new(vec![]);
 
@@ -140,7 +142,7 @@ pub(crate) fn notify(n: Notification, done: Option<OnClick>) {
     d.uCallbackMessage = WM_NOTE;
     unsafe {
         let own = LoadIconW(windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()), 1 as _);
-        d.hIcon = if own.is_null() { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) } else { own };
+        d.hIcon = [own, ICON.load(Relaxed) as _].into_iter().find(|i| !i.is_null()).unwrap_or_else(|| LoadIconW(std::ptr::null_mut(), IDI_APPLICATION));
     }
     fill(&mut d.szInfoTitle, &n.title);
     // An empty text would take the last one away instead of showing a new one.
