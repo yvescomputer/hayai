@@ -7,7 +7,7 @@ use super::{
     layout::Lines,
     ucd, unicode,
 };
-use harfrust::{Buffer, Direction, Language, Script, ShapeOptions, Tag};
+use harfrust::{Buffer, Direction, Feature, Language, Script, ShapeOptions, Tag};
 use rustc_hash::FxHasher;
 use std::{
     cell::{OnceCell, RefCell},
@@ -197,9 +197,13 @@ impl Weigh for Rc<Shaped> {
 pub(super) struct Words {
     cache: Aging<Rc<Word>, 16000>,
     buffer: Buffer,
-    /// What `Word::style` stands for: font wished for and font used, digits of equal width, letters spread, language.
-    styles: Vec<(FontKey, u32, bool, bool, Lang)>,
+    /// What `Word::style` stands for.
+    styles: Vec<(WordStyle, Rc<[Feature]>)>,
+    /// Pieces of the word that is being shaped.
+    pieces: Vec<(Option<u32>, usize)>,
 }
+/// Font wished for and font used, digits of equal width, letters spread, language.
+type WordStyle = (FontKey, u32, bool, bool, Lang);
 
 const LONG_WORD: usize = 64;
 
@@ -282,8 +286,8 @@ impl TextSystem {
         let rise = (sp.rise * px).round();
         let tracking = sp.tracking.unwrap_or(st.tracking) * px;
         let word = (key, primary, st.tabular, tracking != 0.0, lang);
-        let word_style = self.words.styles.iter().rposition(|s| *s == word).unwrap_or_else(|| {
-            self.words.styles.push(word);
+        let word_style = self.words.styles.iter().rposition(|s| s.0 == word).unwrap_or_else(|| {
+            self.words.styles.push((word, fonts::features(&key, word.2, word.3).into()));
             self.words.styles.len() - 1
         }) as u32;
         let (mut above, mut below) = (above + rise, line - above - rise);
@@ -294,7 +298,7 @@ impl TextSystem {
             above = sp.stand.map_or((h / 2.0 + m.cap * px / 2.0).ceil(), |a| (a * scale).round()) + rise;
             below = h - above;
         }
-        let space = self.fonts.insts[primary as usize].advance(' ') * px;
+        let space = self.fonts.insts[primary as usize].space * px;
         let rs = RunStyle {
             px, above, below, ascent: m.ascent * px, descent: m.descent * px, 
             underline: (m.underline.0 * px, m.underline.1 * px), strike: (m.strike.0 * px, m.strike.1 * px),
@@ -325,7 +329,8 @@ impl TextSystem {
         loop {
             // One paragraph.
             let mut end = at;
-            while end < bytes.len() && has_new_line(bytes, end) == 0 {
+            // Nearly all bytes can be told from line feeds at once.
+            while end < bytes.len() && (matches!(bytes[end], b' '..=0xC1) || has_new_line(bytes, end) == 0) {
                 end += 1;
             }
             let (base, levels) = levels(&text[at..end], at, st.dir);
@@ -463,10 +468,13 @@ impl TextSystem {
     }
 
     fn shape_word(&mut self, text: &str, style: &RunStyle, rtl: bool) -> Word {
-        let (key, _, tabular, loose, lang) = self.words.styles[style.word_style as usize];
-        let mut w = Word { text: text.into(), style: style.word_style, rtl, parts: vec![], clusters: vec![], glyphs: vec![], waiting: false };
+        let ((key, _, _, _, lang), features) = self.words.styles[style.word_style as usize].clone();
+        let mut w = Word {
+            text: text.into(), style: style.word_style, rtl, parts: Vec::with_capacity(1), clusters: Vec::with_capacity(text.chars().count()), glyphs: vec![], waiting: false,
+        };
         // Pieces of one font.
-        let mut pieces: Vec<(Option<u32>, usize)> = vec![];
+        let mut pieces = std::mem::take(&mut self.words.pieces);
+        pieces.clear();
         let plain = text.is_ascii() && self.fonts.insts[style.primary as usize].ascii;
         if plain {
             pieces.push((Some(style.primary), text.len()));
@@ -483,14 +491,8 @@ impl TextSystem {
                 i = e;
             }
         }
-        let features = fonts::features(&key, tabular, loose);
-        let features_id = {
-            let mut h = FxHasher::default();
-            features.hash(&mut h);
-            h.finish() as u32
-        };
         let mut from = 0;
-        for (font, to) in pieces {
+        for &(font, to) in &pieces {
             let Some(inst) = font else {
                 // Nothing to show yet: keep about the room it will need.
                 let mut i = from;
@@ -508,23 +510,30 @@ impl TextSystem {
             // And of one script.
             while from < to {
                 let (script, end) = if plain { (LATIN.with(|l| *l), to) } else { script_run(&text[..to], from) };
-                self.shape_part(&mut w, inst, from..end, script, lang, &features, features_id);
+                self.shape_part(&mut w, inst, from..end, script, lang, &features);
                 from = end;
             }
             w.parts.push((inst, w.clusters.len() as u32));
         }
+        self.words.pieces = pieces;
         w
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn shape_part(&mut self, w: &mut Word, inst: u32, part: std::ops::Range<usize>, script: u8, lang: Lang, features: &[harfrust::Feature], features_id: u32) {
+    fn shape_part(&mut self, w: &mut Word, inst: u32, part: std::ops::Range<usize>, script: u8, lang: Lang, features: &[Feature]) {
         let f = &mut self.fonts.insts[inst as usize];
         let text = &w.text[part.clone()];
         let direction = if w.rtl { Direction::RightToLeft } else { Direction::LeftToRight };
         let hb_script = Script::from_iso15924_tag(Tag::new(&ucd::SCRIPTS[script as usize]));
-        let language = (lang != Lang::NONE).then(|| Language::new(lang.as_str())).flatten();
-        let plan = f.plans.entry((script, w.rtl, lang, features_id))
-            .or_insert_with(|| harfrust::ShapePlan::new(f.font, direction, hb_script, language.as_ref(), features));
+        let features_id = {
+            let mut h = FxHasher::default();
+            features.hash(&mut h);
+            h.finish() as u32
+        };
+        // The language only counts in the plan.
+        let plan = f.plans.entry((script, w.rtl, lang, features_id)).or_insert_with(|| {
+            let language = (lang != Lang::NONE).then(|| Language::new(lang.as_str())).flatten();
+            harfrust::ShapePlan::new(f.font, direction, hb_script, language.as_ref(), features)
+        });
         let buf = &mut self.words.buffer;
         buf.reset();
         if part.start > 0 {
@@ -536,7 +545,6 @@ impl TextSystem {
         }
         buf.set_direction(direction);
         buf.set_script(hb_script);
-        buf.set_language(language);
         if harfrust::shape(&f.shaper, buf, ShapeOptions::new().plan(Some(plan)).features(features).point_size(f.point)).is_err() {
             return;
         }
@@ -635,8 +643,3 @@ impl Shaped {
     }
 }
 
-impl fonts::Inst {
-    pub fn advance(&self, c: char) -> f32 {
-        self.font.charmap().map_unicode(c).map_or(0.3, |g| self.font.glyph_metrics().h_advance(g) / self.upem)
-    }
-}
