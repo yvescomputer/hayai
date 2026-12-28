@@ -89,7 +89,7 @@ pub fn set_focus_ring(r: FocusRing) {
 impl El {
     /// Has focus as soon as it appears.
     pub fn autofocus(self) -> El {
-        ui(|u| u.autofocus.push(self.0));
+        ui(|u| u.focus_later(self.0));
         self
     }
     /// Arrow keys move between the elements inside, and Tab treats them as one. Toolbars, tab lists,
@@ -577,6 +577,12 @@ impl Ui {
         }
         self.autofocus.retain(|a| !nodes.is_gone(*a));
         self.want_row = self.want_row.filter(|w| !nodes.is_gone(w.0));
+    }
+
+    /// The one asked for last has it in the end.
+    pub(super) fn focus_later(&mut self, id: NodeId) {
+        self.autofocus.retain(|a| *a != id);
+        self.autofocus.push(id);
     }
 
     fn focus_is_settled(&self) -> bool {

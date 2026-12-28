@@ -192,7 +192,7 @@ impl El {
     pub fn focusable(self) -> El {
         self.ext(|e| e.focusable = true)
     }
-    /// Gives it the keyboard.
+    /// Gives it the keyboard, or as soon as it appears when it is in no window yet.
     pub fn focus(self) -> El {
         set_focus(self.0);
         self
@@ -292,7 +292,12 @@ pub(crate) fn scrolled(layer: LayerId, at: [f64; 2], zoom: f32) {
 /// Moves focus to `id` (NONE clears it in the window it was in).
 pub(crate) fn set_focus(id: NodeId) {
     let calls = ui(|u| {
-        let Some(w) = u.window_of(id).map(|w| w.id) else { return vec![] };
+        let Some(w) = u.window_of(id).map(|w| w.id) else {
+            if id != NONE && !u.nodes.is_gone(id) {
+                u.focus_later(id);
+            }
+            return vec![];
+        };
         u.focus(w, id)
     });
     call(calls);
