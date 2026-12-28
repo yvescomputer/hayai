@@ -456,3 +456,58 @@ fn lines_through_text_end_with_its_words() {
     let ends: Vec<f32> = c.shapes.iter().map(|s| s.rect[2]).collect();
     assert!(p.line_count() > 2 && ends == (0..p.line_count()).map(|i| p.line_rect(i).w.round()).collect::<Vec<_>>(), "{ends:?}");
 }
+
+/// A text that shares its start with one that was just there is made from it, and must be what it would have been.
+#[test]
+fn texts_that_grow_or_change_are_made_as_if_new() {
+    let pieces = [
+        "word ", "longer words ", "3.14 ", "well-known ", "x", "(sic) ", "a/b ", ", ", ". ", "  ", " ", "\n", "\n\n", "\r\n", "\t", "na\u{EF}ve ", "e\u{301}cole ", "\u{301}", "Donau\u{AD}dampf ", "\"so\" ", "$5 ", "-", "\u{A0}",
+        "עברית ", "(שלום) ", "日本語の", "かな。", "한국어 ", "👩\u{200D}👧", "🇨", "\u{200B}", "b c d e f g h ", "1,234 ",
+        "漢字仮名", "漢", "\u{FE00}", "「", "」、",
+    ];
+    let styles = [
+        SpanStyle { weight: Some(700.0), ..Default::default() }, SpanStyle { zoom: Some(0.9), pad: 3.0, ..Default::default() }, SpanStyle { object: Some((30.0, 20.0)), ..Default::default() },
+        SpanStyle { rise: 0.3, ..Default::default() },
+    ];
+    let mut dice = crate::testing::dice();
+    let (mut t, st) = sys();
+    let look = |p: &TextLayout| {
+        let s = &p.shaped;
+        let paras: Vec<_> = s.paras.iter().map(|p| (p.end, p.level)).collect();
+        format!("{:?} {:?} {:?} {paras:?} {:?} {:?} {:?}", s.clusters, s.glyphs, s.runs, s.breaks(), p.lines.lines, p.lines.segs)
+    };
+    while { pieces.iter().for_each(|p| _ = t.paragraph(p, &st, 1.0, 300.0)); t.settle_fonts() } {
+        t.collect_fonts();
+    }
+    let mut kept = 0;
+    for _ in 0..150 {
+        let latin = dice(2) == 0;
+        let (mut s, mut spans) = (String::new(), Vec::<SpanRun>::new());
+        for _ in 0..40 {
+            let new = pieces[dice(if latin { 23 } else { pieces.len() })];
+            if dice(4) > 0 {
+                s.push_str(new);
+                match dice(6) {
+                    0 => spans.push(SpanRun { range: s.len() - new.len()..s.len(), style: styles[dice(styles.len())] }),
+                    1 => _ = spans.last_mut().map(|l| l.range.end = s.len()),
+                    2 => _ = spans.pop(),
+                    _ => {}
+                }
+            } else {
+                // Somewhere in the middle, as when typing.
+                let (a, b) = (floor_char(&s, dice(s.len() + 1)), floor_char(&s, dice(s.len() + 1)));
+                s.replace_range(a..b.clamp(a, s.len()).min(floor_char(&s, a + 9)), new);
+                tidy_spans(&s, &mut spans);
+            }
+            let before = t.words.recent.first().cloned();
+            let p = t.rich_paragraph(&s, &st, &spans, 1.0, 300.0);
+            let sp: Vec<SpanRun> = spans.iter().filter(|s| s.style.shapes()).cloned().collect();
+            kept += before.is_some_and(|b| !Rc::ptr_eq(&b, &p.shaped) && b.in_common(&s, &st, &sp, 1.0, p.shaped.lang).is_some()) as usize;
+            t.shaped = Default::default();
+            let recent = std::mem::take(&mut t.words.recent);
+            assert_eq!(look(&p), look(&t.rich_paragraph(&s, &st, &spans, 1.0, 300.0)), "{s:?} {spans:?}");
+            t.words.recent = recent;
+        }
+    }
+    assert!(kept > 1000, "only {kept} went on from an earlier one");
+}
