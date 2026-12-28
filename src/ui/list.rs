@@ -142,6 +142,8 @@ pub(crate) struct List {
     coming: bool,
 }
 
+/// As long as no rows were handed over.
+const UNTOLD: (f64, f64) = (0.0, f64::INFINITY);
 /// More rows than anybody has, and few enough to count their pixels.
 const MOST: usize = 1 << 40;
 
@@ -230,7 +232,7 @@ fn make<M>(count: impl Prop<usize, M>, size: RowSize, headers: Option<Headers>, 
     let ix = ui(|u| {
         let l = List {
             node: el.0, axis: 1, count: 0, row, fixed, side: 1, shift: 0.0, per: if fixed { 8 } else { ((480.0 / row).ceil() as usize).clamp(1, 8) }, build: Rc::new(build), depth: depth() + 1,
-            tiles: BTreeMap::new(), near: 0, awake: (1, 0), extra: Extra::default(), headers, across: 0.0, goal: None, told: (0.0, f64::INFINITY), moving: None, coming: false,
+            tiles: BTreeMap::new(), near: 0, awake: (1, 0), extra: Extra::default(), headers, across: 0.0, goal: None, told: UNTOLD, moving: None, coming: false,
         };
         let ix = u.lists.iter().position(Option::is_none).unwrap_or_else(|| {
             u.lists.push(None);
@@ -845,7 +847,8 @@ impl List {
     /// Which tiles to have for the view. `near` is the one at its start, `most` how many to build at once.
     fn walk(&self, n: &Node, near: usize, most: usize) -> Walk {
         let (view, y) = self.view(n);
-        let mut walk = Walk { down: (near, self.start(near)), up: (near, self.start(near)), fill: (y - view / 2.0, y + view * 1.5), seen: y + view, goal: None, left: most };
+        let mut walk = Walk { down: (near, self.start(near)), up: (near, self.start(near)), fill: (0.0, 0.0), seen: y + view, goal: None, left: most, spare: if self.unseen() { 0.0 } else { view / 2.0 } };
+        walk.fill = (y - walk.spare, y + view + walk.spare);
         let known = |t: usize| self.tiles.get(&t).is_some_and(|t| !t.starts.is_empty());
         let stick = n.ext.as_ref().and_then(|e| e.stick.as_ref()?.heading);
         // On the way to a row, that one stays in place and the others go around it.
@@ -859,6 +862,10 @@ impl List {
             (walk.down, walk.up) = ((near + 1, self.end(near)), (near + 1, self.end(near)));
         }
         walk
+    }
+    /// Before its first picture. That only waits for the rows in it: those around them follow at once, while it is drawn.
+    fn unseen(&self) -> bool {
+        self.told == UNTOLD
     }
     /// How big the view is and where it begins. There may be fewer rows by now than when it was scrolled there.
     fn view(&self, n: &Node) -> (f64, f64) {
@@ -905,6 +912,8 @@ struct Walk {
     goal: Option<(usize, f64, f64)>,
     /// How many may still be built this time: rows may turn out to have no height at all.
     left: usize,
+    /// How much to fill above and below the view.
+    spare: f64,
 }
 impl Walk {
     fn next(&mut self, l: &List) -> Option<usize> {
@@ -933,7 +942,7 @@ impl Walk {
                 let k = row % l.per;
                 let (at, high) = if starts.len() > k + 1 { (starts[k] as f64, (starts[k + 1] - starts[k]) as f64) } else { (0.0, size) };
                 let top = self.down.1 + at - (view - high) * place;
-                (self.fill, self.seen) = ((top - view / 2.0, top + view * 1.5), top + view);
+                (self.fill, self.seen) = ((top - self.spare, top + view + self.spare), top + view);
             }
             self.down = (t + 1, self.down.1 + size);
         } else {
@@ -1261,6 +1270,42 @@ mod tests {
                 let r = shown(&app).into_iter().find(|r| r.0 == row).unwrap().1;
                 assert!((r.y - (400.0 - r.h) * place).abs() < 1.0, "{row} {place} {animate}: {r:?}");
             }
+        }
+    }
+
+    /// The first picture of a list only waits for the rows in it. Those around them come right after it.
+    #[test]
+    fn a_list_is_first_seen_with_only_the_rows_in_view() {
+        for (own, end) in [(true, true), (true, false), (false, true), (false, false)] {
+            let (built, slot) = (Rc::new(RefCell::new(vec![])), Rc::new(Cell::new(None)));
+            let (b, s) = (built.clone(), slot.clone());
+            let mut h = crate::headless::Headless::new(300.0, 400.0, 1.0, move || {
+                let row = move |i: usize| {
+                    b.borrow_mut().push(i);
+                    col().h(100.0)
+                };
+                let l = if own { list_of((0..80).collect::<Vec<usize>>(), |i| *i, |_| about(120.0), move |i| row(i.peek())) } else { list(80usize, 100.0, row) };
+                let l = if end { l.stick_to_end() } else { l };
+                s.set(Some(l));
+                col().child(l.grow())
+            });
+            let mut turn = || {
+                h.update();
+                h.apply();
+                h.frame();
+                let mut b = built.take();
+                b.sort();
+                (b.len(), b.first().copied(), b.last().copied())
+            };
+            let first = turn();
+            let l: El = slot.get().unwrap();
+            let place = || if end { l.content_size().peek().1 - l.scroll_position().1 } else { l.scroll_position().1 };
+            assert_eq!(place(), if end { 400.0 } else { 0.0 });
+            let wanted = match (own, end) { (true, true) => (4, Some(76), Some(79)), (true, false) => (5, Some(0), Some(4)), (_, true) => (8, Some(72), Some(79)), _ => (8, Some(0), Some(7)) };
+            assert_eq!(first, wanted, "{own} {end}");
+            let next = turn();
+            assert_eq!(next.0 > 0, own, "{own} {end}: {next:?}");
+            assert_eq!(place(), if end { 400.0 } else { 0.0 });
         }
     }
 
