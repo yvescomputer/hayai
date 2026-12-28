@@ -2,14 +2,14 @@
 
 use super::{
     Smoothing, SpanRun, TextLayout, TextSystem,
-    atlas::on_page,
+    atlas::{on_page, page_of},
     layout::{Seg, cluster_width},
     raster::{self, How},
     shape::{Kind, PLAIN, RunStyle, Shaped},
 };
 use crate::{
     base::Color,
-    scene::{Content, Glyph, Shape, Sprite, TextureId},
+    scene::{Content, Glyph, Run, RunKind, Shape, Sprite, TextureId},
     ui::Mask,
 };
 use rustc_hash::FxHashMap;
@@ -27,6 +27,7 @@ struct Picture {
     left: i16,
     top: i16,
     atlas: [u32; 2],
+    page: u8,
     color: bool,
     state: State,
 }
@@ -53,6 +54,7 @@ fn step(c: Color) -> usize {
 
 /// All pictures of one font at one size: 16 glyphs to a block, with a block for each step.
 struct Strike {
+    key: (u32, u32),
     how: How,
     blocks: Vec<Option<Box<[Picture; 64]>>>,
 }
@@ -71,10 +73,11 @@ pub(super) struct Strikes {
     pub smoothing: Smoothing,
     /// Whether horizontal strokes may move to whole pixels where nothing is scaled.
     pub crisp: bool,
-    /// By font and size, whose sign says whether the glyphs are fitted to pixels.
-    all: FxHashMap<(u32, u32), Strike>,
-    /// The one used last is kept outside: the next text mostly has the same font.
-    last: Option<((u32, u32), Strike)>,
+    /// By font and size (whose sign says whether the glyphs are fitted to pixels), mapping to an index in `list`.
+    by_key: FxHashMap<(u32, u32), usize>,
+    list: Vec<Strike>,
+    /// The one used last is kept outside the map lookup: the next text mostly has the same font.
+    last: Option<((u32, u32), usize)>,
     big: FxHashMap<(u32, u32, u16), Option<Big>>,
     gaps: FxHashMap<(u32, u16, u32), Gaps>,
     /// Paths and icons, by what they look like. None: empty or too big.
@@ -83,15 +86,23 @@ pub(super) struct Strikes {
 impl Strikes {
     #[cfg(test)]
     pub fn count(&self) -> usize {
-        self.all.len() + self.last.is_some() as usize
+        self.list.len()
     }
     /// These pages were emptied, and what was on them is gone.
     fn forget(&mut self, pages: u64) {
-        self.all.extend(self.last.take());
-        self.all.retain(|_, s| {
+        self.last = None;
+        let mut kept = Vec::with_capacity(self.list.len());
+        let mut by_key = FxHashMap::with_capacity_and_hasher(self.by_key.len(), Default::default());
+        for mut s in self.list.drain(..) {
             s.forget(pages);
-            s.blocks.iter().flatten().any(|b| b.iter().any(|p| p.state == State::Ready))
-        });
+            if s.blocks.iter().flatten().any(|b| b.iter().any(|p| p.state == State::Ready)) {
+                let idx = kept.len();
+                by_key.insert(s.key, idx);
+                kept.push(s);
+            }
+        }
+        self.list = kept;
+        self.by_key = by_key;
         self.masks.retain(|_, m| m.is_none_or(|m| !on_page(m.2[0], pages)));
     }
 }
@@ -106,11 +117,14 @@ impl Strike {
 }
 impl Default for Strikes {
     fn default() -> Self {
-        Strikes { smoothing: Smoothing::DEFAULT, crisp: !cfg!(target_os = "macos"), all: Default::default(), last: None, big: Default::default(), gaps: Default::default(), masks: Default::default() }
+        Strikes {
+            smoothing: Smoothing::DEFAULT, crisp: !cfg!(target_os = "macos"), by_key: Default::default(), list: vec![], last: None,
+            big: Default::default(), gaps: Default::default(), masks: Default::default(),
+        }
     }
 }
 
-/// Calls `f` with cluster, glyph number, x and height above the baseline for all glyphs of a piece.
+/// Calls `f` with cluster, glyph number, x and offset above `st.rise` for all glyphs of a piece.
 #[inline(always)]
 fn walk(s: &Shaped, g: &Seg, x: f32, mut f: impl FnMut(&super::shape::Cluster, u16, f32, f32)) {
     let run = s.runs[g.run as usize];
@@ -123,11 +137,11 @@ fn walk(s: &Shaped, g: &Seg, x: f32, mut f: impl FnMut(&super::shape::Cluster, u
             pen -= w;
         }
         if c.flags & PLAIN != 0 {
-            f(c, c.glyph as u16, pen, st.rise);
+            f(c, c.glyph as u16, pen, 0.0);
         } else if c.count > 0 {
             let mut at = pen;
             for p in &s.glyphs[c.glyph as usize..c.glyph as usize + c.count as usize] {
-                f(c, p.id, at + p.x * st.px, st.rise + p.y * st.px);
+                f(c, p.id, at + p.x * st.px, p.y * st.px);
                 at += p.adv * st.px;
             }
         }
@@ -135,6 +149,19 @@ fn walk(s: &Shaped, g: &Seg, x: f32, mut f: impl FnMut(&super::shape::Cluster, u
             pen += w;
         }
     }
+}
+
+#[inline]
+fn flush_glyphs(out: &mut Content, start: usize) {
+    let added = out.glyphs.len() - start;
+    if added == 0 {
+        return;
+    }
+    match out.runs.last_mut() {
+        Some(r) if r.kind == RunKind::Glyphs && !out.split => r.count += added as u32,
+        _ => out.runs.push(Run { kind: RunKind::Glyphs, start: start as u32, count: added as u32 }),
+    }
+    out.split = false;
 }
 
 fn plain(x: f32, y: f32, w: f32, h: f32, c: Color, radius: f32) -> Shape {
@@ -178,14 +205,38 @@ impl TextSystem {
                     self.glyphs(s, g, st, run.inst, lx, baseline, |_| color, out);
                 } else {
                     self.glyphs(s, g, st, run.inst, lx, baseline, |byte| {
-                        if spans.get(span).is_none_or(|s| byte < s.range.start && span > 0 || byte >= s.range.end) {
+                        // Invariant: `span` is the first span with `range.end > byte`, so gaps between spans need no search.
+                        if span > 0 && byte < spans[span - 1].range.end {
                             span = spans.partition_point(|s| s.range.end <= byte);
+                        } else if let Some(cur) = spans.get(span) && byte >= cur.range.end {
+                            span += 1;
+                            if spans.get(span).is_some_and(|s| byte >= s.range.end) {
+                                span += 1 + spans[span + 1..].partition_point(|s| s.range.end <= byte);
+                            }
                         }
-                        spans.get(span).filter(|s| s.range.contains(&byte)).and_then(|s| s.style.color).unwrap_or(color)
+                        spans.get(span).filter(|s| byte >= s.range.start).and_then(|s| s.style.color).unwrap_or(color)
                     }, out);
                 }
             }
         }
+    }
+
+    #[inline]
+    fn strike_index(&mut self, key: (u32, u32), inst: u32, px: f32, fit: bool) -> usize {
+        if let Some((k, idx)) = self.strikes.last && k == key {
+            return idx;
+        }
+        let idx = if let Some(&i) = self.strikes.by_key.get(&key) {
+            i
+        } else {
+            let how = self.how(inst, px, fit);
+            let i = self.strikes.list.len();
+            self.strikes.list.push(Strike { key, how, blocks: vec![] });
+            self.strikes.by_key.insert(key, i);
+            i
+        };
+        self.strikes.last = Some((key, idx));
+        idx
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -194,52 +245,55 @@ impl TextSystem {
         let fit = self.strikes.crisp && s.scale == 1.0 && st.px < 40.0;
         let key = (inst, if fit { -st.px } else { st.px }.to_bits());
         if st.px > BIG {
-            walk(s, g, x, |c, id, gx, up| self.big_glyph(key, id, gx, baseline - up, color(c.byte as usize), out));
+            walk(s, g, x, |c, id, gx, dy| self.big_glyph(key, id, gx, baseline - (st.rise + dy), color(c.byte as usize), out));
             return;
         }
         let pictures = self.fonts.insts[inst as usize].pictures;
-        // The strike is taken out while it is used, so that a missing glyph can use everything else.
-        let mut strike = match self.strikes.last.take() {
-            Some((k, s)) if k == key => s,
-            other => {
-                self.strikes.all.extend(other);
-                self.strikes.all.remove(&key).unwrap_or_else(|| Strike { how: self.how(inst, st.px, fit), blocks: vec![] })
-            }
-        };
+        let mut strike_idx = self.strike_index(key, inst, st.px, fit);
+        let base_y = (baseline - st.rise).round();
+        let bias = if pictures { 2.0 } else { 0.5 };
+        out.glyphs.reserve((g.end - g.first) as usize);
+        let mut run_start = out.glyphs.len();
+        let mut used_pages = 0u64;
         let (mut ink, mut bold) = (Color(0), 0);
-        walk(s, g, x, |c, id, gx, up| {
+        walk(s, g, x, |c, id, gx, dy| {
             let color = color(c.byte as usize);
             if STEPS > 1 && !pictures && color.0 != ink.0 {
                 (ink, bold) = (color, step(color));
             }
             // Quarters of a pixel.
-            let q = gx * 4.0 + if pictures { 2.0 } else { 0.5 };
+            let q = gx * 4.0 + bias;
             let t = q as i32;
             let q = t.saturating_sub((q < t as f32) as i32);
             let sub = if pictures { 0 } else { q as usize & 3 };
             let (block, at) = ((id as usize >> 4) * STEPS + bold, (id as usize & 15) << 2 | sub);
-            let known = strike.blocks.get(block).and_then(|b| b.as_ref()).map(|b| b[at]).filter(|p| p.state != State::Unknown);
-            let pic = known.unwrap_or_else(|| {
-                if strike.blocks.len() <= block {
-                    strike.blocks.resize_with(block + 1, || None);
-                }
-                self.picture(&mut strike, inst, id, sub, bold)
-            });
-            match pic.state {
-                State::Ready => {
-                    self.atlas.uses(pic.atlas[0]);
-                    out.glyph(Glyph {
-                        pos: [((q >> 2) + pic.left as i32) as f32, (baseline - up).round() - pic.top as f32],
-                        atlas: pic.atlas,
-                        color: color.0,
-                        flags: pic.color as u32,
-                    });
-                }
-                State::Texture => self.big_glyph(key, id, gx, baseline - up, color, out),
-                _ => {}
+            let mut pic = self.strikes.list[strike_idx]
+                .blocks
+                .get(block)
+                .and_then(|b| b.as_ref())
+                .map_or(Picture::default(), |b| b[at]);
+            if pic.state == State::Unknown {
+                (pic, strike_idx) = self.picture(strike_idx, key, inst, st.px, fit, id, sub, bold);
+            }
+            if pic.state == State::Ready {
+                used_pages |= 1u64 << pic.page;
+                let gy = if dy == 0.0 { base_y } else { (baseline - (st.rise + dy)).round() };
+                out.glyphs.push(Glyph {
+                    pos: [((q >> 2) + pic.left as i32) as f32, gy - pic.top as f32],
+                    atlas: pic.atlas,
+                    color: color.0,
+                    flags: pic.color as u32,
+                });
+            } else if pic.state == State::Texture {
+                flush_glyphs(out, run_start);
+                self.big_glyph(key, id, gx, baseline - (st.rise + dy), color, out);
+                run_start = out.glyphs.len();
             }
         });
-        self.strikes.last = Some((key, strike));
+        flush_glyphs(out, run_start);
+        if used_pages != 0 {
+            self.atlas.uses_mask(used_pages);
+        }
     }
 
     pub(super) fn how(&self, inst: u32, px: f32, fit: bool) -> How {
@@ -255,25 +309,32 @@ impl TextSystem {
 
     /// Draws a glyph into the atlas.
     #[cold]
-    fn picture(&mut self, strike: &mut Strike, inst: u32, id: u16, sub: usize, bold: usize) -> Picture {
-        let how = How { shift: sub as f32 / 4.0, thicken: self.thicken(strike.how.px, bold), ..strike.how };
+    #[allow(clippy::too_many_arguments)]
+    fn picture(&mut self, mut strike_idx: usize, key: (u32, u32), inst: u32, px: f32, fit: bool, id: u16, sub: usize, bold: usize) -> (Picture, usize) {
+        let base_how = self.strikes.list[strike_idx].how;
+        let how = How { shift: sub as f32 / 4.0, thicken: self.thicken(base_how.px, bold), ..base_how };
         let img = raster::draw(self.fonts.insts[inst as usize].font, id, &how, false).filter(|i| i.w > 0 && i.h > 0);
         let pic = match img {
             None => Picture { state: State::Empty, ..Default::default() },
             Some(i) => match self.atlas.add(&i) {
-                Some(atlas) => Picture { left: i.left as i16, top: i.top as i16, atlas, color: i.color, state: State::Ready },
+                Some(atlas) => Picture { left: i.left as i16, top: i.top as i16, atlas, page: page_of(atlas[0]), color: i.color, state: State::Ready },
                 // The atlas is full of what is on screen now. Not remembered: there may be room later.
-                None if i.w < 256 && i.h < 256 => return Picture { state: State::Texture, ..Default::default() },
+                None if i.w < 256 && i.h < 256 => return (Picture { state: State::Texture, ..Default::default() }, strike_idx),
                 None => Picture { state: State::Texture, ..Default::default() },
             },
         };
         let emptied = std::mem::take(&mut self.atlas.emptied);
         if emptied != 0 {
-            strike.forget(emptied);
             self.strikes.forget(emptied);
+            strike_idx = self.strike_index(key, inst, px, fit);
         }
-        strike.blocks[(id as usize >> 4) * STEPS + bold].get_or_insert_with(|| Box::new([Picture::default(); 64]))[(id as usize & 15) << 2 | sub] = pic;
-        pic
+        let block = (id as usize >> 4) * STEPS + bold;
+        let strike = &mut self.strikes.list[strike_idx];
+        if strike.blocks.len() <= block {
+            strike.blocks.resize_with(block + 1, || None);
+        }
+        strike.blocks[block].get_or_insert_with(|| Box::new([Picture::default(); 64]))[(id as usize & 15) << 2 | sub] = pic;
+        (pic, strike_idx)
     }
 
     /// The place of a path or icon in the atlas, drawn the first time. None if it is empty, more than `most`
@@ -292,7 +353,7 @@ impl TextSystem {
             self.strikes.masks.insert(key, None);
             return None;
         };
-        let atlas = self.atlas.add(&raster::Image { left: 0, top: 0, w: m.w, h: m.h, data: m.data.iter().flat_map(|a| [*a; 4]).collect(), color: false });
+        let atlas = self.atlas.add_mask(m.w, m.h, &m.data);
         let emptied = std::mem::take(&mut self.atlas.emptied);
         if emptied != 0 {
             self.strikes.forget(emptied);
@@ -303,6 +364,7 @@ impl TextSystem {
     }
 
     /// A glyph with a texture of its own.
+    #[cold]
     fn big_glyph(&mut self, key: (u32, u32), id: u16, x: f32, y: f32, color: Color, out: &mut Content) {
         let known = self.strikes.big.get(&(key.0, key.1, id)).copied();
         let big = known.unwrap_or_else(|| {
@@ -427,5 +489,41 @@ impl TextSystem {
         }
         out.sort_by(|a, b| a.0.total_cmp(&b.0));
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base::rgb;
+    use crate::text::{SpanStyle, TextStyle};
+
+    #[test]
+    fn span_colors_match_across_gaps_and_bidi() {
+        let mut t = TextSystem::new();
+        let st = TextStyle::default();
+        let s = "hello world foo bar baz qux";
+        let spans = vec![
+            SpanRun { range: 0..5, style: SpanStyle { color: Some(rgb(0xFF0000)), ..Default::default() } },
+            SpanRun { range: 12..15, style: SpanStyle { color: Some(rgb(0x00FF00)), ..Default::default() } },
+            SpanRun { range: 20..23, style: SpanStyle { color: Some(rgb(0x0000FF)), ..Default::default() } },
+        ];
+        let p = t.rich_paragraph(s, &st, &spans, 1.0, f32::INFINITY);
+        let mut c = Content::default();
+        t.paint(&p, rgb(0xFFFFFF), &spans, 0.0, 0.0, 0..1, &mut c);
+        assert_eq!(c.glyphs.iter().filter(|g| g.color == rgb(0xFF0000).0).count(), 5);
+        assert_eq!(c.glyphs.iter().filter(|g| g.color == rgb(0x00FF00).0).count(), 3);
+        assert_eq!(c.glyphs.iter().filter(|g| g.color == rgb(0x0000FF).0).count(), 3);
+        // Mixed RTL + LTR: spans are visited out of byte order across segments.
+        let bidi = "abc אבג def";
+        let bspans = vec![
+            SpanRun { range: 0..3, style: SpanStyle { color: Some(rgb(0xFF0000)), ..Default::default() } },
+            SpanRun { range: 11..14, style: SpanStyle { color: Some(rgb(0x0000FF)), ..Default::default() } },
+        ];
+        let bp = t.rich_paragraph(bidi, &st, &bspans, 1.0, f32::INFINITY);
+        let mut bc = Content::default();
+        t.paint(&bp, rgb(0xFFFFFF), &bspans, 0.0, 0.0, 0..1, &mut bc);
+        assert_eq!(bc.glyphs.iter().filter(|g| g.color == rgb(0xFF0000).0).count(), 3);
+        assert_eq!(bc.glyphs.iter().filter(|g| g.color == rgb(0x0000FF).0).count(), 3);
     }
 }
