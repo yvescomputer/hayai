@@ -5,7 +5,19 @@
 //!   smooth even while app code is busy.
 //! * Layers live on the GPU. A frame that only moves things uploads a few dozen bytes per layer.
 //!
-//! docs/GUIDE.md is the place to start. docs/ARCHITECTURE.md explains how the parts fit together.
+//! The [guide](https://github.com/yvescomputer/hayai/blob/master/docs/GUIDE.md) is the place to start. There are pages on
+//! [components](https://github.com/yvescomputer/hayai/blob/master/docs/COMPONENTS.md), [looks](https://github.com/yvescomputer/hayai/blob/master/docs/LOOKS.md),
+//! [platforms](https://github.com/yvescomputer/hayai/blob/master/docs/PLATFORMS.md), and on
+//! [how the parts fit together](https://github.com/yvescomputer/hayai/blob/master/docs/ARCHITECTURE.md).
+//!
+//! ```no_run
+//! use hayai::*;
+//!
+//! run(WindowOptions::default(), || {
+//!     let count = signal(0);
+//!     col().center().child(text(move || format!("Clicked {} times", count.get())).on_click(move || count.update(|c| *c += 1)))
+//! });
+//! ```
 #![warn(missing_docs)]
 
 // So tests can include the examples.
@@ -69,7 +81,17 @@ pub use text::{
 };
 pub use ui::*;
 
-/// Compiles and runs what the guide shows.
+/// Compiles and runs what the documentation shows.
 #[cfg(doctest)]
-#[doc = include_str!("../docs/GUIDE.md")]
-struct Guide;
+mod docs {
+    #[doc = include_str!("../README.md")]
+    struct Readme;
+    #[doc = include_str!("../docs/GUIDE.md")]
+    struct Guide;
+    #[doc = include_str!("../docs/COMPONENTS.md")]
+    struct Components;
+    #[doc = include_str!("../docs/LOOKS.md")]
+    struct Looks;
+    #[doc = include_str!("../docs/PLATFORMS.md")]
+    struct Platforms;
+}

@@ -2,7 +2,13 @@
 name = "hayai"
 version = "0.1.0"
 edition = "2024"
-description = "A from-scratch UI framework that is blatantly fast"
+rust-version = "1.93"
+description = "A UI framework written from scratch: fast, free to look like anything, native where you want it"
+license = "MIT AND OFL-1.1 AND Unicode-3.0"
+repository = "https://github.com/yvescomputer/hayai"
+readme = "README.md"
+keywords = ["ui", "gui", "desktop", "native", "framework"]
+categories = ["gui"]
 publish = false
 
 [workspace]

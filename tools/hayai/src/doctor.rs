@@ -109,8 +109,10 @@ fn desktop(r: &mut Report) {
     r.title("Desktop");
     let var = |n: &str| std::env::var(n).ok().filter(|v| !v.is_empty());
     let Some(name) = var("WAYLAND_DISPLAY").or_else(|| var("WAYLAND_SOCKET").map(|_| String::new())) else {
-        let help = if var("DISPLAY").is_some() { "This session runs on X11, which Hayai does not support.\nChoose a Wayland session when logging in." } else { "Start apps from within a graphical session." };
-        return r.problem("no Wayland desktop", help);
+        if let Some(d) = var("DISPLAY") {
+            return r.note(format!("X11, on display {d}"), "Apps need Hayai's feature \"x11\" here, which is on unless default features are off.");
+        }
+        return r.problem("no desktop", "Start apps from within a graphical session.");
     };
     let path = std::path::Path::new(&var("XDG_RUNTIME_DIR").unwrap_or_default()).join(&name);
     let found = match globals(&path) {

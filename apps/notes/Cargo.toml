@@ -2,6 +2,7 @@
 name = "hayai-notes"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 description = "Markdown notes in a folder"
 publish = false
 
