@@ -109,6 +109,18 @@ impl Ui {
         }
     }
 
+    /// Whether nothing next to it or around it is painted after it into the same layer.
+    fn ends_layer(&self, mut id: NodeId) -> bool {
+        while self.nodes.at(id).layer.is_none() {
+            let up = self.nodes.at(id).parent;
+            if up == NONE || self.nodes.at(up).children.last() != Some(&id) {
+                return false;
+            }
+            id = up;
+        }
+        true
+    }
+
     /// Whether the element paints something where a layer before it is.
     fn passes_under(&self, id: NodeId, r: Rect) -> bool {
         let n = self.nodes.at(id);
@@ -163,6 +175,10 @@ impl Ui {
             if inside(area, p) && self.n(n.parent).children.len() == 1 {
                 area = p;
             }
+        }
+        if n.varies && n.text.is_some() && !top && self.ends_layer(id) {
+            // Nothing comes after it that could be covered: text that is still arriving gets more lines.
+            area[3] = f32::MAX;
         }
         let start = (from.0 as u32, from.1 as u32);
         let end = (out.shapes.len() as u32, out.glyphs.len() as u32);
@@ -274,6 +290,10 @@ impl Ui {
             return false;
         }
         if shapes > spot.shapes as usize || glyphs > spot.glyphs as usize {
+            // Text at the end that has become longer goes on: room for that, or all of the layer is painted with every word.
+            let more = n.text.is_some() && glyphs > 16 && self.ends_layer(id);
+            let (shapes, glyphs) = if more { (shapes + 4 * (shapes > 0) as usize, glyphs + (glyphs / 2).max(32)) } else { (shapes, glyphs) };
+            let n = self.nodes.at_mut(id);
             n.want = (shapes.min(255) as u8, glyphs.next_multiple_of(4).min(65535) as u16);
             return false;
         }

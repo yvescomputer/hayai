@@ -335,6 +335,32 @@ fn patches_end_up_with_the_same_picture_as_painting_everything() {
     assert!(s.1.1 > 50, "{:?} whole layers and patches", s.1);
 }
 
+/// Words that arrive one by one go into the layer as it is, also those on a new line.
+#[test]
+fn text_that_grows_at_the_end_is_patched() {
+    let said = signal(String::from("Some"));
+    let mut s = Screen::default();
+    s.take(show(col().pad(10.0, 10.0).children([text("above"), text(said).font(12.0, 400.0)]), 300.0, 400.0));
+    let mut whole = 0;
+    for round in 0..120 {
+        said.update(|s| s.push_str(" words"));
+        flush();
+        s.take(commit());
+        whole = s.1.0;
+        if round % 10 == 9 {
+            let patched = s.seen();
+            ui(|u| u.repaint_all());
+            let before = s.1;
+            let mut all = Screen::default();
+            all.take(commit());
+            assert!(patched == all.seen(), "round {round}");
+            all.1 = before;
+            s = all;
+        }
+    }
+    assert!(whole < 20, "painted from scratch {whole} times");
+}
+
 #[test]
 fn layers_come_and_go() {
     let on = signal(false);
