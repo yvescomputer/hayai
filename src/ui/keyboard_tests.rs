@@ -160,6 +160,28 @@ fn a_dialog_keeps_focus_and_gives_it_back() {
 }
 
 #[test]
+fn a_page_can_take_the_focus_while_it_is_made() {
+    let page = signal(0);
+    let made = Rc::new(Cell::new(None));
+    let m = made.clone();
+    let place = col().dynamic(move || {
+        let field = button("field").focus();
+        // Asked twice, and one that is never shown.
+        button("lost").focus();
+        field.focus();
+        m.set(Some(field));
+        vec![col().label(if page.get() == 0 { "one" } else { "two" }).child(field)]
+    });
+    open(col().children([button("first"), place]));
+    assert_eq!(focus(), made.get());
+    page.set(1);
+    step();
+    assert_eq!(focus(), made.get());
+    key(Key::Tab);
+    assert_eq!(name(), "first", "it is only taken once");
+}
+
+#[test]
 fn focus_survives_a_rebuilt_list_and_a_removed_row() {
     let items = signal(vec!["a", "b", "c"]);
     let list = col().dynamic(move || items.get().into_iter().map(button).collect());
