@@ -578,4 +578,108 @@ mod tests {
         assert_ne!(page_of(out.glyphs[1].atlas[0]), a_page, "Z must not overwrite page holding earlier glyph 'a'");
         assert!(t.atlas.uploads.iter().all(|u| page_of(u.x | u.y << 16) != a_page), "a_page must not be emptied");
     }
+
+    #[test]
+    fn full_atlas_random_layers_keep_valid_glyph_pictures() {
+        use crate::scene::{ATLAS_SIZE, LayerId};
+        let mut dice = crate::testing::dice();
+        let texts = [
+            "The quick brown fox jumps over the lazy dog",
+            "Pack my box with five dozen liquor jugs 0123456789",
+            "Sphinx of black quartz, judge my vow! []{}()",
+            "How vexingly quick daft zebras jump? +-*/=",
+            "Bright vixens jump; dozy fowl quack &@#%",
+            "Waltz, bad nymph, for quick jigs vex: 9876543210",
+        ];
+        let sizes: Vec<f32> = (0..36).map(|i| 42.0 + i as f32 * 1.4).collect();
+        let shifts = [0.0f32, 0.25, 0.5, 0.75];
+
+        // Reference pixels for each `(text, size, shift)` drawn in a fresh TextSystem that never evicts.
+        let mut refs: FxHashMap<(usize, usize, usize), Vec<(u32, u32, Vec<u32>)>> = Default::default();
+        let make_ref = |ti: usize, si: usize, xi: usize| -> Vec<(u32, u32, Vec<u32>)> {
+            let mut rt = TextSystem::new();
+            let st = TextStyle { size: sizes[si], ..Default::default() };
+            rt.atlas.start_frame();
+            rt.atlas.begin(LayerId(1), true);
+            let p = rt.paragraph(texts[ti], &st, 1.0, f32::INFINITY);
+            let mut c = Content::default();
+            rt.paint(&p, st.color, &[], shifts[xi], 0.0, 0..1, &mut c);
+            let mut map: FxHashMap<u32, (u32, u32, Vec<u32>)> = Default::default();
+            for u in rt.atlas.uploads.drain(..) {
+                let px: Vec<u32> = u.rgba.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+                map.insert(u.x | u.y << 16, (u.w, u.h, px));
+            }
+            c.glyphs.iter().map(|g| {
+                let (gw, gh) = (g.atlas[1] & 0xFFFF, g.atlas[1] >> 16);
+                let (uw, _, px) = &map[&g.atlas[0]];
+                let mut cropped = Vec::with_capacity((gw * gh) as usize);
+                for y in 0..gh as usize {
+                    cropped.extend_from_slice(&px[y * *uw as usize..y * *uw as usize + gw as usize]);
+                }
+                (gw, gh, cropped)
+            }).collect()
+        };
+
+        let mut t = TextSystem::new();
+        let side = ATLAS_SIZE as usize;
+        let mut atlas_px = vec![0u32; side * side];
+        let mut live: FxHashMap<LayerId, (usize, usize, usize, Vec<Glyph>)> = Default::default();
+        let mut robbed_total = 0usize;
+        let mut checked_layers = 0usize;
+
+        for _ in 0..crate::testing::rounds(50) {
+            t.atlas.start_frame();
+            // Occasionally drop a layer so both unused-page evictions and robberies occur while full.
+            if dice(3) == 0 {
+                let l = LayerId(dice(40) as u32);
+                t.atlas.removed(l);
+                live.remove(&l);
+            }
+            // Paint several layers with varied sizes, texts, and subpixel shifts.
+            for _ in 0..1 + dice(3) {
+                let l = LayerId(dice(40) as u32);
+                let (ti, si, xi) = (dice(texts.len()), dice(sizes.len()), dice(shifts.len()));
+                let st = TextStyle { size: sizes[si], ..Default::default() };
+                t.atlas.begin(l, true);
+                let p = t.paragraph(texts[ti], &st, 1.0, f32::INFINITY);
+                let mut c = Content::default();
+                t.paint(&p, st.color, &[], shifts[xi], 0.0, 0..1, &mut c);
+                if c.sprites.is_empty() {
+                    live.insert(l, (ti, si, xi, c.glyphs));
+                } else {
+                    live.remove(&l);
+                }
+            }
+            t.end_painting();
+            for u in t.atlas.uploads.drain(..) {
+                for (y, row) in u.rgba.chunks_exact(u.w as usize * 4).enumerate() {
+                    let at = (u.y as usize + y) * side + u.x as usize;
+                    for (o, px) in atlas_px[at..at + u.w as usize].iter_mut().zip(row.chunks_exact(4)) {
+                        *o = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
+                    }
+                }
+            }
+            for l in t.atlas.robbed.drain(..) {
+                robbed_total += 1;
+                live.remove(&l);
+            }
+            // Every glyph in every non-robbed layer must still point at its exact freshly drawn picture.
+            for (&l, &(ti, si, xi, ref glyphs)) in &live {
+                checked_layers += 1;
+                let expected = refs.entry((ti, si, xi)).or_insert_with(|| make_ref(ti, si, xi));
+                assert_eq!(glyphs.len(), expected.len(), "layer {l:?}");
+                for (gi, (g, (ew, eh, epx))) in glyphs.iter().zip(expected.iter()).enumerate() {
+                    let (ax, ay) = ((g.atlas[0] & 0xFFFF) as usize, (g.atlas[0] >> 16) as usize);
+                    let (gw, gh) = (g.atlas[1] & 0xFFFF, g.atlas[1] >> 16);
+                    assert_eq!((gw, gh), (*ew, *eh), "layer {l:?} glyph {gi} size mismatch");
+                    for y in 0..gh as usize {
+                        let got_row = &atlas_px[(ay + y) * side + ax..][..gw as usize];
+                        let exp_row = &epx[y * gw as usize..][..gw as usize];
+                        assert_eq!(got_row, exp_row, "layer {l:?} glyph {gi} row {y} corrupted in atlas");
+                    }
+                }
+            }
+        }
+        assert!(robbed_total > 0 && checked_layers > 50, "atlas must fill and evict during the test ({robbed_total} robbed, {checked_layers} checked)");
+    }
 }
