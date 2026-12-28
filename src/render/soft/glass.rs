@@ -45,7 +45,9 @@ pub fn draw_glass(g: &Glass, back: &Level, to: &Surface, a: Area) {
     let corner = reach(g.radius, g.smoothing, w.min(h));
     let ratio = [back.size[0] as f32 / g.viewport[0], back.size[1] as f32 / g.viewport[1]];
     let sh_half = [half[0] + g.shadow[3], half[1] + g.shadow[3]];
-    let sh_corner = spread(F::new(g.radius), g.shadow[3]).0[0];
+    let sh_corner = spread_f(g.radius, g.shadow[3]);
+    let has_shadow = g.shadow_color >> 24 != 0;
+    let sh_color = unpack(g.shadow_color);
     let mut columns = [(0, [0.0; 4]); 256];
     for (c, x) in columns.iter_mut().zip(a[0]..a[2]) {
         *c = smooth((x as f32 + 0.5) * ratio[0] - 0.5);
@@ -59,33 +61,49 @@ pub fn draw_glass(g: &Glass, back: &Level, to: &Surface, a: Area) {
         }
         let py = row as f32 + 0.5 - mid[1];
         let ay = py.abs() - half[1];
+        let sh_row = has_shadow.then(|| SmoothShadowRow::new(py - g.shadow[1], sh_half, sh_corner, sh_corner, g.smoothing, g.shadow[2]));
         // How far from the middle all pixels of the row are alike.
         let mut alike = -1.0;
         if ay <= -0.5 {
             let edge = bezel + 2.0;
             alike = half[0] - if ay > -corner || ay > -edge { corner.max(edge) + 1.0 } else { edge };
         } else if ay >= 0.5 {
+            if !has_shadow || sh_row.as_ref().is_some_and(SmoothShadowRow::is_empty) {
+                continue;
+            }
             alike = sh_half[0] - (sh_corner * (1.0 + 0.45 * g.smoothing)).min(sh_half[0].min(sh_half[1])) - 3.6 * (g.shadow[2] * 0.5).max(0.4) - g.shadow[0].abs();
         }
         let (from, end) = if alike > 0.0 { ((mid[0] - alike).ceil() as i32, (mid[0] + alike).floor() as i32) } else { (a[2], a[2]) };
         let (from, end) = (from.clamp(a[0], a[2]), end.clamp(a[0], a[2]));
         let (from, end) = if from < end { (from, end) } else { (a[2], a[2]) };
-        eights(to.row(a[0], from, row), a[0], |p, x| edge(g, back, p, x, row));
-        let span = to.row(from, end, row);
-        if !span.is_empty() && ay < 0.0 {
-            let e = (1.0 + ay / bezel).clamp(0.0, 1.0);
-            let light = 0.35 + 0.65 * LIGHT[1] * LIGHT[1];
-            let line = (1.5 + ay).clamp(0.0, 1.0);
-            let glow = if g.refraction >= 1.01 { 0.25 * e * e * e * light } else { 0.0 };
-            let at = row as f32 + 0.5 - if py == 0.0 { 0.0 } else { py.signum() } * g.refraction * (1.0 - (1.0 - e * e).max(0.0).sqrt());
-            let columns = &columns[(from - a[0]) as usize..(end - a[0]) as usize];
-            inside(g, back, span, from, row, columns, at * ratio[1] - 0.5, g.rim * (line * light + glow));
-        } else if !span.is_empty() && g.shadow_color >> 24 != 0 {
-            let k = unpack(g.shadow_color);
-            let v = shadow_cover(F::new(0.0), F::new(py - g.shadow[1]), sh_half, F::new(sh_corner), g.shadow[2]).0[0] * k[3] * g.opacity;
-            eights(span, from, |p, _| blend(p, [k[0] * v, k[1] * v, k[2] * v, v].map(F::new), F::new(v)));
+        if ay >= 0.5 {
+            // Strictly above or below the glass panel: only its shadow can appear.
+            let sh = sh_row.as_ref().unwrap();
+            shadow_span(to.row(a[0], from, row), a[0], mid[0], g.shadow[0], sh, sh_color, g.opacity);
+            let span = to.row(from, end, row);
+            if !span.is_empty() {
+                let v = if sh.is_soft() {
+                    sh.at_zero()
+                } else {
+                    shadow_cover(F::new(0.0), F::new(py - g.shadow[1]), sh_half, F::new(sh_corner), g.shadow[2]).0[0]
+                } * sh_color[3] * g.opacity;
+                eights(span, from, |p, _| blend(p, [sh_color[0] * v, sh_color[1] * v, sh_color[2] * v, v].map(F::new), F::new(v)));
+            }
+            shadow_span(to.row(end, a[2], row), end, mid[0], g.shadow[0], sh, sh_color, g.opacity);
+        } else {
+            eights(to.row(a[0], from, row), a[0], |p, x| edge(g, back, p, x, row, sh_row.as_ref()));
+            let span = to.row(from, end, row);
+            if !span.is_empty() && ay < 0.0 {
+                let e = (1.0 + ay / bezel).clamp(0.0, 1.0);
+                let light = 0.35 + 0.65 * LIGHT[1] * LIGHT[1];
+                let line = (1.5 + ay).clamp(0.0, 1.0);
+                let glow = if g.refraction >= 1.01 { 0.25 * e * e * e * light } else { 0.0 };
+                let at = row as f32 + 0.5 - if py == 0.0 { 0.0 } else { py.signum() } * g.refraction * (1.0 - (1.0 - e * e).max(0.0).sqrt());
+                let columns = &columns[(from - a[0]) as usize..(end - a[0]) as usize];
+                inside(g, back, span, from, row, columns, at * ratio[1] - 0.5, g.rim * (line * light + glow));
+            }
+            eights(to.row(end, a[2], row), end, |p, x| edge(g, back, p, x, row, sh_row.as_ref()));
         }
-        eights(to.row(end, a[2], row), end, |p, x| edge(g, back, p, x, row));
         if cut {
             let mut old = under[..(a[2] - a[0]) as usize].chunks(N);
             eights(to.row(a[0], a[2], row), a[0], |p, x| {
@@ -144,7 +162,7 @@ fn inside(g: &Glass, back: &Level, span: &mut [u32], x0: i32, y: i32, columns: &
 
 /// The whole shader.
 #[inline(always)]
-fn edge(g: &Glass, back: &Level, p: &mut [u32; N], x0: i32, y: i32) {
+fn edge(g: &Glass, back: &Level, p: &mut [u32; N], x0: i32, y: i32, sh_row: Option<&SmoothShadowRow>) {
     let [x, y0, w, h] = g.rect;
     let half = [w / 2.0, h / 2.0];
     let (fx, fy) = (F::ramp(x0 as f32 + 0.5), F::new(y as f32 + 0.5));
@@ -155,10 +173,11 @@ fn edge(g: &Glass, back: &Level, p: &mut [u32; N], x0: i32, y: i32) {
     let zero = F::new(0.0);
     let c = (F::new(0.5) - d).clamp(0.0, 1.0);
     let mut o = [zero; 4];
-    if g.shadow_color >> 24 != 0 && c.lt(one).any() {
+    if let Some(sh) = sh_row
+        && c.lt(one).any()
+    {
         let k = unpack(g.shadow_color);
-        let corner = spread(F::new(g.radius), g.shadow[3]);
-        let a = shadow_smooth(px - g.shadow[0], py - g.shadow[1], [half[0] + g.shadow[3], half[1] + g.shadow[3]], corner, g.smoothing, g.shadow[2]) * k[3] * (one - c);
+        let a = sh.at(px - g.shadow[0], px) * k[3] * (one - c);
         o = [a * k[0], a * k[1], a * k[2], a];
     }
     if c.gt(0.0).any() {
