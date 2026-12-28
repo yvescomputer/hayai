@@ -25,6 +25,13 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static A: Counting = Counting;
 
+/// Nanoseconds this thread has worked, or outside of Linux simply how many have passed.
+#[cfg(not(target_os = "linux"))]
+fn cpu() -> f64 {
+    static START: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+    START.elapsed().as_nanos() as f64
+}
+#[cfg(target_os = "linux")]
 fn cpu() -> f64 {
     let mut t = std::mem::MaybeUninit::<[i64; 2]>::uninit();
     unsafe extern "C" { fn clock_gettime(c: i32, t: *mut [i64; 2]) -> i32; }

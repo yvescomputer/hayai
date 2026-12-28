@@ -144,7 +144,15 @@ impl Disk {
     pub fn carry_out(&mut self, o: Do) {
         match o {
             Do::Look(paths) => self.look(paths),
-            Do::Open(path, hash) => _ = self.open.insert(self.now_at(path), hash),
+            Do::Open(path, h) => {
+                let path = self.now_at(path);
+                self.open.insert(path.clone(), h);
+                // It may have changed after the app read it and before this order came. Then a look has seen that already, and
+                // did not know that anybody wanted to hear about it.
+                if let Ok(b) = fs::read(self.at(&path)) {
+                    self.changed_outside(&path, &String::from_utf8_lossy(&b));
+                }
+            }
             Do::Save { path, text, base } => {
                 let path = self.now_at(path);
                 let now = Instant::now();
@@ -335,6 +343,15 @@ impl Disk {
         }
     }
 
+    /// Tells the app what is in a file now, if it has a text of it that is different. What this app wrote itself is no news to it.
+    fn changed_outside(&mut self, path: &Arc<str>, text: &str) {
+        let h = hash(text);
+        if self.open.get(path).is_some_and(|o| *o != h) && !self.waiting.contains_key(path) && self.wrote.get(path) != Some(&h) {
+            self.open.insert(path.clone(), h);
+            self.tell(News::Outside { path: path.clone(), text: text.into() });
+        }
+    }
+
     pub fn look(&mut self, paths: Vec<PathBuf>) {
         let all = paths.is_empty();
         let first = all && !self.looked;
@@ -377,12 +394,7 @@ impl Disk {
         gone.iter().for_each(|g| _ = self.known.remove(g));
         for (n, text, _) in &found {
             self.known.insert(n.path.clone(), n.clone());
-            // What this app wrote itself is no news to it.
-            let h = hash(text);
-            if self.open.get(&n.path).is_some_and(|o| *o != h) && !self.waiting.contains_key(&n.path) && self.wrote.get(&n.path) != Some(&h) {
-                self.open.insert(n.path.clone(), h);
-                self.tell(News::Outside { path: n.path.clone(), text: text.clone() });
-            }
+            self.changed_outside(&n.path, text);
         }
         if all || !found.is_empty() || !gone.is_empty() || old_folders != self.folders {
             self.index_is_old = true;
@@ -498,4 +510,26 @@ pub fn quiet(root: PathBuf) -> (Disk, Receiver<News>) {
     let (to, news) = channel();
     let index = root.join(".index");
     (Disk::new(root, index, Box::new(move |n| _ = to.send(n))), news)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_between_reading_and_opening_is_told() {
+        let root = std::env::temp_dir().join(format!("hayai-notes-between-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("a.md");
+        fs::write(&file, "old").unwrap();
+        let (mut disk, news) = quiet(root.clone());
+        disk.carry_out(Do::Look(vec![]));
+        // The app has read the file for opening it, but the order is still behind one to look.
+        fs::write(&file, "newer").unwrap();
+        disk.carry_out(Do::Look(vec![file]));
+        disk.carry_out(Do::Open("a.md".into(), hash("old")));
+        let told: Vec<String> = news.try_iter().filter_map(|n| if let News::Outside { text, .. } = n { Some(text) } else { None }).collect();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(told, ["newer"]);
+    }
 }

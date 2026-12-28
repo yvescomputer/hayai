@@ -528,6 +528,7 @@ mod tests {
             t
         }
         /// Waits for something that other threads bring about.
+        #[track_caller]
         fn until(&mut self, f: impl Fn(Store) -> bool) {
             let end = std::time::Instant::now() + Duration::from_secs(10);
             loop {
