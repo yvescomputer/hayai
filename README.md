@@ -1,5 +1,9 @@
 <h1 align="center">Hayai 速い</h1>
 
+<p align="center">
+  <a href="https://crates.io/crates/hayai-ui"><img alt="hayai-ui on crates.io" src="https://img.shields.io/crates/v/hayai-ui.svg?label=hayai-ui"></a>
+</p>
+
 <p align="center">A UI framework for desktop apps, written from scratch in Rust.<br>Blatantly fast, free to look like anything, and native where you want it.</p>
 
 <p align="center">
@@ -33,19 +37,26 @@ little testing. [What has been tested where](docs/PLATFORMS.md#where-it-has-been
 
 You need Rust 1.93 or newer, and on Linux `pkg-config` and libwayland (Debian, Ubuntu: `sudo apt install pkg-config libwayland-dev`). `hayai doctor` says what is missing.
 
+In an existing Rust app, install [hayai-ui](https://crates.io/crates/hayai-ui) and import it with `use hayai::*;`.
+
+```sh
+cargo add hayai-ui
+```
+
+If you already depend on Hayai from GitHub, replace the `hayai` entry in `[dependencies]` with this line to keep the same imports and feature names.
+
+```toml
+hayai = { package = "hayai-ui", version = "0.1" }
+```
+
+To create a new app with live reload and packaging, install the Hayai CLI from GitHub.
+
 ```sh
 cargo install --git https://github.com/yvescomputer/hayai hayai-cli
 hayai new notes      # a small app with an icon
 cd notes
 hayai dev            # runs it; saved changes show up in the running window (Linux and macOS)
 hayai build          # a small, fast release, packed for this system
-```
-
-For an existing app, add [hayai-ui](https://crates.io/crates/hayai-ui) to `Cargo.toml` and import it with `use hayai::*;`.
-
-```toml
-[dependencies]
-hayai = { package = "hayai-ui", version = "0.1" }
 ```
 
 [The guide](docs/GUIDE.md) teaches all of it in about 20 minutes. To look around first:
