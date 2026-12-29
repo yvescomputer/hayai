@@ -247,6 +247,8 @@ fn heart(liked: Signal<bool>) -> El {
 ```
 
 * `enter` and `exit` are for coming and going, `glide` for changes of the layout.
+* `Motion::APPEAR` is for pages and whatever else a click brings up: a fade that can be read from the first picture on. With
+  `.swift()` any other entrance starts at full speed, too, instead of from standstill.
 * `glide_once` is for a single change: a sidebar that slides open, but whose border follows the pointer at once.
 * `shared("photo 7")` on two elements: when one goes as the other comes, it flies there.
 * People who asked their desktop for less motion get none, without any work of yours.

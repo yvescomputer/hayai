@@ -153,6 +153,11 @@ impl Spring {
         Spring { damping: 1.0, ..self }
     }
 
+    /// The speed at which it only slows down from here on. Without bouncing, that is an even fading out of the way left.
+    pub(crate) fn rush(self, way: f32) -> f32 {
+        way * self.damping.clamp(0.05, 1.0) * std::f32::consts::TAU / self.response.max(0.001)
+    }
+
     /// Closed-form step, so the result does not depend on the frame rate.
     pub(crate) fn step(self, x: &mut f32, v: &mut f32, target: f32, dt: f32) -> bool {
         let w = std::f32::consts::TAU / self.response.max(0.001);

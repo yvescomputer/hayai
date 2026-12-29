@@ -345,6 +345,30 @@ fn what_pulses_goes_on_while_only_what_sticks_out_of_it_is_in_view() {
 }
 
 #[test]
+fn a_page_that_appears_can_be_read_in_the_first_picture() {
+    let come = |m: Motion| {
+        let mut b = Bench::new();
+        b.frame(4);
+        let page = layer(1, Props { w: 100.0, h: 80.0, enter: Some(m), ..Default::default() }, &[]);
+        b.to.send(Commit { ops: page.into_iter().chain([Op::Children(ROOT, vec![LayerId(1)])]).collect(), ..Default::default() }).unwrap();
+        let seen: Vec<f32> = (0..200).map(|_| {
+            b.frame(4);
+            b.d.win(WIN).unwrap().frame.layers.last().map_or(0.0, |l| l.opacity)
+        }).collect();
+        assert!(!b.d.unsettled(WIN));
+        crate::clock::hold(None);
+        seen
+    };
+    let seen = come(Motion::APPEAR);
+    assert!(seen[0] > 0.4 && seen[1] > 0.5 && seen[12] > 0.9, "{:?}", &seen[..13]);
+    // The same spring, once from standstill: it gets there, only later.
+    let (slow, swift) = (come(Motion::FADE), come(Motion::FADE.swift()));
+    assert!(slow[0] < 0.02 && swift[0] > 0.09, "{} {}", slow[0], swift[0]);
+    assert!(slow.iter().zip(&swift).all(|(a, b)| *a <= b + 0.005));
+    assert_eq!([slow[199], swift[199]], [1.0; 2]);
+}
+
+#[test]
 fn a_flight_starts_on_top_of_what_it_replaces_wherever_it_goes() {
     let mut b = Bench::new();
     let old = Props { x: 60.0, y: 10.0, w: 30.0, h: 20.0, shared: 7, ..Default::default() };
