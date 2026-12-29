@@ -122,6 +122,18 @@ struct Source {
     gone: Arc<AtomicBool>,
 }
 
+impl Source {
+    // A hash selects a cache slot. Compare the source before sharing its texture.
+    fn matches(&self, data: &Data) -> bool {
+        match (&self.data, data) {
+            (Some(Data::Static(a)), Data::Static(b)) => std::ptr::eq(*a, *b),
+            (Some(Data::Shared(a)), Data::Shared(b)) => Arc::ptr_eq(a, b) || a == b,
+            (Some(Data::File(a)), Data::File(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     natural: Option<(u32, u32)>,
@@ -255,9 +267,9 @@ pub fn picture(from: impl Into<ImageSource>) -> Picture {
         From_::Data(data, number) => {
             let old = SHARED.with(|s| {
                 let mut s = s.borrow_mut();
-                let old = s.all.get(&number).and_then(Weak::upgrade);
-                s.idle.retain(|i| i.number != number);
-                old
+                let old = s.all.get(&number).and_then(Weak::upgrade).filter(|i| i.matches(&data))?;
+                s.idle.retain(|i| !Rc::ptr_eq(i, &old));
+                Some(old)
             });
             if let Some(s) = old {
                 return Picture(s);
@@ -660,12 +672,17 @@ pub(crate) fn files() -> Vec<PathBuf> {
 /// Reads a file again and shows what is in it now; until that is ready, what was there before.
 #[cfg(feature = "dev")]
 pub(crate) fn reload(file: PathBuf) {
-    let ImageSource(From_::Data(_, number)) = file.clone().into() else { return };
-    SHARED.with(|s| s.borrow_mut().all.remove(&number));
+    let ImageSource(From_::Data(data, number)) = file.clone().into() else { return };
+    SHARED.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.all.get(&number).and_then(Weak::upgrade).is_some_and(|p| p.matches(&data)) {
+            s.all.remove(&number);
+        }
+    });
     let all: Vec<NodeId> = ui(|u| u.nodes.iter().filter(|(_, n)| n.ext.as_ref().is_some_and(|e| e.widget.is_some())).map(|(i, _)| i).collect());
     for i in all {
         let gone = El(i).with_widget(|w: &mut Shown| {
-            if w.pic.as_ref().is_none_or(|p| p.0.number != number) {
+            if w.pic.as_ref().is_none_or(|p| !p.0.matches(&data)) {
                 return (Redo::Nothing, None);
             }
             let had = w.pic.replace(picture(file.clone()));
@@ -717,6 +734,18 @@ impl El {
 mod tests {
     use super::*;
     use crate::testing::TestApp;
+
+    #[test]
+    fn different_sources_with_the_same_hash_do_not_share_a_picture() {
+        let make = |bytes: &[u8]| picture(ImageSource(From_::Data(Data::Shared(bytes.into()), 42)));
+        let a = make(b"first");
+        assert!(a == make(b"first"));
+        let b = make(b"other");
+        assert!(a != b);
+        drop(a);
+        assert!(b == make(b"other"));
+        assert!(b != picture(ImageSource(From_::Data(Data::File("other".into()), 42))));
+    }
 
     #[test]
     fn width_constrained_file_image_decodes_only_what_is_shown() {

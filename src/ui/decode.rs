@@ -285,6 +285,8 @@ fn png(b: &[u8], size: impl Fn((u32, u32)) -> (u32, u32)) -> Result<Decoded, Str
             propagate(0, &mut buf_a, &mut cur, &mut has_a, &mut out, &mut out_row);
         }
     }
+    // Reading past the last row checks the final IDAT checksum, as next_frame does.
+    let _ = r.next_row().map_err(|e| e.to_string())?;
     // Flush trailing odd rows at each level, matching `(y * 2 + 1).min(h - 1)`.
     for l in 0..levels {
         if has_a[l] {
@@ -584,6 +586,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn streaming_png_checks_the_last_idat() {
+        let mut encoded = vec![];
+        {
+            let mut e = ::png::Encoder::new(&mut encoded, 16, 16);
+            e.set_color(::png::ColorType::Rgb);
+            e.write_header().unwrap().write_image_data(&[127; 16 * 16 * 3]).unwrap();
+        }
+        let want = Want::Box(4, 4, Fit::Contain);
+        let read = |bytes: &[u8]| decode(&Data::Shared(bytes.into()), want, 0);
+        assert!(read(&encoded).is_ok());
+        let crc = encoded.len() - 16; // Four bytes of CRC followed by IEND.
+        encoded[crc] ^= 1;
+        assert!(read(&encoded).is_err());
+        assert!(read(&encoded[..crc]).is_err());
     }
 
     #[test]
