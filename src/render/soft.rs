@@ -27,7 +27,6 @@ use crate::scene::*;
 use blur::Chain;
 use glass::*;
 use group::*;
-use lanes::fast;
 use paint::*;
 use pool::Pool;
 use rustc_hash::FxHashMap;
@@ -529,65 +528,125 @@ fn carried() {
     };
 }
 
-fast! {
-    fn tile(w: &Work, atlas: &Atlas, textures: &FxHashMap<TextureId, (Tex, u64)>, size: [i32; 2], area: Area, ops: &[u32]) {
-        // Drawn in the processor's cache and carried out once: the screen's memory is slow to draw in.
-        let mut own = std::mem::MaybeUninit::<Tile>::uninit();
-        let own = Surface { px: own.as_mut_ptr() as *mut u32, stride: TILE[0] as usize, x: area[0], y: area[1] };
-        let screen = &w.surfaces[0];
-        // Later phases add to what is there.
-        let fresh = matches!(w.ops[ops[0] as usize].what, What::Clear(_));
-        let used = if fresh { area } else {
-            ops.iter().map(|o| &w.ops[*o as usize]).filter(|o| o.to == 0).map(|o| cut(o.area, area)).reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]).unwrap_or([0; 4])
-        };
-        if !fresh && !empty(used) {
-            lay(screen, &own, used, false);
-        }
-        let special = |o: &u32| matches!(w.ops[*o as usize].what, What::Glass(_) | What::Begin(_) | What::End(_));
-        let mut rest = ops;
-        while !rest.is_empty() {
-            // Between two special ones, everything below something that hides the whole tile can be left out.
-            let n = rest.iter().position(special).unwrap_or(rest.len());
-            let first = rest[..n].iter().rposition(|o| within(area, w.ops[*o as usize].hides)).unwrap_or(0);
-            let end = (n + 1).min(rest.len());
-            for o in &rest[first..end] {
-                let op = &w.ops[*o as usize];
-                let a = cut(op.area, area);
-                let to = if op.to == 0 { &own } else { &w.surfaces[op.to as usize] };
-                match &op.what {
-                    What::Clear(c) => (a[1]..a[3]).for_each(|y| to.row(a[0], a[2], y).fill(*c)),
-                    What::Shape(i) => w.shapes[*i as usize].draw(to, a),
-                    What::Glyph(g, l) => draw_glyph(g, &w.layers[*l as usize], atlas, to, a),
-                    What::Sprite(i, t) => w.sprites[*i as usize].draw(&textures[t].0, to, a),
-                    What::Shader(i) => {
-                        let (q, l, program, time) = &w.quads[*i as usize];
-                        program(to, a, q, l, *time)
+fn tile(w: &Work, atlas: &Atlas, textures: &FxHashMap<TextureId, (Tex, u64)>, size: [i32; 2], area: Area, ops: &[u32]) {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+        return unsafe { tile_wide(w, atlas, textures, size, area, ops) };
+    }
+    tile_base(w, atlas, textures, size, area, ops);
+}
+
+#[inline(always)]
+fn tile_loop(
+    w: &Work,
+    atlas: &Atlas,
+    textures: &FxHashMap<TextureId, (Tex, u64)>,
+    size: [i32; 2],
+    area: Area,
+    ops: &[u32],
+    wide: bool,
+) {
+    // Drawn in the processor's cache and carried out once: the screen's memory is slow to draw in.
+    let mut own = std::mem::MaybeUninit::<Tile>::uninit();
+    let own = Surface { px: own.as_mut_ptr() as *mut u32, stride: TILE[0] as usize, x: area[0], y: area[1] };
+    let screen = &w.surfaces[0];
+    // Later phases add to what is there.
+    let fresh = matches!(w.ops[ops[0] as usize].what, What::Clear(_));
+    let used = if fresh {
+        area
+    } else {
+        ops.iter().map(|o| &w.ops[*o as usize]).filter(|o| o.to == 0).map(|o| cut(o.area, area)).reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]).unwrap_or([0; 4])
+    };
+    if !fresh && !empty(used) {
+        lay(screen, &own, used, false);
+    }
+    let special = |o: &u32| matches!(w.ops[*o as usize].what, What::Glass(_) | What::Begin(_) | What::End(_));
+    let mut rest = ops;
+    while !rest.is_empty() {
+        // Between two special ones, everything below something that hides the whole tile can be left out.
+        let n = rest.iter().position(special).unwrap_or(rest.len());
+        let first = rest[..n].iter().rposition(|o| within(area, w.ops[*o as usize].hides)).unwrap_or(0);
+        let end = (n + 1).min(rest.len());
+        for o in &rest[first..end] {
+            let op = &w.ops[*o as usize];
+            let a = cut(op.area, area);
+            let to = if op.to == 0 { &own } else { &w.surfaces[op.to as usize] };
+            match &op.what {
+                What::Clear(c) => (a[1]..a[3]).for_each(|y| to.row(a[0], a[2], y).fill(*c)),
+                What::Shape(i) => {
+                    #[cfg(target_arch = "x86_64")]
+                    if wide {
+                        unsafe { shape_draw::wide(&w.shapes[*i as usize], to, a) };
+                        continue;
                     }
-                    What::Glass(g) => {
-                        let g = &w.glasses[*g as usize];
-                        draw_glass(&g.glass, g.chain.result(), to, a)
+                    shape_draw::base(&w.shapes[*i as usize], to, a);
+                }
+                What::Glyph(g, l) => {
+                    #[cfg(target_arch = "x86_64")]
+                    if wide {
+                        unsafe { glyph_draw::wide(g, &w.layers[*l as usize], atlas, to, a) };
+                        continue;
                     }
-                    What::Begin(g) => {
-                        let own = &w.surfaces[*g as usize + 1];
-                        if w.groups[*g as usize].group.isolated {
-                            (a[1]..a[3]).for_each(|y| own.row(a[0], a[2], y).fill(0));
-                        } else {
-                            lay(to, own, a, false);
-                        }
+                    glyph_draw::base(g, &w.layers[*l as usize], atlas, to, a);
+                }
+                What::Sprite(i, t) => {
+                    #[cfg(target_arch = "x86_64")]
+                    if wide {
+                        unsafe { sprite_draw::wide(&w.sprites[*i as usize], &textures[t].0, to, a) };
+                        continue;
                     }
-                    What::End(i) => {
-                        let g = &w.groups[*i as usize];
-                        draw_group(&g.group, &w.surfaces[*i as usize + 1], (g.group.blur > 0.05).then(|| g.chain.result()), size, to, a)
+                    sprite_draw::base(&w.sprites[*i as usize], &textures[t].0, to, a);
+                }
+                What::Shader(i) => {
+                    let (q, l, program, time) = &w.quads[*i as usize];
+                    program(to, a, q, l, *time)
+                }
+                What::Glass(g) => {
+                    let g = &w.glasses[*g as usize];
+                    #[cfg(target_arch = "x86_64")]
+                    if wide {
+                        unsafe { glass_draw::wide(&g.glass, g.chain.result(), to, a) };
+                        continue;
+                    }
+                    glass_draw::base(&g.glass, g.chain.result(), to, a);
+                }
+                What::Begin(g) => {
+                    let own = &w.surfaces[*g as usize + 1];
+                    if w.groups[*g as usize].group.isolated {
+                        (a[1]..a[3]).for_each(|y| own.row(a[0], a[2], y).fill(0));
+                    } else {
+                        lay(to, own, a, false);
                     }
                 }
+                What::End(i) => {
+                    let g = &w.groups[*i as usize];
+                    let blurred = (g.group.blur > 0.05).then(|| g.chain.result());
+                    #[cfg(target_arch = "x86_64")]
+                    if wide {
+                        unsafe { group_draw::wide(&g.group, &w.surfaces[*i as usize + 1], blurred, size, to, a) };
+                        continue;
+                    }
+                    group_draw::base(&g.group, &w.surfaces[*i as usize + 1], blurred, size, to, a);
+                }
             }
-            rest = &rest[end..];
         }
-        for y in used[1]..used[3] {
-            carry(own.row(used[0], used[2], y), screen.at(used[0], y));
-        }
-        carried();
+        rest = &rest[end..];
     }
+    let _ = wide;
+    for y in used[1]..used[3] {
+        carry(own.row(used[0], used[2], y), screen.at(used[0], y));
+    }
+    carried();
+}
+
+fn tile_base(w: &Work, atlas: &Atlas, textures: &FxHashMap<TextureId, (Tex, u64)>, size: [i32; 2], area: Area, ops: &[u32]) {
+    tile_loop(w, atlas, textures, size, area, ops, false);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn tile_wide(w: &Work, atlas: &Atlas, textures: &FxHashMap<TextureId, (Tex, u64)>, size: [i32; 2], area: Area, ops: &[u32]) {
+    tile_loop(w, atlas, textures, size, area, ops, true);
 }
 
 impl Renderer for Soft {

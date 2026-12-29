@@ -205,6 +205,26 @@ macro_rules! fast {
 }
 pub(super) use fast;
 
+/// Compiles a drawing function once for the baseline target and, on x86_64, once for AVX2 + FMA.
+macro_rules! dual {
+    ($vis:vis mod $n:ident ($($a:ident: $t:ty),* $(,)?) $body:block) => {
+        $vis mod $n {
+            use super::*;
+            #[inline(always)]
+            fn body($($a: $t),*) $body
+            pub fn base($($a: $t),*) {
+                body($($a),*)
+            }
+            #[cfg(target_arch = "x86_64")]
+            #[target_feature(enable = "avx2,fma")]
+            pub unsafe fn wide($($a: $t),*) {
+                body($($a),*)
+            }
+        }
+    };
+}
+pub(super) use dual;
+
 #[cfg(test)]
 mod tests {
     use super::*;
