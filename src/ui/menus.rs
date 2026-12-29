@@ -129,7 +129,7 @@ fn show(place: OverlayPlace, items: Vec<AppMenuItem>, tree: Rc<Tree>) -> Overlay
 
 fn panel(p: Rc<Panel>, items: Vec<AppMenuItem>) -> El {
     let l = p.tree.look;
-    let marks = (items.iter().any(|i| i.checked), items.iter().any(|i| !i.icon.is_empty()));
+    let marks = (items.iter().any(|i| i.checked), items.iter().any(|i| !i.icon.is_empty()), items.iter().any(|i| matches!(i.what, What::Sub(_))));
     let list = col().pad(l.pad, l.pad).min_w(NARROWEST).max_w(WIDEST).radius(l.radius).smooth(0.6).material(l.material).shadow(l.shadow, 12.0, 36.0).role(Role::Menu).scroll().rubber(false);
     if l.native {
         list.native();
@@ -211,7 +211,7 @@ impl Panel {
     }
 }
 
-fn entry(p: &Rc<Panel>, i: AppMenuItem, (marks, icons): (bool, bool), l: MenuLook) -> El {
+fn entry(p: &Rc<Panel>, i: AppMenuItem, (marks, icons, has_sub): (bool, bool, bool), l: MenuLook) -> El {
     if let What::Separator = i.what {
         return col().h(11.0).pad(l.item_pad - 2.0, 5.0).role(Role::Separator).child(col().h(1.0).bg(l.line));
     }
@@ -221,39 +221,88 @@ fn entry(p: &Rc<Panel>, i: AppMenuItem, (marks, icons): (bool, bool), l: MenuLoo
             None => row().h(l.row).align(Align::Center).pad(l.item_pad, 0.0).child(text(i.title).font(l.font - 1.0, l.weight).family(l.family).color(l.dim).one_line()),
         };
     }
-    let row = row().h(l.row).align(Align::Center).gap(8.0).pad(l.item_pad, 0.0).radius(l.item_radius).smooth(0.6).role(Role::MenuItem).label(i.title.clone()).disabled(i.disabled)
-        .focus_ring(false).cursor(Cursor::Arrow);
-    let on = row.focused();
-    let open = signal(false);
-    let lit = move || on.get() || open.get();
-    let hover = row.hovered();
-    row.bg(move || if lit() { l.hot } else { Color::CLEAR });
     let (danger, disabled) = (i.danger, i.disabled);
-    let ink = move || match () {
+    let row = row().h(l.row).align(Align::Center).gap(8.0).pad(l.item_pad, 0.0).radius(l.item_radius).smooth(0.6).role(Role::MenuItem).label(i.title.clone()).disabled(disabled)
+        .focus_ring(false).cursor(Cursor::Arrow);
+    let ink_of = move |lit: bool| match () {
         _ if disabled => l.dim.a(0.6),
         _ if danger => l.danger,
-        _ if lit() => l.hot_ink,
+        _ if lit => l.hot_ink,
         _ => l.ink,
     };
-    let mut parts = vec![];
+    let dim_of = move |lit: bool| if lit { ink_of(true).a(0.75) } else { l.dim };
+    let base_ink = ink_of(false);
+    let mut parts = Vec::with_capacity(2 + marks as usize + icons as usize + (!i.keys.is_empty()) as usize * 2 + matches!(i.what, What::Sub(_)) as usize);
+    let mut mark_el = None;
     if marks {
-        parts.push(text(if i.checked { "\u{2713}" } else { "" }).w(12.0).font(l.font, 620.0).color(ink));
+        if i.checked {
+            let m = text("\u{2713}").w(12.0).font(l.font, 620.0).color(base_ink);
+            mark_el = Some(m);
+            parts.push(m);
+        } else {
+            parts.push(col().w(12.0));
+        }
     }
+    let mut icon_el = None;
     if icons {
         let room = col().size(l.font + 2.5, l.font + 2.5).shrink(0.0);
-        parts.push(if i.icon.is_empty() { room } else { room.child(icon(&i.icon).fill().color(move || match i.icon_color {
-            Some(c) => if disabled { c.a(0.6) } else { c },
-            None => ink().a(0.8),
-        })) });
+        if i.icon.is_empty() {
+            parts.push(room);
+        } else {
+            let ic = icon(&i.icon).fill().color(match i.icon_color {
+                Some(c) => if disabled { c.a(0.6) } else { c },
+                None => base_ink.a(0.8),
+            });
+            if i.icon_color.is_none() {
+                icon_el = Some(ic);
+            }
+            parts.push(room.child(ic));
+        }
     }
-    parts.push(text(i.title.clone()).font(l.font, l.weight).family(l.family).color(ink).one_line().grow());
+    let title_el = text(i.title).font(l.font, l.weight).family(l.family).color(base_ink).one_line().grow();
+    parts.push(title_el);
+    let mut keys_el = None;
     if !i.keys.is_empty() {
         parts.push(col().w(18.0));
-        parts.push(text(crate::ui::shown_keys(&i.keys)).font(l.font - 1.0, l.weight - 20.0).family(l.family).color(move || if lit() { ink().a(0.75) } else { l.dim }).one_line());
+        let k = text(crate::ui::shown_keys(&i.keys)).font(l.font - 1.0, l.weight - 20.0).family(l.family).color(l.dim).one_line();
+        keys_el = Some(k);
+        parts.push(k);
     }
+    let is_sub = matches!(i.what, What::Sub(_));
+    let arrow_el = is_sub.then(|| {
+        let a = text("\u{203A}").font(l.font + 3.0, 460.0).color(l.dim);
+        parts.push(a);
+        a
+    });
+    let paint_lit = move |lit: bool| {
+        if !ui(|u| u.nodes.get(row.0 as usize).is_some_and(|n| n.live)) {
+            return;
+        }
+        row.bg(if lit { l.hot } else { Color::CLEAR });
+        let ink = ink_of(lit);
+        if !danger && l.ink != l.hot_ink {
+            title_el.color(ink);
+            if let Some(m) = mark_el {
+                m.color(ink);
+            }
+            if let Some(ic) = icon_el {
+                ic.color(ink.a(0.8));
+            }
+        }
+        let dim = dim_of(lit);
+        if let Some(k) = keys_el {
+            k.color(dim);
+        }
+        if let Some(a) = arrow_el {
+            a.color(dim);
+        }
+    };
     let q = p.clone();
     match i.what {
         What::Run(f) => {
+            if !disabled {
+                row.on_focus(paint_lit);
+            }
             row.on_click(move || {
                 // The menu goes first, so what the action opens or focuses stays.
                 let first = q.tree.chain.borrow().first().copied();
@@ -264,7 +313,29 @@ fn entry(p: &Rc<Panel>, i: AppMenuItem, (marks, icons): (bool, bool), l: MenuLoo
             });
         }
         What::Sub(m) => {
-            parts.push(text("\u{203A}").font(l.font + 3.0, 460.0).color(move || if lit() { ink().a(0.75) } else { l.dim }));
+            row.semantics(|s| s.expanded = Some(false));
+            let state = Rc::new(Cell::new((false, false)));
+            let paint = Rc::new(paint_lit);
+            let (st_f, p_f) = (state.clone(), paint.clone());
+            if !disabled {
+                row.on_focus(move |on| {
+                    let was = st_f.get();
+                    st_f.set((on, was.1));
+                    if (was.0 || was.1) != (on || was.1) {
+                        p_f(on || was.1);
+                    }
+                });
+            }
+            let set_open = Rc::new(move |on: bool| {
+                let was = state.get();
+                state.set((was.0, on));
+                if ui(|u| u.nodes.get(row.0 as usize).is_some_and(|n| n.live)) {
+                    row.semantics(|s| s.expanded = Some(on));
+                }
+                if (was.0 || was.1) != (was.0 || on) {
+                    paint(was.0 || on);
+                }
+            });
             // Built when it opens, and again the next time: the items are kept here.
             let items = Rc::new(m.items);
             let start = move |by_key: bool| {
@@ -273,15 +344,16 @@ fn entry(p: &Rc<Panel>, i: AppMenuItem, (marks, icons): (bool, bool), l: MenuLoo
                     return;
                 }
                 q.close_sub();
-                open.set(true);
-                let place = overlay(row).side(Side::Right).align(Align::Start).gap(2.0).on_close(move || open.set(false));
+                set_open(true);
+                let set_closed = set_open.clone();
+                let place = overlay(row).side(Side::Right).align(Align::Start).gap(2.0).on_close(move || set_closed(false));
                 let place = if by_key { place } else { place.no_focus() };
                 let o = show(place, items.iter().map(again).collect(), q.tree.clone());
                 q.sub.set(Some(Sub { of: row, menu: o }));
             };
             let start = Rc::new(start);
             let (s, s2) = (start.clone(), start.clone());
-            row.expanded(move || open.get()).on_click(move || start(true));
+            row.on_click(move || start(true));
             row.on_key(move |k| {
                 let go = k.down && k.key == Key::Right;
                 if go {
@@ -293,7 +365,7 @@ fn entry(p: &Rc<Panel>, i: AppMenuItem, (marks, icons): (bool, bool), l: MenuLoo
             row.on_hover(move |h| if h && !disabled {
                 let s = s2.clone();
                 q.stop_waiting();
-                q.wait.set(Some(after(Duration::from_millis(140), move || if hover.peek() {
+                q.wait.set(Some(after(Duration::from_millis(140), move || if ui(|u| u.nodes.get(row.0 as usize).is_some_and(|n| n.live && n.hovered)) {
                     s(false)
                 })));
             });
@@ -301,33 +373,43 @@ fn entry(p: &Rc<Panel>, i: AppMenuItem, (marks, icons): (bool, bool), l: MenuLoo
         What::Separator | What::Note(_) => unreachable!(),
     }
     // The pointer chooses, unless it only passes by on its way to a submenu.
-    let q = p.clone();
-    let choose = Rc::new(move || {
-        if q.sub.get().is_some_and(|s| s.of != row) {
-            q.close_sub();
-        }
-        if !disabled && ui(|u| u.n(row.0).live) {
-            row.focus();
-        }
-    });
-    let q = p.clone();
-    row.on_event(move |e| {
-        if !matches!(e, Event::Move(_)) || on.peek() && q.sub.get().is_none_or(|s| s.of == row) {
-            return false;
-        }
-        let Event::Move(m) = e else { return false };
-        q.before.set(q.at.replace((m.wx, m.wy)));
-        if q.sub.get().is_some_and(|s| s.of != row) && q.heading_there() {
-            let c = choose.clone();
-            q.stop_waiting();
-            q.wait.set(Some(after(Duration::from_millis(260), move || if hover.peek() {
-                c()
-            })));
-        } else {
-            choose();
-        }
-        true
-    });
+    if has_sub {
+        let q = p.clone();
+        let choose = Rc::new(move || {
+            if q.sub.get().is_some_and(|s| s.of != row) {
+                q.close_sub();
+            }
+            if !disabled && ui(|u| u.n(row.0).live) {
+                row.focus();
+            }
+        });
+        let q = p.clone();
+        row.on_event(move |e| {
+            let Event::Move(m) = e else { return false };
+            if row.is_focused() && q.sub.get().is_none_or(|s| s.of == row) {
+                return false;
+            }
+            q.before.set(q.at.replace((m.wx, m.wy)));
+            if q.sub.get().is_some_and(|s| s.of != row) && q.heading_there() {
+                let c = choose.clone();
+                q.stop_waiting();
+                q.wait.set(Some(after(Duration::from_millis(260), move || if ui(|u| u.nodes.get(row.0 as usize).is_some_and(|n| n.live && n.hovered)) {
+                    c()
+                })));
+            } else {
+                choose();
+            }
+            true
+        });
+    } else if !disabled {
+        row.on_event(move |e| {
+            if matches!(e, Event::Move(_)) && !row.is_focused() {
+                row.focus();
+                return true;
+            }
+            false
+        });
+    }
     row.children(parts)
 }
 
