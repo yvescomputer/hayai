@@ -16,6 +16,9 @@ const _: () = assert!(PAGES == 64, "pages are counted in the bits of a u64");
 #[derive(Default)]
 struct Page {
     rows: Vec<(u32, u32, u32)>,
+    bottom: u32,
+    /// Widest free space left on any existing row, so full pages are skipped without scanning rows.
+    max_free_w: u32,
 }
 
 #[derive(Default, Clone)]
@@ -69,7 +72,9 @@ impl Atlas {
     pub fn end(&mut self) {
         let now = std::mem::take(&mut self.now);
         if let Some(l) = self.layer.take() {
-            self.layers.insert(l, now);
+            if now.pages != 0 || !now.textures.is_empty() {
+                self.layers.insert(l, now);
+            }
         }
     }
     pub fn removed(&mut self, l: LayerId) {
@@ -101,7 +106,11 @@ impl Atlas {
     /// All glyphs look different from now on. Every layer has to be painted again.
     pub fn forget_all(&mut self) {
         self.uploads.clear();
-        self.pages.iter_mut().for_each(|p| p.rows.clear());
+        for p in &mut self.pages {
+            p.rows.clear();
+            p.bottom = 0;
+            p.max_free_w = 0;
+        }
         (self.taken, self.emptied) = (0, 0);
         self.now = Uses::default();
         self.layers.values_mut().for_each(|u| u.pages = 0);
@@ -111,7 +120,11 @@ impl Atlas {
     /// The layer being painted shows something of the page this place is on.
     #[inline]
     pub(super) fn uses(&mut self, at: u32) {
-        self.now.pages |= 1 << ((at & 0xFFFF) / PAGE + (at >> 16) / PAGE * ACROSS);
+        self.now.pages |= 1 << page_of(at);
+    }
+    #[inline]
+    pub(super) fn uses_mask(&mut self, pages: u64) {
+        self.now.pages |= pages;
     }
     pub(super) fn uses_texture(&mut self, t: TextureId) {
         if !self.now.textures.contains(&t) {
@@ -127,16 +140,39 @@ impl Atlas {
             return None;
         }
         let (x, y) = self.place(w, h)?;
-        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-        for row in i.data.chunks_exact(i.w as usize * 4) {
-            rgba.extend_from_slice(row);
-            rgba.extend([0; 4]);
+        let dst_stride = w as usize * 4;
+        let src_stride = i.w as usize * 4;
+        let mut rgba = vec![0u8; dst_stride * h as usize];
+        for (dst, src) in rgba.chunks_exact_mut(dst_stride).zip(i.data.chunks_exact(src_stride)) {
+            dst[..src_stride].copy_from_slice(src);
         }
-        rgba.resize((w * h * 4) as usize, 0);
         self.uploads.push(AtlasUpload { x, y, w, h, rgba });
         let at = x | y << 16;
         self.uses(at);
         Some([at, i.w | i.h << 16])
+    }
+
+    /// Puts an A8 coverage mask directly into the atlas as RGBA without an intermediate expanded buffer.
+    pub(super) fn add_mask(&mut self, mw: u32, mh: u32, data: &[u8]) -> Option<[u32; 2]> {
+        let (w, h) = (mw + 1, mh + 1);
+        if w > PAGE || h > PAGE {
+            return None;
+        }
+        let (x, y) = self.place(w, h)?;
+        let dst_stride = w as usize * 4;
+        let mut rgba = vec![0u8; dst_stride * h as usize];
+        for (dst, src) in rgba.chunks_exact_mut(dst_stride).zip(data.chunks_exact(mw as usize)) {
+            for (o, &a) in dst.chunks_exact_mut(4).zip(src) {
+                o[0] = a;
+                o[1] = a;
+                o[2] = a;
+                o[3] = a;
+            }
+        }
+        self.uploads.push(AtlasUpload { x, y, w, h, rgba });
+        let at = x | y << 16;
+        self.uses(at);
+        Some([at, mw | mh << 16])
     }
 
     fn place(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
@@ -157,20 +193,43 @@ impl Atlas {
     }
 
     fn place_on(&mut self, p: u32, w: u32, h: u32) -> Option<(u32, u32)> {
-        let rows = &mut self.pages[p as usize].rows;
-        let (px, py) = (p % ACROSS * PAGE, p / ACROSS * PAGE);
-        // A row that is much too high would waste more than it saves.
-        if let Some(r) = rows.iter_mut().find(|r| r.1 >= h && r.1 <= h + h / 3 + 2 && r.2 + w <= PAGE) {
-            r.2 += w;
-            return Some((px + r.2 - w, py + r.0));
-        }
-        let bottom = rows.last().map_or(0, |r| r.0 + r.1);
+        let page = &mut self.pages[p as usize];
         let high = h.next_multiple_of(4).min(PAGE);
-        if bottom + high > PAGE {
+        if w > page.max_free_w && page.bottom + high > PAGE {
             return None;
         }
-        rows.push((bottom, high, w));
-        Some((px, py + bottom))
+        let (px, py) = (p % ACROSS * PAGE, p / ACROSS * PAGE);
+        // Pick the tightest row that fits within the height allowance so pages pack densely.
+        if w <= page.max_free_w {
+            let max_h = h + h / 3 + 2;
+            let mut best: Option<(usize, u32)> = None;
+            for (i, r) in page.rows.iter().enumerate() {
+                if r.1 >= h && r.1 <= max_h && r.2 + w <= PAGE && best.is_none_or(|b| r.1 < b.1) {
+                    best = Some((i, r.1));
+                    if r.1 == h {
+                        break;
+                    }
+                }
+            }
+            if let Some((i, _)) = best {
+                let r = &mut page.rows[i];
+                let was_max = PAGE - r.2 == page.max_free_w;
+                let at = (px + r.2, py + r.0);
+                r.2 += w;
+                if was_max {
+                    page.max_free_w = page.rows.iter().map(|r| PAGE - r.2).max().unwrap_or(0);
+                }
+                return Some(at);
+            }
+        }
+        if page.bottom + high > PAGE {
+            return None;
+        }
+        let y = page.bottom;
+        page.rows.push((y, high, w));
+        page.bottom += high;
+        page.max_free_w = page.max_free_w.max(PAGE - w);
+        Some((px, py + y))
     }
 
     fn make_room(&mut self) {
@@ -187,7 +246,10 @@ impl Atlas {
             }
         }
         for p in bits(empty) {
-            self.pages[p as usize].rows.clear();
+            let page = &mut self.pages[p as usize];
+            page.rows.clear();
+            page.bottom = 0;
+            page.max_free_w = 0;
         }
         self.taken &= !empty;
         self.emptied |= empty;
@@ -221,9 +283,16 @@ fn bits(mut set: u64) -> impl Iterator<Item = u32> {
     })
 }
 
+/// Page index (0..64) of a packed atlas coordinate `x | y << 16`.
+#[inline]
+pub(super) fn page_of(at: u32) -> u8 {
+    ((at & 0xFFFF) / PAGE + (at >> 16) / PAGE * ACROSS) as u8
+}
+
 /// Whether the page of this place is in the set.
+#[inline]
 pub(super) fn on_page(at: u32, set: u64) -> bool {
-    set >> ((at & 0xFFFF) / PAGE + (at >> 16) / PAGE * ACROSS) & 1 != 0
+    set >> page_of(at) & 1 != 0
 }
 
 #[cfg(test)]
