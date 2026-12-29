@@ -153,8 +153,8 @@ impl Pipelines {
         !self.programs.is_empty() && self.programs.values().any(|p| matches!(p, Program::Making(_)))
     }
 
-    /// Takes in finished shaders. Returns pipelines nobody uses any more.
-    pub fn poll(&mut self) -> Vec<vk::Pipeline> {
+    /// Takes in finished shaders. Returns whether any element may look different now, and pipelines nobody uses any more.
+    pub fn poll(&mut self) -> (bool, Vec<vk::Pipeline>) {
         for (src, p) in &mut self.programs {
             let Program::Making(back) = p else { continue };
             let made = match back.try_recv() {
@@ -181,7 +181,8 @@ impl Pipelines {
             };
         }
         let mut old = vec![];
-        if std::mem::take(&mut self.changed) {
+        let changed = std::mem::take(&mut self.changed);
+        if changed {
             let users = &self.users;
             self.programs.retain(|src, p| {
                 let used = matches!(p, Program::Making(_)) || users.values().any(|u| u.want == *src || u.shown.as_ref().is_some_and(|s| s.0 == *src));
@@ -191,7 +192,7 @@ impl Pipelines {
                 used
             });
         }
-        old
+        (changed, old)
     }
 }
 

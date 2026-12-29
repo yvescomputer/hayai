@@ -236,6 +236,19 @@ impl Maker {
         }
         f
     }
+    /// Works out again where everything is, after layers moved or content changed.
+    pub fn place(&self, f: &mut Frame) {
+        for d in &mut f.draws {
+            let Draw::Runs { content, first, count: 1.., layer, box_, .. } = d else { continue };
+            let r = f.runs[*first as usize];
+            let b = match content.map(|c| self.stored.iter().find(|s| s.0 == c)) {
+                Some(None) => continue,
+                Some(Some(s)) => s.1.bounds(),
+                None => shapes_and_glyphs(&f.shapes[r.start as usize..][..r.count as usize], &[]),
+            };
+            *box_ = on_screen(&f.layers[*layer as usize], b);
+        }
+    }
     fn end(&mut self, f: &mut Frame, open: &mut Vec<bool>) {
         let isolated = open.pop().unwrap();
         // Groups end with the bounds they began with.

@@ -1,6 +1,8 @@
 //! What a renderer has to do. One renderer serves every window of the app; content, textures and
 //! the glyph atlas are shared between them.
 
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod damage;
 mod free;
 #[cfg(test)]
 pub mod fuzz;
@@ -144,7 +146,7 @@ pub fn touch(a: &[f32; 4], b: &[f32; 4]) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub enum Draw {
     /// Runs `first..first + count` of the frame's run list, out of stored content
     /// (or out of the frame's own shapes when `content` is None). `box_` is around all of it on screen.
@@ -159,7 +161,7 @@ pub enum Draw {
     EndGroup(Group),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Group {
     /// Nothing outside of this was touched.
     pub bounds: Scissor,
