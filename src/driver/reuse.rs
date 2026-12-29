@@ -19,7 +19,7 @@ pub(super) enum News {
 }
 
 /// Positions in a frame's lists, or how much of each: layers, runs, draws, shapes, system items.
-type Marks = [u32; 5];
+pub(super) type Marks = [u32; 5];
 
 fn end(f: &Frame) -> Marks {
     [f.layers.len(), f.runs.len(), f.draws.len(), f.shapes.len(), f.system.len()].map(|n| n as u32)
@@ -113,7 +113,7 @@ impl Driver {
         loop {
             let Some(l) = self.layer(id) else { return false };
             let p = l.part.parent.and_then(|p| self.layer(p));
-            let Some(p) = p else { return self.windows.iter().any(|w| w.id == l.props.window && w.stats.frames == l.part.seen) };
+            let Some(p) = p else { return self.windows.iter().any(|w| w.id == l.props.window && w.made == l.part.seen) };
             // In a group of which nothing was visible nobody knows.
             if p.part.made != u64::MAX && l.part.seen < p.part.made {
                 return false;
@@ -239,9 +239,32 @@ impl Driver {
         true
     }
 
+    /// Whether the frame is the same up to here. Only looks at what was not copied from the last one.
+    fn same_until(&self, f: &Frame, to: Marks) -> bool {
+        let Some(from) = self.same else { return false };
+        fn eq<T: PartialEq>(a: &[T], b: &[T], from: u32, to: u32) -> bool {
+            let r = from as usize..to as usize;
+            b.get(r.clone()).is_some_and(|b| a[r] == *b)
+        }
+        fn bytes<T: bytemuck::Pod>(a: &[T], b: &[T], from: u32, to: u32) -> bool {
+            let r = from as usize..to as usize;
+            b.get(r.clone()).is_some_and(|b| bytemuck::cast_slice::<T, u8>(&a[r]) == bytemuck::cast_slice::<T, u8>(b))
+        }
+        let l = &self.last;
+        bytes(&f.layers, &l.layers, from[0], to[0]) && eq(&f.runs, &l.runs, from[1], to[1]) && eq(&f.draws, &l.draws, from[2], to[2])
+            && bytes(&f.shapes, &l.shapes, from[3], to[3])
+    }
+
+    /// Whether the finished frame would show nothing new. What the system draws is not compared, so it counts as new.
+    pub(super) fn same_as_last(&self, f: &Frame) -> bool {
+        end(f) == end(&self.last) && f.system.is_empty() && self.same_until(f, end(f))
+    }
+
     /// Copies a piece of the last frame to the end of the new one.
-    fn copy(&self, f: &mut Frame, from: Marks, to: Marks) {
-        let (last, new) = (&self.last, end(f));
+    fn copy(&mut self, f: &mut Frame, from: Marks, to: Marks) {
+        let new = end(f);
+        self.same = Some(to).filter(|_| from == new && self.same_until(f, new));
+        let last = &self.last;
         let r = |i: usize| from[i] as usize..to[i] as usize;
         f.layers.extend_from_slice(&last.layers[r(0)]);
         f.runs.extend_from_slice(&last.runs[r(1)]);
@@ -269,7 +292,10 @@ impl Driver {
 #[cfg(test)]
 impl Driver {
     /// Every frame of every test: the same as if nothing had been taken over?
-    pub(super) fn compare(&mut self, f: &Frame, mut everything: impl FnMut(&mut Driver, &mut Frame, bool)) {
+    pub(super) fn compare(&mut self, f: &Frame, as_last: bool, mut everything: impl FnMut(&mut Driver, &mut Frame, bool)) {
+        if as_last && let Err(e) = same(f, &self.last) {
+            panic!("not the same as the last frame, {e}");
+        }
         let parts = |d: &Driver| d.layers.iter().map(|l| l.as_ref().map(|l| l.part.clone())).collect::<Vec<_>>();
         let (noted, live, touched, awake) = (parts(self), self.live, self.touched, self.awake.len());
         let mut fresh = Frame { clear: f.clear, time: f.time, ..Default::default() };

@@ -96,7 +96,7 @@ pub enum RunKind {
 }
 
 /// Consecutive instances of one kind, drawn with one call.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Run {
     pub kind: RunKind,
     pub start: u32,

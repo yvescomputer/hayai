@@ -115,15 +115,15 @@ impl Headless {
     pub fn apply(&mut self) {
         self.driver.pump().unwrap();
     }
-    /// The render thread's second part. Returns whether there was anything to draw. Time moves on by a
-    /// 240th of a second, however long things really take.
+    /// The render thread's second part. Returns whether something was drawn or still moves, if only by
+    /// less than can be seen. Time moves on by a 240th of a second, however long things really take.
     pub fn frame(&mut self) -> bool {
         self.driver.vsync(self.id, self.now);
         self.now += Duration::from_micros(4167);
         clock::hold(Some(self.now));
         let drew = self.driver.draw(self.id, &mut || ()).unwrap();
         clock::hold(None);
-        drew
+        drew || self.driver.unsettled(self.id)
     }
 }
 

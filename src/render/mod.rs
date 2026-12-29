@@ -53,7 +53,7 @@ pub struct LayerData {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable, Debug)]
+#[derive(Clone, Copy, Pod, Zeroable, Debug, PartialEq)]
 pub struct Glass {
     pub rect: [f32; 4],
     pub viewport: [f32; 2],
@@ -146,7 +146,7 @@ pub fn touch(a: &[f32; 4], b: &[f32; 4]) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Draw {
     /// Runs `first..first + count` of the frame's run list, out of stored content
     /// (or out of the frame's own shapes when `content` is None). `box_` is around all of it on screen.
@@ -161,7 +161,7 @@ pub enum Draw {
     EndGroup(Group),
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Group {
     /// Nothing outside of this was touched.
     pub bounds: Scissor,
