@@ -281,6 +281,12 @@ impl Scratch {
         if self.acc.capacity() > 32_768 {
             self.acc = Vec::new();
         }
+        if self.moved.capacity() > 16_384 {
+            self.moved = Vec::new();
+        }
+        if self.stroked.capacity() > 16_384 {
+            self.stroked = Vec::new();
+        }
         if self.cells.capacity() > 16_384 {
             self.cells = Vec::new();
         }
@@ -717,6 +723,18 @@ fn raster_sparse(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_paths_release_their_command_buffers() {
+        with_scratch(|sc| {
+            sc.moved.reserve(16_385);
+            sc.stroked.reserve(16_385);
+        });
+        with_scratch(|sc| {
+            assert_eq!(sc.moved.capacity(), 0);
+            assert_eq!(sc.stroked.capacity(), 0);
+        });
+    }
 
     #[test]
     fn dense_and_sparse_rasterizers_agree() {
