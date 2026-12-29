@@ -2,10 +2,11 @@
 //! The bundled Inter is there from the start; everything else comes from `system.rs` a moment later.
 
 use super::{system, ucd};
-use harfrust::{Feature, Font as Face, ShapePlan, ShaperFont, Tag, font::Variation};
+use harfrust::{Feature, Font as Face, FontFuncs, GlyphId, ShapePlan, ShaperFont, Tag, font::Variation};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::{
     borrow::Cow,
+    cell::Cell,
     collections::HashSet,
     sync::{
         Mutex,
@@ -274,6 +275,18 @@ pub(super) struct Metrics {
     pub strike: (f32, f32),
 }
 
+/// The widths of the glyphs used last. Variable fonts have to work them out, which takes a sixth of the time a word needs.
+struct Widths([Cell<(u32, i32)>; 128]);
+impl FontFuncs for Widths {
+    fn glyph_h_advance(&self, font: &ShaperFont, g: GlyphId) -> i32 {
+        let known = &self.0[g.to_u32() as usize % 128];
+        if known.get().0 != g.to_u32() {
+            known.set((g.to_u32(), font.default_glyph_h_advance(g)));
+        }
+        known.get().1
+    }
+}
+
 /// A face at a weight, optical size and so on: what text is shaped with.
 pub(super) struct Inst {
     pub face: u16,
@@ -296,6 +309,8 @@ pub(super) struct Inst {
     pub inset: [f32; 3],
     /// Has all printable ASCII characters.
     pub ascii: bool,
+    /// Width of a space, as a fraction of the size.
+    pub space: f32,
     pub plans: FxHashMap<(u8, bool, Lang, u32), ShapePlan>,
 }
 
@@ -566,12 +581,15 @@ impl Fonts {
         // As on the rest of the system, emoji are bigger in small text.
         let emoji = d.apple_emoji();
         let zoom = if emoji { (0.5 + 12.0 / (k.optical as f32 / 2.0)).clamp(1.0, 1.25) } else { 1.0 };
+        let upem = font.units_per_em().max(1) as f32 / zoom;
+        let widths: &'static Widths = Box::leak(Box::new(Widths([const { Cell::new((u32::MAX, 0)) }; 128])));
         let i = Inst {
             face,
             pictures,
             font,
-            shaper: ShaperFont::new(font),
-            upem: font.units_per_em().max(1) as f32 / zoom,
+            shaper: ShaperFont::new(font).with_font_funcs(Some(widths)),
+            upem,
+            space: font.charmap().map_unicode(' ').map_or(0.3, |g| font.glyph_metrics().h_advance(g) / upem),
             zoom,
             inset: if emoji { [0.05 * zoom, zoom / 2.0 - 0.375, zoom / 8.0] } else { [0.0; 3] },
             point: (k.optical > 0).then_some(k.optical as f32 / 2.0),
