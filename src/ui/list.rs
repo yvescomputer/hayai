@@ -154,6 +154,9 @@ impl List {
     pub fn tile_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.tiles.values().map(|t| t.node)
     }
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
     pub fn axis(&self) -> usize {
         self.axis
     }
@@ -699,13 +702,42 @@ impl Ui {
         self.exact_list_size(id).map(|s| (s.0 as f32, s.1 as f32))
     }
 
+    /// Finds out where each row of a tile starts, and how large the tile is.
+    fn measure_rows(&mut self, tile: NodeId, ax: usize, across: f32, scale: f32, starts: &mut Vec<f32>) -> f32 {
+        let rows = std::mem::take(&mut self.nodes[tile as usize].children);
+        let mut at = 0.0;
+        starts.clear();
+        starts.push(0.0);
+        for &c in &rows {
+            at += if ax == 1 { self.size_in(c, across, true, scale).1 } else { self.size_in(c, f32::INFINITY, false, scale).0 };
+            starts.push(at);
+        }
+        self.nodes[tile as usize].children = rows;
+        // Whole pixels, so tiles meet exactly.
+        (at * scale - 0.01).ceil() / scale
+    }
+    /// The same for one that was just built. The layout asks the same questions and finds the answers there.
+    fn measure_new(&mut self, ix: usize, tile: NodeId) -> Vec<f32> {
+        let mut starts = vec![];
+        let Some(l) = self.lists[ix].as_ref().filter(|l| !l.fixed) else { return starts };
+        let (n, ax) = (self.n(l.node), l.axis);
+        let across = l.room(&n.st, n.rect);
+        if let Some(scale) = self.scale_of(l.node) {
+            let size = self.measure_rows(tile, ax, across, scale, &mut starts);
+            *starts.last_mut().unwrap() = size;
+        }
+        starts
+    }
+
     /// Measures rows, works out where they go and keeps what is visible in place.
     pub(super) fn arrange_list(&mut self, id: NodeId, ix: usize, st: &Style, r: Rect, scale: f32) {
         let Some(mut l) = self.lists[ix].take() else { return };
         let ax = l.axis;
         let (pad, view) = (st.pad[ax], if ax == 1 { r.h } else { r.w });
-        let across = (if ax == 1 { r.w - st.pad[0] - st.pad[2] } else { r.h - st.pad[1] - st.pad[3] }).max(l.across).max(0.0);
-        let from = self.n(id).ext.as_ref().unwrap().exact[ax];
+        let across = l.room(st, r);
+        let e = self.n(id).ext.as_ref().unwrap();
+        let from = e.exact[ax];
+        let mut ended = from + view as f64 >= e.scroll_size.1 as f64 - 2.0;
         // What waited for this may be from before the list was scrolled elsewhere, or hidden: never past the ends.
         let waited = l.shift != 0.0;
         let inside = |l: &List, shift: f64| (from + shift).clamp(0.0, (l.total() + (pad + st.pad[ax + 2] - view) as f64).max(0.0)) - from;
@@ -725,17 +757,7 @@ impl Ui {
             let before = if below { l.end(top) } else { place(&l) };
             let n = l.tile_count();
             for (&t, tile) in &mut l.tiles {
-                let rows = std::mem::take(&mut self.nodes[tile.node as usize].children);
-                let mut at = 0.0;
-                tile.starts.clear();
-                tile.starts.push(0.0);
-                for &c in &rows {
-                    at += if ax == 1 { self.size_in(c, across, true, scale).1 } else { self.size_in(c, f32::INFINITY, false, scale).0 };
-                    tile.starts.push(at);
-                }
-                self.nodes[tile.node as usize].children = rows;
-                // Whole pixels, so tiles meet exactly.
-                let size = (at * scale - 0.01).ceil() / scale;
+                let size = self.measure_rows(tile.node, ax, across, scale, &mut tile.starts);
                 let guess = tile.starts.len().saturating_sub(1) as f32 * l.row;
                 if l.extra.each.get(t).copied().unwrap_or(0.0) != size - guess {
                     l.extra.set(n, t, size - guess);
@@ -753,6 +775,8 @@ impl Ui {
             let mut by = [0.0; 2];
             by[ax] = shift * scale as f64;
             self.ops.push(Op::ScrollShift(layer, by));
+            // A jump to a row that was not sent yet comes after that.
+            self.scroll_to.iter_mut().filter(|s| s.0 == id && s.1[ax] == Some(from)).for_each(|s| s.1[ax] = Some(from + shift));
             let e = self.nodes[id as usize].ext();
             e.exact[ax] += shift;
             if let Some(t) = e.stick.as_mut().filter(|_| ax == 1) {
@@ -778,12 +802,16 @@ impl Ui {
             if !animate {
                 let e = self.nodes[id as usize].ext();
                 e.exact[ax] = go[ax].unwrap();
+                ended = e.exact[ax] >= l.total() + (bars - view) as f64 - 2.0;
                 e.scroll_at = e.exact.map(|v| v as f32);
                 self.tell_scrolled(id);
             }
         }
         // Far down, positions count from a point nearby: f32 has no room for both far and exact.
         let e = self.nodes[id as usize].ext();
+        if let Some(t) = e.stick.as_mut().filter(|_| ax == 1) {
+            t.ended = Some(ended);
+        }
         if (e.exact[ax] - e.origin[ax]).abs() > 400_000.0 {
             e.origin[ax] = (e.exact[ax] / 65536.0).floor() * 65536.0;
             self.mark_props(id);
@@ -810,13 +838,40 @@ impl Ui {
 }
 
 impl List {
+    /// How much room rows have across the direction of scrolling, in a list at `r`.
+    fn room(&self, st: &Style, r: Rect) -> f32 {
+        (if self.axis == 1 { r.w - st.pad[0] - st.pad[2] } else { r.h - st.pad[1] - st.pad[3] }).max(self.across).max(0.0)
+    }
+    /// Which tiles to have for the view. `near` is the one at its start, `most` how many to build at once.
+    fn walk(&self, n: &Node, near: usize, most: usize) -> Walk {
+        let (view, y) = self.view(n);
+        let mut walk = Walk { down: (near, self.start(near)), up: (near, self.start(near)), fill: (y - view / 2.0, y + view * 1.5), seen: y + view, goal: None, left: most };
+        let known = |t: usize| self.tiles.get(&t).is_some_and(|t| !t.starts.is_empty());
+        let stick = n.ext.as_ref().and_then(|e| e.stick.as_ref()?.heading);
+        // On the way to a row, that one stays in place and the others go around it.
+        let goal = if matches!(stick, Some((_, false))) { Some((self.count - 1, 1.0)) } else { self.goal.filter(|g| !g.2 && !self.fixed).map(|g| (g.0.min(self.count - 1), g.1)) };
+        if let Some((row, place)) = goal {
+            let t = row / self.per;
+            (walk.down, walk.up, walk.goal) = ((t, self.start(t)), (t, self.start(t)), Some((row, place as f64, view)));
+            (walk.fill, walk.seen) = ((self.start(t), self.start(t)), self.start(t));
+        } else if !self.fixed && !known(near) && known(near + 1) {
+            // Rows that come into view at the top are held by their lower end, see `arrange_list`.
+            (walk.down, walk.up) = ((near + 1, self.end(near)), (near + 1, self.end(near)));
+        }
+        walk
+    }
+    /// How big the view is and where it begins. There may be fewer rows by now than when it was scrolled there.
+    fn view(&self, n: &Node) -> (f64, f64) {
+        let (ax, view) = (self.axis, if self.axis == 1 { n.rect.h } else { n.rect.w } as f64);
+        (view, self.offset(n).min((self.total() + n.st.pad[ax + 2] as f64 - view).max(-n.st.pad[ax] as f64)))
+    }
     /// How far its rows are scrolled.
     fn offset(&self, n: &Node) -> f64 {
         n.ext.as_ref().unwrap().exact[self.axis] - n.st.pad[self.axis] as f64 + self.shift
     }
     /// The first and the last tile in view and in `views` times as much on either side.
     fn around(&self, n: &Node, views: f64) -> Option<(usize, usize)> {
-        let (view, y) = (if self.axis == 1 { n.rect.h } else { n.rect.w } as f64, self.offset(n));
+        let (view, y) = self.view(n);
         (view > 0.0 && self.count > 0).then(|| (self.tile_at(y - view * views), self.tile_at(y + view + view * views)))
     }
 }
@@ -836,6 +891,57 @@ impl Ui {
     }
 }
 
+/// Goes over the tiles in and around the view, from the one that will not move, and says which are missing. Rows are
+/// measured as they are built, so tall ones are not built in numbers that only their estimate asks for.
+struct Walk {
+    /// The next tile below and where it starts.
+    down: (usize, f64),
+    /// The next tile above, counted from 1, and where it ends.
+    up: (usize, f64),
+    /// The part to fill, and the end of the view in it.
+    fill: (f64, f64),
+    seen: f64,
+    /// A row the view is about to go to, where in the view, and how large that is.
+    goal: Option<(usize, f64, f64)>,
+    /// How many may still be built this time: rows may turn out to have no height at all.
+    left: usize,
+}
+impl Walk {
+    fn next(&mut self, l: &List) -> Option<usize> {
+        while self.left > 0 {
+            // Where there is nothing more below, the view ends up further up.
+            let short = if self.down.0 >= l.tile_count() { (self.seen - self.down.1).max(0.0) } else { 0.0 };
+            let t = if self.down.0 < l.tile_count() && self.down.1 <= self.fill.1 {
+                self.down.0
+            } else if self.up.0 > 0 && self.up.1 > (self.fill.0 - short).max(0.0) {
+                self.up.0 - 1
+            } else {
+                return None;
+            };
+            if !l.tiles.contains_key(&t) {
+                return Some(t);
+            }
+            self.pass(l, t, &[]);
+        }
+        None
+    }
+    /// Tile `t` is there. Its rows start at `starts`, if they were just measured.
+    fn pass(&mut self, l: &List, t: usize, starts: &[f32]) {
+        let size = starts.last().map_or_else(|| l.end(t) - l.start(t), |s| *s as f64);
+        if t == self.down.0 {
+            if let Some((row, place, view)) = self.goal.filter(|g| g.0 / l.per == t) {
+                let k = row % l.per;
+                let (at, high) = if starts.len() > k + 1 { (starts[k] as f64, (starts[k + 1] - starts[k]) as f64) } else { (0.0, size) };
+                let top = self.down.1 + at - (view - high) * place;
+                (self.fill, self.seen) = ((top - view / 2.0, top + view * 1.5), top + view);
+            }
+            self.down = (t + 1, self.down.1 + size);
+        } else {
+            self.up = (t, self.up.1 - size);
+        }
+    }
+}
+
 /// Builds rows the viewport needs and drops those far away. With `prefetch`, builds one extra tile
 /// beyond the viewport, so idle time turns into a head start. Returns whether anything changed.
 pub(crate) fn update_lists(prefetch: bool) -> bool {
@@ -845,7 +951,7 @@ pub(crate) fn update_lists(prefetch: bool) -> bool {
             crate::reactive::flush();
             changed = true;
         }
-        let Some((want, build, node, per, count, (axis, depth, come), dropped)) = ui(|u| {
+        let Some((mut walk, mut ahead, build, node, per, count, (axis, depth, come), dropped)) = ui(|u| {
             let l = u.lists[ix].as_ref()?;
             let holds = u.held_tiles();
             let n = &u.nodes[l.node as usize];
@@ -853,16 +959,9 @@ pub(crate) fn update_lists(prefetch: bool) -> bool {
             if u.away(l.node) {
                 return None;
             }
-            let near = l.tile_at(l.offset(n));
+            let near = l.tile_at(l.view(n).1);
             let (a, b) = l.around(n, 0.5)?;
-            let missing = |t: &usize| l.tiles.get(t).is_none_or(|t| t.stale.get());
-            let mut want: Vec<usize> = (a..=b).filter(missing).collect();
             let (pa, pb) = l.around(n, 4.0)?;
-            if prefetch && want.is_empty() {
-                // Nearest missing tile first, below before above.
-                let mid = (a + b) / 2;
-                want.extend((pa..=pb).filter(missing).min_by_key(|t| t.abs_diff(mid)));
-            }
             let l = u.lists[ix].as_mut()?;
             l.near = near;
             // The rows around focus stay, or scrolling away would lose the place. So does what is being dragged.
@@ -870,13 +969,24 @@ pub(crate) fn update_lists(prefetch: bool) -> bool {
             let gone: Vec<usize> = l.tiles.iter().filter(|(t, tile)| (**t + 2 < pa || **t > pb + 2) && !keep.contains(t) || tile.stale.get()).map(|t| *t.0).collect();
             let dropped: BTreeMap<usize, Tile> = gone.iter().filter_map(|t| Some((*t, l.tiles.remove(t)?))).collect();
             let come = std::mem::take(&mut l.coming).then_some(l.moving).flatten().map(|m| m.1);
-            Some((want, l.build.clone(), l.node, l.per, l.count, (l.axis, l.depth, come), dropped))
+            let (build, node, per, count, how) = (l.build.clone(), l.node, l.per, l.count, (l.axis, l.depth, come));
+            let l = u.lists[ix].as_ref()?;
+            let mut walk = l.walk(&u.nodes[node as usize], near, b - a + 1);
+            // Nearly always all of them are there.
+            if walk.goal.is_none() && l.tiles.range(a..=b).count() > b - a {
+                walk.left = 0;
+            }
+            // Nearest missing tile first, below before above.
+            let ahead = if prefetch { (pa..=pb).filter(|t| !l.tiles.contains_key(t)).min_by_key(|t| t.abs_diff((a + b) / 2)) } else { None };
+            Some((walk, ahead, build, node, per, count, how, dropped))
         }) else {
             continue;
         };
-        let news = !want.is_empty() || !dropped.is_empty();
+        let mut news = !dropped.is_empty();
         let _dev = crate::dev::inside(ui(|u| u.n(node).site));
-        for t in want {
+        // With nothing to do for the view, idle time turns into a head start.
+        while let Some(t) = ui(|u| walk.next(u.lists[ix].as_ref().unwrap())).or_else(|| { walk.left = 0; ahead }) {
+            (news, ahead) = (true, None);
             let first = t * per;
             let n = per.min(count - first);
             let stale = Rc::new(Cell::new(false));
@@ -903,6 +1013,11 @@ pub(crate) fn update_lists(prefetch: bool) -> bool {
                 }
                 scope.sleep(!(l.awake.0..=l.awake.1).contains(&t));
                 l.tiles.insert(t, Tile { node: el.0, scope, stale, starts: vec![] });
+                if walk.left > 0 {
+                    walk.left -= 1;
+                    let starts = u.measure_new(ix, el.0);
+                    walk.pass(u.lists[ix].as_ref().unwrap(), t, &starts);
+                }
             });
         }
         let heads = update_headers(ix, node);
@@ -1147,6 +1262,70 @@ mod tests {
                 assert!((r.y - (400.0 - r.h) * place).abs() < 1.0, "{row} {place} {animate}: {r:?}");
             }
         }
+    }
+
+    /// Rows ten times as high as thought, as the answers in a chat are.
+    #[test]
+    fn a_list_opens_at_its_end_and_builds_only_what_is_there() {
+        for own in [true, false] {
+            let (built, slot) = (Rc::new(RefCell::new(vec![])), Rc::new(Cell::new(None)));
+            let (b, s) = (built.clone(), slot.clone());
+            let mut app = TestApp::new(300.0, 400.0, move || {
+                let row = move |i: usize| {
+                    b.borrow_mut().push(i);
+                    col().h(700.0 + height(i)).label(format!("row {i}"))
+                };
+                let l = if own { list_of((0..80).collect::<Vec<usize>>(), |i| *i, |_| about(70.0), move |i| row(i.peek())) } else { list(80usize, about(500.0), row) };
+                s.set(Some(l.stick_to_end()));
+                col().child(l.grow())
+            });
+            let l: El = slot.get().unwrap();
+            let end = |app: &TestApp, i: usize| { let r = app.on_screen(app.get(&format!("row {i}"))); r.y + r.h };
+            // In the first picture, and without a detour over the start.
+            assert_eq!((end(&app, 79), built.take()), (400.0, vec![79]), "{own}");
+            assert!(app.find("row 0").is_none());
+            app.advance_ms(20);
+            assert_eq!(end(&app, 79), 400.0);
+            app.settle();
+            assert_eq!((end(&app, 79), l.content_size().peek().1 - l.scroll_position().1), (400.0, 400.0));
+            // The same for any row it is sent to.
+            for (row, place) in [(40, 0.0), (20, 0.5), (60, 1.0), (0, 1.0), (79, 0.0)] {
+                l.scroll_to_row(row, place, false);
+                built.take();
+                app.update();
+                app.settle();
+                let r = app.on_screen(app.get(&format!("row {row}")));
+                assert!((r.y - (400.0 - r.h) * place).abs() < 1.0 && built.borrow().len() < 5, "{row} {place}: {r:?}, built {built:?}");
+            }
+        }
+    }
+
+    /// Somebody reads further up while older messages are loaded above.
+    #[test]
+    fn rows_that_come_above_do_not_pull_a_list_to_its_end() {
+        let (slot, rows) = (Rc::new(Cell::new(None)), signal((1000..1080).collect::<Vec<usize>>()));
+        let s = slot.clone();
+        let mut app = TestApp::new(300.0, 400.0, move || {
+            let l = list_of(rows, |i| *i, |_| about(70.0), |i| col().h(700.0 + height(i.peek())).label(format!("row {}", i.peek())));
+            s.set(Some(l.stick_to_end()));
+            col().child(l.grow())
+        });
+        let l: El = slot.get().unwrap();
+        let left = || l.content_size().peek().1 - l.scroll_position().1 - 400.0;
+        app.settle();
+        app.move_to(100.0, 100.0);
+        app.wheel(0.0, -420.0);
+        app.settle();
+        let was = app.on_screen(app.get("row 1079"));
+        assert_eq!(left(), 420.0);
+        rows.update(|r| _ = r.splice(0..0, 900..1000));
+        app.settle();
+        assert_eq!((left(), app.on_screen(app.get("row 1079"))), (420.0, was));
+        app.wheel(0.0, 420.0);
+        app.settle();
+        rows.update(|r| r.push(2000));
+        app.settle();
+        assert_eq!(left(), 0.0, "at the end it still follows");
     }
 
     #[test]

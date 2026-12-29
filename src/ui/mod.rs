@@ -214,6 +214,8 @@ pub(crate) struct Stick {
     pub heading: Option<(f64, bool)>,
     /// Where the render thread said it was the last time, up and down.
     pub told: f64,
+    /// Whether a list was at its end before its rows were measured, which moves both.
+    pub ended: Option<bool>,
 }
 
 /// What most elements do not have, kept out of the node so that stays small.

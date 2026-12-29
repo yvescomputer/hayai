@@ -91,6 +91,7 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("list: 10 rows further", 215000.0, 88.0),
     ("springs: change 200 targets", 2750.0, 1.2),
     ("springs: frame of 200 moving", 305000.0, 0.0),
+    ("list: long rows, opened at the end", 4000000.0, 3500.0),
     ("layers: frame of 5,000 layers", 250000.0, 0.0),
     ("table: 250 live texts", 9700.0, 2.3),
     ("theme: 10k elements read a signal", 1900.0, 0.1),
@@ -223,6 +224,16 @@ fn main() {
         time("list: frame while scrolling", 1, 961, |_| { h.input(Input::Finger { dx: 0.0, dy: 21.0 }); h.frame(); h.update(); h.apply(); });
         time("list: 10 rows further", 10, 41, |_| for _ in 0..30 { h.input(Input::Finger { dx: 0.0, dy: 21.0 }); h.frame(); h.update(); h.apply(); });
         println!("    layers {} draws {}", h.counts.layers.get(), h.counts.draws.get());
+    }
+    if on("list: long") {
+        // Answers of very different length, opened where the last one ends.
+        let show = signal(false);
+        let part = |i: usize| format!("## Part {i}\n\n{}\n\n- One\n- Two **words**\n\n| a | b |\n|---|---|\n| {i} | `c` |\n\n```\nlet v = {i};\n```\n\n", "Some words that fill a few lines of this answer. ".repeat(3 + i % 5));
+        let look = Markdown::new(rgb(0xE8E8EC));
+        let mut h = Headless::new(1100.0, 900.0, 1.5, move || col().child(col().grow().dynamic(move || if !show.get() { vec![] } else {
+            vec![list(80usize, about(170.0), move |i| col().pad(24.0, 12.0).child(markdown((0..1 + i * 7 % 9).map(part).collect::<String>(), &look))).stick_to_end().grow()]
+        })));
+        time("list: long rows, opened at the end", 1, 9, |_| for v in [true, false] { show.set(v); h.update(); h.apply(); h.frame(); });
     }
     if on("springs") {
         let mut s = vec![];
