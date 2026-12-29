@@ -221,6 +221,7 @@ impl Ui {
     }
 
     /// Something about the meaning of an element changed: what it says, what it is, where it is.
+    #[inline]
     pub fn mark_meaning(&mut self, id: NodeId) {
         if let Some(t) = &mut self.a11y {
             t.mark(id);
@@ -228,7 +229,16 @@ impl Ui {
     }
 
     /// Hands over what changed. Runs after layout.
+    #[inline]
     pub fn sync_a11y(&mut self) {
+        if self.a11y.is_none() {
+            return;
+        }
+        self.sync_a11y_active();
+    }
+
+    #[cold]
+    fn sync_a11y_active(&mut self) {
         if let Some(u) = self.sync_tree() {
             let t = self.a11y.as_mut().unwrap();
             if let Some(mut s) = t.sink.take() {
@@ -239,17 +249,33 @@ impl Ui {
     }
 
     fn sync_tree(&mut self) -> Option<Update> {
+        {
+            let t = self.a11y.as_mut()?;
+            if t.started && t.dirty.is_empty() && t.scrolled.is_empty() && t.out.gone.is_empty() && t.out.say.is_empty() {
+                let active = self.windows.iter().find(|w| w.focused).and_then(|w| {
+                    let root = t.known.get(&w.root)?.id;
+                    Some((root, t.known.get(&w.focus).map_or(root, |i| i.id)))
+                });
+                if active == t.active {
+                    return None;
+                }
+                t.active = active;
+                return Some(Update { active, ..Default::default() });
+            }
+        }
         let mut t = self.a11y.take()?;
-        let mut todo = vec![];
+        let mut todo: Vec<(usize, NodeId, WindowId)> = vec![];
+        let mut queued = FxHashSet::default();
+        let mut chain: Vec<NodeId> = vec![];
         for d in std::mem::take(&mut t.dirty) {
             // The element itself, what lists it, and everything that takes its name from it.
             let (mut id, mut first) = (d, true);
-            let from = todo.len();
+            chain.clear();
             loop {
                 let n = self.n(id);
                 if let Some(i) = t.known.get(&id).filter(|_| n.live) {
                     if id == d || first || named_by_content(i.is.role) {
-                        todo.push(id);
+                        chain.push(id);
                         first &= id == d;
                     }
                 }
@@ -258,12 +284,17 @@ impl Ui {
                 }
                 id = n.parent;
             }
-            let window = self.windows.iter().find(|w| w.root == id).map(|w| w.id);
-            if window.is_none() {
+            let Some(window) = self.windows.iter().find(|w| w.root == id).map(|w| w.id) else {
                 // Not in a window yet. Whoever adds it marks the place where it goes.
-                todo.truncate(from);
-            } else if !t.known.contains_key(&id) {
-                todo.push(id);
+                continue;
+            };
+            if !t.known.contains_key(&id) {
+                chain.push(id);
+            }
+            for &item_id in &chain {
+                if queued.insert(item_id) {
+                    todo.push((self.depth(item_id), item_id, window));
+                }
             }
         }
         let started = std::mem::replace(&mut t.started, true);
@@ -271,10 +302,10 @@ impl Ui {
         t.fresh.clear();
         t.changed.clear();
         // Outer elements first: they find out what became part of them.
-        todo.sort_by_cached_key(|id| self.depth(*id));
-        for id in todo {
+        todo.sort_unstable_by_key(|e| e.0);
+        for (_, id, window) in todo {
             if !t.round.contains(&id) && (t.known.contains_key(&id) || self.n(id).parent == NONE) {
-                self.work_out(&mut t, id);
+                self.work_out(&mut t, id, window);
             }
         }
         for id in std::mem::take(&mut t.scrolled) {
@@ -285,10 +316,13 @@ impl Ui {
             }
         }
         let mut u = std::mem::take(&mut t.out);
-        let mut sent = FxHashSet::default();
-        for id in std::mem::take(&mut t.changed) {
-            if let Some(i) = t.known.get(&id).filter(|i| sent.insert(i.id)) {
-                u.items.push(i.clone());
+        let changed = std::mem::take(&mut t.changed);
+        if !changed.is_empty() {
+            let mut sent = FxHashSet::with_capacity_and_hasher(changed.len(), Default::default());
+            for id in changed {
+                if let Some(i) = t.known.get(&id).filter(|i| sent.insert(i.id)) {
+                    u.items.push(i.clone());
+                }
             }
         }
         u.active = self.windows.iter().find(|w| w.focused).and_then(|w| {
@@ -318,12 +352,13 @@ impl Ui {
         let n = self.n(id);
         let Some(e) = &n.ext else {
             let mut s = Semantics::default();
-            if self.row_of(id).is_some() {
+            let row = self.row_of(id);
+            if row.is_some() {
                 s.role = Role::ListItem;
             } else if n.text.as_ref().is_some_and(|t| !t.0.trim().is_empty()) {
                 s.role = Role::Label;
             }
-            s.place = self.row_of(id);
+            s.place = row;
             return s;
         };
         let mut s = e.semantics.clone();
@@ -356,11 +391,53 @@ impl Ui {
         s
     }
 
-    /// The same as `meaning(id).role`, without copying everything else.
+    /// The same as `meaning(id).role`, without cloning `Semantics`, peeking tooltips, or snapshotting editor text.
     fn role_of(&self, id: NodeId) -> Role {
-        match &self.n(id).ext {
-            Some(e) if e.semantics.role != Role::None => e.semantics.role,
-            _ => self.meaning(id).role,
+        let n = self.n(id);
+        let Some(e) = &n.ext else {
+            return if self.row_of(id).is_some() {
+                Role::ListItem
+            } else if n.text.as_ref().is_some_and(|t| !t.0.trim().is_empty()) {
+                Role::Label
+            } else {
+                Role::None
+            };
+        };
+        if e.semantics.role != Role::None {
+            return e.semantics.role;
+        }
+        // Text fields and editors (`Outer` widget) always report Role::TextInput.
+        if e.edit.is_some() && e.widget.is_some() {
+            return Role::TextInput;
+        }
+        if e.widget.is_some() {
+            return self.meaning(id).role;
+        }
+        if e.list.is_some() { Role::List }
+        else if self.row_of(id).is_some() { Role::ListItem }
+        else if e.semantics.text.is_some() { Role::TextInput }
+        else if e.on_click.is_some() { Role::Button }
+        else if e.scrolls != [false; 2] { Role::ScrollArea }
+        else if n.text.as_ref().is_some_and(|t| !t.0.trim().is_empty()) { Role::Label }
+        else if n.parent == NONE { Role::Window }
+        else if e.takes_focus() || e.semantics.label.is_some() || e.semantics.live != Say::Nothing { Role::Group }
+        else { Role::None }
+    }
+
+    /// The same as `meaning(id).live`, without cloning `Semantics` or snapshotting editor text.
+    fn live_of(&self, id: NodeId) -> Say {
+        if let Some(e) = &self.n(id).ext {
+            if e.semantics.live != Say::Nothing {
+                return e.semantics.live;
+            }
+            if e.widget.is_some() && e.edit.is_none() {
+                return self.meaning(id).live;
+            }
+        }
+        match self.role_of(id) {
+            Role::Alert => Say::Now,
+            Role::Status => Say::Polite,
+            _ => Say::Nothing,
         }
     }
 
@@ -413,8 +490,20 @@ impl Ui {
         if n.st.away() || s.is_some_and(|s| s.hidden) {
             return;
         }
-        let here = s.and_then(|s| s.label.clone()).or(n.text.as_ref().map(|t| self.words_in(id, 0..t.0.len())));
-        if let Some(t) = here.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        let owned;
+        let here = if let Some(l) = s.and_then(|s| s.label.as_deref()) {
+            Some(l)
+        } else if let Some(t) = n.text.as_ref() {
+            if t.3.is_some() {
+                owned = self.words_in(id, 0..t.0.len());
+                Some(owned.as_str())
+            } else {
+                Some(t.0.as_str())
+            }
+        } else {
+            None
+        };
+        if let Some(t) = here.map(str::trim).filter(|t| !t.is_empty()) {
             if !out.is_empty() {
                 out.push(' ');
             }
@@ -438,17 +527,20 @@ impl Ui {
             if n.st.away() || n.ext.as_ref().is_some_and(|e| e.semantics.hidden) {
                 continue;
             }
+            let role = self.role_of(c);
+            if quiet && role == Role::Label {
+                continue;
+            }
             let (dx, dy) = self.shift(c);
             let r = Rect { x: x + dx, y: y + dy, w: n.rect.w, h: n.rect.h };
-            match self.role_of(c) {
-                Role::Label if quiet => {}
+            match role {
                 Role::None => self.listed(c, r.x, r.y, quiet, out),
                 _ => out.push((c, r)),
             }
         }
     }
 
-    fn work_out(&mut self, t: &mut Tree, id: NodeId) {
+    fn work_out(&mut self, t: &mut Tree, id: NodeId, window: WindowId) {
         t.round.insert(id);
         if !t.known.contains_key(&id) {
             t.fresh.insert(id);
@@ -462,11 +554,18 @@ impl Ui {
         self.listed(id, 0.0, 0.0, swallows_text(is.role), &mut kids);
         // One text that says the same as the name would only be read twice.
         if let ([(c, _)], true) = (&kids[..], named_by_content(is.role)) {
-            if self.role_of(*c) == Role::Label && self.spoken(*c) == name {
-                kids.clear();
+            if self.role_of(*c) == Role::Label {
+                let n = self.n(*c);
+                let same_text = if n.ext.is_none() && let Some(txt) = &n.text && txt.3.is_none() {
+                    txt.0.trim() == name
+                } else {
+                    self.spoken(*c) == name
+                };
+                if same_text {
+                    kids.clear();
+                }
             }
         }
-        let window = self.window_of(id).map_or(WindowId(0), |w| w.id);
         let old = t.known.remove(&id);
         let number = old.as_ref().map_or_else(|| { t.next += 1; t.next }, |o| o.id);
         let n = self.n(id);
@@ -483,7 +582,7 @@ impl Ui {
         is.label = None;
         is.description.take_if(|d| *d == name);
         let mut item = Item {
-            id: number, el: El(id), window, parent: old.as_ref().and_then(|o| o.parent), children: vec![], name, can, keys,
+            id: number, el: El(id), window, parent: old.as_ref().and_then(|o| o.parent), children: Vec::with_capacity(kids.len()), name, can, keys,
             rect: old.as_ref().map_or(Rect { x: 0.0, y: 0.0, w: n.rect.w, h: n.rect.h }, |o| Rect { w: n.rect.w, h: n.rect.h, ..o.rect }),
             scroll: e.map_or([0.0; 2], |e| e.scroll_at), is,
             clips: n.parent == NONE || n.layer.as_ref().is_some_and(|l| l.1.clip),
@@ -494,7 +593,7 @@ impl Ui {
         let mark = t.changed.len();
         for (c, r) in kids {
             if !t.known.contains_key(&c) {
-                self.work_out(t, c);
+                self.work_out(t, c, window);
             }
             let k = t.known.get_mut(&c).unwrap();
             if k.parent != Some(number) || k.rect != r {
@@ -509,9 +608,21 @@ impl Ui {
             // Children keep their place in the list, so a stand-in is enough.
             t.changed[mark - 1] = NONE;
         }
-        if let Some(o) = old {
-            for c in o.children.iter().filter(|c| !item.children.contains(c)) {
-                self.unlist(t, *c, number);
+        if let Some(o) = old && o.children != item.children {
+            if o.children.len() > 16 && item.children.len() > 16 {
+                let mut kept = FxHashSet::with_capacity_and_hasher(item.children.len(), Default::default());
+                kept.extend(item.children.iter().copied());
+                for &c in &o.children {
+                    if !kept.contains(&c) {
+                        self.unlist(t, c, number);
+                    }
+                }
+            } else {
+                for &c in &o.children {
+                    if !item.children.contains(&c) {
+                        self.unlist(t, c, number);
+                    }
+                }
             }
         }
         t.known.insert(id, item);
@@ -537,7 +648,7 @@ impl Ui {
         }
         let mut id = new.el.0;
         while id != NONE {
-            let live = if id == new.el.0 { new.is.live } else { self.meaning(id).live };
+            let live = if id == new.el.0 { new.is.live } else { self.live_of(id) };
             if live != Say::Nothing {
                 // A region that appears together with its text is not news, except for alerts.
                 if !t.fresh.contains(&id) || live == Say::Now {
@@ -594,4 +705,39 @@ pub fn accessibility_problems(win: WindowId) -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{reactive::signal, testing::TestApp};
+
+    #[test]
+    fn large_container_and_editor_sibling_updates_stay_consistent() {
+        let extra = signal(false);
+        let flip = signal(false);
+        let mut app = TestApp::new(800.0, 600.0, move || {
+            let mut kids: Vec<El> = (0..40).map(|i| row().on_click(|| ()).child(text(format!("B{i}")))).collect();
+            kids.push(row().on_click(|| ()).visible(move || extra.get()).child(text("Extra")));
+            kids.push(editor("hello world\nsecond line").size(200.0, 60.0));
+            kids.push(row().on_click(|| ()).visible(move || flip.get()).child(text("Flip")));
+            col().children(kids)
+        });
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Items::default()));
+        let s = seen.clone();
+        ui(|u| {
+            u.start_a11y(move |up| s.borrow_mut().apply(&up));
+            u.sync_a11y();
+        });
+        for i in 0..4 {
+            extra.set(i % 2 == 0);
+            flip.set(i % 2 == 1);
+            app.update();
+            let fresh: FxHashMap<u32, Item> = semantic_tree(WindowId(0)).into_iter().map(|it| (it.id, it)).collect();
+            assert_eq!(seen.borrow().0.len(), fresh.len());
+            // Idle sync produces no update.
+            let again = ui(|u| u.sync_tree());
+            assert!(again.is_none());
+        }
+    }
 }

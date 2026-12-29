@@ -97,10 +97,20 @@ impl Shared {
             self.below(root, scale, &mut nodes);
         }
         let items = &self.items;
+        let use_cache = !whole && self.changed.len() > 16;
+        let mut linked_cache: FxHashMap<u32, bool> = Default::default();
+        let mut child_sets: FxHashMap<u32, FxHashSet<u32>> = Default::default();
         self.changed.retain(|&id| match items.get(id) {
             Some(i) if i.window == win => {
-                if !whole && items.linked(i) {
-                    push(items, i, scale, &mut nodes);
+                if !whole {
+                    let ok = if use_cache {
+                        items.linked_cached(i, &mut linked_cache, &mut child_sets)
+                    } else {
+                        items.linked(i)
+                    };
+                    if ok {
+                        push(items, i, scale, &mut nodes);
+                    }
                 }
                 false
             }
@@ -173,6 +183,27 @@ impl Items {
             None => true,
             Some(p) => self.get(p).is_some_and(|p| p.children.contains(&i.id) && self.linked(p)),
         }
+    }
+    /// Same as `linked`, caching ancestor status and large child lists to stay O(n) for batch updates.
+    fn linked_cached(&self, i: &Item, linked: &mut FxHashMap<u32, bool>, sets: &mut FxHashMap<u32, FxHashSet<u32>>) -> bool {
+        if let Some(&ok) = linked.get(&i.id) {
+            return ok;
+        }
+        let ok = match i.parent {
+            None => true,
+            Some(pid) => self.get(pid).is_some_and(|p| {
+                let has = if p.children.len() > 16 {
+                    sets.entry(pid)
+                        .or_insert_with(|| p.children.iter().copied().collect())
+                        .contains(&i.id)
+                } else {
+                    p.children.contains(&i.id)
+                };
+                has && self.linked_cached(p, linked, sets)
+            }),
+        };
+        linked.insert(i.id, ok);
+        ok
     }
 }
 

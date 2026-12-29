@@ -244,10 +244,10 @@ fn say(i: &Item, s: &str) -> V {
 
 /// The text of an item that has one: what a field holds, or what a label says. A password as it is, so that
 /// positions fit: only `say` may pass it on.
-fn text(i: &Item) -> Option<String> {
+fn text(i: &Item) -> Option<&str> {
     match (&i.is.text, i.is.role) {
-        (Some(t), _) => Some(t.text.clone()),
-        (_, Role::Label | Role::Paragraph | Role::Heading | Role::Status | Role::Alert | Role::TextInput) => Some(i.name.clone()),
+        (Some(t), _) => Some(&t.text),
+        (_, Role::Label | Role::Paragraph | Role::Heading | Role::Status | Role::Alert | Role::TextInput) => Some(&i.name),
         _ => None,
     }
 }
@@ -622,13 +622,13 @@ impl App {
         let s = text(i).ok_or(None)?;
         let t = i.is.text.as_deref();
         let lines = t.map_or(&[][..], |t| &t.lines);
-        let (from, to) = (byte(&s, arg(m, 0)), byte(&s, arg(m, 1)));
+        let (from, to) = (byte(s, arg(m, 0)), byte(s, arg(m, 1)));
         let place = self.items.place(i.id).0;
         let whole = Rect { x: 0.0, y: 0.0, w: place.w, h: place.h };
         let z = super::zoomed();
         let shown = |r: Rect| vec![int((r.x + place.x) * z), int((r.y + place.y) * z), int(r.w * z), int(r.h * z)];
-        let piece = |unit| if secret(i) && unit != 0 { (0, s.len()) } else { piece(&s, from, unit, lines) };
-        let part = |(a, b): (usize, usize)| vec![say(i, &s[a..b]), V::I32(chars(&s, a)), V::I32(chars(&s, b))];
+        let piece = |unit| if secret(i) && unit != 0 { (0, s.len()) } else { piece(s, from, unit, lines) };
+        let part = |(a, b): (usize, usize)| vec![say(i, &s[a..b]), V::I32(chars(s, a)), V::I32(chars(s, b))];
         let chosen = t.map(|t| (t.anchor.min(t.caret), t.anchor.max(t.caret))).filter(|(a, b)| a != b);
         let end = V::I32(s.chars().count() as i32);
         let select = |a: usize, b: usize| Err(Some(Assist::Select { anchor: a, caret: b }));
@@ -639,25 +639,25 @@ impl App {
             "GetCharacterAtOffset" => vec![V::I32(s[from..].chars().next().map_or(0, |c| if secret(i) { '\u{2022}' } else { c } as i32))],
             "GetCharacterExtents" => {
                 let to = from + s[from..].chars().next().map_or(0, char::len_utf8);
-                shown(extent(&s, lines, from, to).unwrap_or(whole))
+                shown(extent(s, lines, from, to).unwrap_or(whole))
             }
-            "GetRangeExtents" => shown(extent(&s, lines, from, to).unwrap_or(whole)),
+            "GetRangeExtents" => shown(extent(s, lines, from, to).unwrap_or(whole)),
             "GetOffsetAtPoint" => {
                 let (x, y) = (arg(m, 0) as f32 / z - place.x, arg(m, 1) as f32 / z - place.y);
                 let hit = lines.iter().find(|l| y >= l.rect.y && y < l.rect.y + l.rect.h).and_then(|l| {
                     s[l.range.clone()].char_indices().map(|(b, c)| (l.range.start + b, l.range.start + b + c.len_utf8()))
-                        .find(|(a, b)| extent(&s, lines, *a, *b).is_some_and(|r| x >= r.x && x < r.x + r.w))
+                        .find(|(a, b)| extent(s, lines, *a, *b).is_some_and(|r| x >= r.x && x < r.x + r.w))
                 });
-                vec![V::I32(hit.map_or(-1, |h| chars(&s, h.0)))]
+                vec![V::I32(hit.map_or(-1, |h| chars(s, h.0)))]
             }
             "GetNSelections" => vec![V::I32(chosen.is_some() as i32)],
             "GetSelection" => {
                 let (a, b) = chosen.unwrap_or_default();
-                vec![V::I32(chars(&s, a)), V::I32(chars(&s, b))]
+                vec![V::I32(chars(s, a)), V::I32(chars(s, b))]
             }
             "SetCaretOffset" => return select(from, from),
             "AddSelection" => return select(from, to),
-            "SetSelection" => return select(to, byte(&s, arg(m, 2))),
+            "SetSelection" => return select(to, byte(s, arg(m, 2))),
             "RemoveSelection" => {
                 let at = t.map_or(0, |t| t.caret);
                 return select(at, at);
@@ -757,18 +757,57 @@ impl App {
 
     /// Everything at once, which saves clients thousands of questions.
     fn all(&self) -> V {
-        let mut out = vec![];
-        let mut todo: Vec<Option<u32>> = vec![None];
-        while let Some(id) = todo.pop() {
+        let mut out = Vec::with_capacity(self.items.0.len() + 1);
+        // (id, parent_id, index_in_parent, parent_origin, parent_clip)
+        let mut todo: Vec<(Option<u32>, Option<u32>, i32, [f32; 2], Option<Rect>)> = vec![(None, None, -1, [0.0; 2], None)];
+        while let Some((id, from, idx, origin, clip)) = todo.pop() {
             let i = id.and_then(|i| self.items.get(i));
-            todo.extend(self.children(i).iter().rev().filter(|c| self.items.get(**c).is_some()).map(|c| Some(*c)));
-            let s = i.map_or(1 << 8 | 1 << 24 | 1 << 25 | 1 << 30, |i| self.state(i));
+            let kids = self.children(i);
+            let (s, parent, child_idx, next_origin, next_clip) = match i {
+                None => (
+                    1 << 8 | 1 << 24 | 1 << 25 | 1 << 30,
+                    self.desktop.clone().unwrap_or_else(Self::nothing),
+                    -1,
+                    [0.0; 2],
+                    None,
+                ),
+                Some(i) => {
+                    let (r, seen) = if i.parent == from {
+                        let r = if i.parent.is_none() {
+                            i.rect
+                        } else {
+                            Rect { x: origin[0] + i.rect.x, y: origin[1] + i.rect.y, w: i.rect.w, h: i.rect.h }
+                        };
+                        let seen = match clip {
+                            Some(cl) if i.parent.is_some() => {
+                                let (x0, y0) = (r.x.max(cl.x), r.y.max(cl.y));
+                                let (x1, y1) = ((r.x + r.w).min(cl.x + cl.w), (r.y + r.h).min(cl.y + cl.h));
+                                Rect { x: x0, y: y0, w: (x1 - x0).max(0.0), h: (y1 - y0).max(0.0) }
+                            }
+                            _ => r,
+                        };
+                        (r, seen)
+                    } else {
+                        self.items.place(i.id)
+                    };
+                    let state = states(i, self.active) | if seen.w > 0.0 && seen.h > 0.0 { 1 << 25 } else { 0 };
+                    let child_idx = if i.parent == from { idx } else { self.index(Some(i)) };
+                    let next_origin = [r.x - i.scroll[0], r.y - i.scroll[1]];
+                    let next_clip = if i.clips { Some(seen) } else { clip };
+                    (state, self.at(i.parent), child_idx, next_origin, next_clip)
+                }
+            };
+            for (k, &c) in kids.iter().enumerate().rev() {
+                if self.items.get(c).is_some() {
+                    todo.push((Some(c), id, k as i32, next_origin, next_clip));
+                }
+            }
             out.push(V::Struct(vec![
                 self.at(id),
                 self.at(None),
-                self.property(i, "org.a11y.atspi.Accessible", "Parent").unwrap(),
-                V::I32(self.index(i)),
-                V::I32(self.children(i).len() as i32),
+                parent,
+                V::I32(child_idx),
+                V::I32(kids.len() as i32),
                 V::strings(interfaces(i)),
                 i.map_or(self.title.as_str(), |i| &i.name).into(),
                 V::U32(i.map_or(75, role)),
@@ -856,12 +895,24 @@ impl App {
         let id = Some(n.id);
         let mut object = |name: &str, detail: &str, d1: i32, d2: i32, any: V| out.push(Self::event(id, "Object", name, detail, d1, d2, any));
         if o.children != n.children {
-            let (was, is): (FxHashSet<u32>, FxHashSet<u32>) = (o.children.iter().copied().collect(), n.children.iter().copied().collect());
-            for (i, c) in o.children.iter().enumerate().filter(|c| !is.contains(c.1)) {
-                object("ChildrenChanged", "remove", i as i32, 0, self.at(Some(*c)));
-            }
-            for (i, c) in n.children.iter().enumerate().filter(|c| !was.contains(c.1)) {
-                object("ChildrenChanged", "add", i as i32, 0, self.at(Some(*c)));
+            if o.children.len() > 16 && n.children.len() > 16 {
+                let mut was = FxHashSet::with_capacity_and_hasher(o.children.len(), Default::default());
+                was.extend(o.children.iter().copied());
+                let mut is = FxHashSet::with_capacity_and_hasher(n.children.len(), Default::default());
+                is.extend(n.children.iter().copied());
+                for (i, c) in o.children.iter().enumerate().filter(|c| !is.contains(c.1)) {
+                    object("ChildrenChanged", "remove", i as i32, 0, self.at(Some(*c)));
+                }
+                for (i, c) in n.children.iter().enumerate().filter(|c| !was.contains(c.1)) {
+                    object("ChildrenChanged", "add", i as i32, 0, self.at(Some(*c)));
+                }
+            } else {
+                for (i, c) in o.children.iter().enumerate().filter(|c| !n.children.contains(c.1)) {
+                    object("ChildrenChanged", "remove", i as i32, 0, self.at(Some(*c)));
+                }
+                for (i, c) in n.children.iter().enumerate().filter(|c| !o.children.contains(c.1)) {
+                    object("ChildrenChanged", "add", i as i32, 0, self.at(Some(*c)));
+                }
             }
         }
         if o.name != n.name {
@@ -881,7 +932,7 @@ impl App {
                 // What is the same at the start and at the end stays out of it.
                 let head: usize = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).map(|c| c.0.len_utf8()).sum();
                 let tail: usize = a[head..].chars().rev().zip(b[head..].chars().rev()).take_while(|(x, y)| x == y).map(|c| c.0.len_utf8()).sum();
-                let at = chars(&a, head);
+                let at = chars(a, head);
                 for (kind, part) in [("delete", &a[head..a.len() - tail]), ("insert", &b[head..b.len() - tail])] {
                     if !part.is_empty() {
                         object("TextChanged", kind, at, part.chars().count() as i32, say(n, part));
