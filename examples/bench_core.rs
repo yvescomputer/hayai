@@ -92,6 +92,7 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("springs: change 200 targets", 2750.0, 1.2),
     ("springs: frame of 200 moving", 305000.0, 0.0),
     ("list: long rows, opened at the end", 4000000.0, 3500.0),
+    ("list: first picture of its end", 1460000.0, 1300.0),
     ("layers: frame of 5,000 layers", 250000.0, 0.0),
     ("markdown: a word more", 490000.0, 68.0),
     ("table: 250 live texts", 9700.0, 2.3),
@@ -235,6 +236,12 @@ fn main() {
             vec![list(80usize, about(170.0), move |i| col().pad(24.0, 12.0).child(markdown((0..1 + i * 7 % 9).map(part).collect::<String>(), &look))).stick_to_end().grow()]
         })));
         time("list: long rows, opened at the end", 1, 9, |_| for v in [true, false] { show.set(v); h.update(); h.apply(); h.frame(); });
+        // Several rows in view: only those are built for the first picture.
+        let show = signal(false);
+        let mut h = Headless::new(1100.0, 900.0, 1.5, move || col().child(col().grow().dynamic(move || if !show.get() { vec![] } else {
+            vec![list(160usize, about(120.0), move |i| col().pad(24.0, 12.0).child(markdown(part(i), &look))).stick_to_end().grow()]
+        })));
+        time("list: first picture of its end", 1, 9, |_| for v in [true, false] { show.set(v); h.update(); h.apply(); h.frame(); });
     }
     if on("springs") {
         let mut s = vec![];
