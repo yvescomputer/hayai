@@ -73,6 +73,12 @@ impl Sel {
     }
 }
 
+struct Digits {
+    style: TextStyle,
+    scale: f32,
+    layouts: [crate::text::TextLayout; 10],
+}
+
 struct Colors {
     caret: Option<Color>,
     caret_width: f32,
@@ -187,7 +193,7 @@ struct State {
     ime: Option<[f32; 4]>,
     around: Option<(Rope, usize, usize)>,
     /// Cached tabular layouts for digits 0..9, for line numbers and gutter width.
-    digits: Option<Box<[crate::text::TextLayout; 10]>>,
+    digits: Option<Box<Digits>>,
 
     finds: Vec<Range<usize>>,
     found: Option<usize>,

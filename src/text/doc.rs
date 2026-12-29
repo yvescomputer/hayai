@@ -352,11 +352,13 @@ impl Document {
             self.layouts.retain(|k, _| k.abs_diff(i) < KEPT / 4);
             self.widest = -1.0;
         }
-        if self.widest >= 0.0 {
+        self.stamp += 1;
+        if self.layouts.insert(i, (l.clone(), self.stamp)).is_some() {
+            // A font that just arrived may be narrower than its stand-in.
+            self.widest = -1.0;
+        } else if self.widest >= 0.0 {
             self.widest = self.widest.max(l.width);
         }
-        self.stamp += 1;
-        self.layouts.insert(i, (l.clone(), self.stamp));
         l
     }
 
@@ -664,6 +666,21 @@ mod tests {
         assert_eq!((d.spans(0), d.spans(1)), (&[SpanRun { range: 3..5, style: bold }][..], &[SpanRun { range: 0..2, style: bold }][..]));
         d.replace(5..6, "");
         assert_eq!(d.paragraph(0), "no bold words");
+    }
+
+    #[test]
+    fn widest_follows_the_font_that_arrives() {
+        let mut t = TextSystem::new();
+        let style = TextStyle { font: crate::text::Font::MONO, wrap: false, ..TextStyle::default() };
+        let mut d = Document::new("WWWW", style);
+        let first = d.layout(&mut t, 0);
+        assert!(first.is_waiting());
+        assert_eq!(d.widest(), first.width);
+        assert!(t.settle_fonts());
+        t.collect_fonts();
+        let last = d.layout(&mut t, 0);
+        assert!(!last.is_waiting());
+        assert_eq!(d.widest(), last.width);
     }
 
     #[test]

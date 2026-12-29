@@ -197,11 +197,9 @@ impl State {
         if self.scale != scale {
             self.scale = scale;
             self.anchor = None;
-            self.digits = None;
         }
         if self.doc.fit(&self.style, scale, room) {
             self.widest = 0.0;
-            self.digits = None;
         }
     }
     /// Remembers what is at the top of the view, before heights above it change.
@@ -215,11 +213,12 @@ impl State {
 
     fn ensure_digits(&mut self, t: &mut TextSystem, scale: f32) -> &[crate::text::TextLayout; 10] {
         const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
-        if self.digits.as_ref().is_none_or(|d| d[0].is_waiting()) {
-            let st = TextStyle { tabular: true, wrap: false, align: 0.0, ..self.style };
-            self.digits = Some(Box::new(std::array::from_fn(|i| t.paragraph(DIGITS[i], &st, scale, f32::INFINITY))));
+        let style = TextStyle { tabular: true, wrap: false, align: 0.0, ..self.style };
+        if self.digits.as_ref().is_none_or(|d| d.scale != scale || d.style != style || d.layouts.iter().any(|l| l.is_waiting())) {
+            let layouts = DIGITS.map(|digit| t.paragraph(digit, &style, scale, f32::INFINITY));
+            self.digits = Some(Box::new(Digits { style, scale, layouts }));
         }
-        self.digits.as_ref().unwrap()
+        &self.digits.as_ref().unwrap().layouts
     }
 
     pub(super) fn numbers_width(&mut self, t: &mut TextSystem, scale: f32) -> f32 {
