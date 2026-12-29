@@ -351,7 +351,7 @@ mod tests {
         t.scroll_to(Some(60.0), Some(29_999_000.0), false);
         app.settle();
         app.update();
-        assert!(!ui(|u| u.n(frozen.0).live && u.n(frozen.0).text.as_ref().is_some_and(|t| t.0 == "n0")));
+        assert!(!ui(|u| u.n(frozen.0).live && u.nodes.text(frozen.0).is_some_and(|t| t.0 == "n0")));
         let (n, s) = (app.get("n999970"), app.get("s999970"));
         assert_eq!(app.on_screen(n).y, app.on_screen(s).y);
         assert!(app.on_screen(n).y >= 38.0 && app.on_screen(n).y < 300.0, "{:?}", app.on_screen(n));

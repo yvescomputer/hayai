@@ -247,7 +247,7 @@ fn name_of(u: &Ui, id: NodeId) -> String {
     let mut todo = vec![id];
     // Initials and badges say less than a real name after them.
     while let Some(i) = todo.pop().filter(|_| s.chars().count() < 3) {
-        match &u.n(i).text {
+        match u.nodes.text(i) {
             Some(t) if s.is_empty() || t.0.chars().count() > 2 => s = t.0.lines().next().unwrap_or("").into(),
             Some(_) => {}
             None => todo.extend(u.n(i).children.iter().take(4).rev()),
@@ -649,7 +649,7 @@ mod tests {
                 if n.st.hidden {
                     continue;
                 }
-                if n.text.as_ref().is_some_and(|t| t.0.contains(s)) {
+                if u.nodes.text_of(n.text).is_some_and(|t| t.0.contains(s)) {
                     return Some((i, u.bounds(i)));
                 }
                 todo.extend(n.children.iter().rev());

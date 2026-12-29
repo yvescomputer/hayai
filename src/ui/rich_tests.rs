@@ -21,7 +21,7 @@ fn links_react_to_pointer_and_keys() {
     let (x, y) = at(el, 11);
     t.move_to(x, y);
     assert_eq!(cursor(&t), Some(Cursor::Hand));
-    let line = || ui(|u| u.n(el.0).text.as_ref().unwrap().2.iter().any(|s| s.style.underline.is_some()));
+    let line = || ui(|u| u.nodes.text(el.0).unwrap().2.iter().any(|s| s.style.underline.is_some()));
     assert!(line());
     t.press();
     t.release();
@@ -155,7 +155,7 @@ fn markdown_becomes_elements() {
     assert!(all.iter().any(|e| e.role == Role::Link && e.name == "https://example.com/a(b)"));
     let styles = ui(|u| {
         let el = all.iter().find(|e| e.name.starts_with("A line")).unwrap().el;
-        let t = u.n(el.0).text.as_ref().unwrap();
+        let t = u.nodes.text(el.0).unwrap();
         t.2.iter().map(|s| (t.0[s.range.clone()].to_string(), s.style.weight.is_some(), s.style.italic.is_some(), s.style.font.is_some())).collect::<Vec<_>>()
     });
     let want = [("bold ", true, false, false), ("both", true, true, false), ("a*b*", false, false, true), ("https://example.com/a(b)", false, false, false)];
@@ -214,7 +214,7 @@ fn links_that_come_and_go_open_once() {
     // Its own line is still there after the pointer went over it.
     t.move_to(300.0, 150.0);
     let el = t.get("line");
-    assert!(ui(|u| u.n(el.0).text.as_ref().unwrap().2.iter().any(|s| s.style.underline.is_some())));
+    assert!(ui(|u| u.nodes.text(el.0).unwrap().2.iter().any(|s| s.style.underline.is_some())));
 }
 
 #[test]

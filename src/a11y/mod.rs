@@ -355,7 +355,7 @@ impl Ui {
             let row = self.row_of(id);
             if row.is_some() {
                 s.role = Role::ListItem;
-            } else if n.text.as_ref().is_some_and(|t| !t.0.trim().is_empty()) {
+            } else if self.nodes.text_of(n.text).is_some_and(|t| !t.0.trim().is_empty()) {
                 s.role = Role::Label;
             }
             s.place = row;
@@ -376,7 +376,7 @@ impl Ui {
                 else if s.text.is_some() { Role::TextInput }
                 else if e.on_click.is_some() { Role::Button }
                 else if e.scrolls != [false; 2] { Role::ScrollArea }
-                else if n.text.as_ref().is_some_and(|t| !t.0.trim().is_empty()) { Role::Label }
+                else if self.nodes.text_of(n.text).is_some_and(|t| !t.0.trim().is_empty()) { Role::Label }
                 else if n.parent == NONE { Role::Window }
                 else if e.takes_focus() || s.label.is_some() || s.live != Say::Nothing { Role::Group }
                 else { Role::None };
@@ -397,7 +397,7 @@ impl Ui {
         let Some(e) = &n.ext else {
             return if self.row_of(id).is_some() {
                 Role::ListItem
-            } else if n.text.as_ref().is_some_and(|t| !t.0.trim().is_empty()) {
+            } else if self.nodes.text_of(n.text).is_some_and(|t| !t.0.trim().is_empty()) {
                 Role::Label
             } else {
                 Role::None
@@ -418,7 +418,7 @@ impl Ui {
         else if e.semantics.text.is_some() { Role::TextInput }
         else if e.on_click.is_some() { Role::Button }
         else if e.scrolls != [false; 2] { Role::ScrollArea }
-        else if n.text.as_ref().is_some_and(|t| !t.0.trim().is_empty()) { Role::Label }
+        else if self.nodes.text_of(n.text).is_some_and(|t| !t.0.trim().is_empty()) { Role::Label }
         else if n.parent == NONE { Role::Window }
         else if e.takes_focus() || e.semantics.label.is_some() || e.semantics.live != Say::Nothing { Role::Group }
         else { Role::None }
@@ -493,7 +493,7 @@ impl Ui {
         let owned;
         let here = if let Some(l) = s.and_then(|s| s.label.as_deref()) {
             Some(l)
-        } else if let Some(t) = n.text.as_ref() {
+        } else if let Some(t) = self.nodes.text_of(n.text) {
             if t.3.is_some() {
                 owned = self.words_in(id, 0..t.0.len());
                 Some(owned.as_str())
@@ -556,7 +556,7 @@ impl Ui {
         if let ([(c, _)], true) = (&kids[..], named_by_content(is.role)) {
             if self.role_of(*c) == Role::Label {
                 let n = self.n(*c);
-                let same_text = if n.ext.is_none() && let Some(txt) = &n.text && txt.3.is_none() {
+                let same_text = if n.ext.is_none() && let Some(txt) = self.nodes.text_of(n.text) && txt.3.is_none() {
                     txt.0.trim() == name
                 } else {
                     self.spoken(*c) == name

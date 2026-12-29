@@ -191,7 +191,7 @@ impl Ui {
     /// Size of what is inside an element, and whether that depends on the width even when it fits.
     fn content_size(&mut self, id: NodeId, st: &Style, inner: f32, exact: bool, scale: f32) -> (f32, f32, bool) {
         self.size_inside(id, inner, scale);
-        if let Some(t) = &self.nodes.at(id).text {
+        if let Some(t) = self.nodes.at_text(id) {
             let p = self.text.rich_paragraph(&t.0, &t.1, &t.2, scale, inner * scale);
             self.note_waiting(id);
             // Rounded up a little, so the same text never wraps at its own width.
@@ -436,7 +436,7 @@ impl Ui {
         if *left == 0 || cut || matches!(st.w, Len::Part(_)) || st.aspect.is_some() {
             return min;
         }
-        let inside = if let Some(t) = &n.text {
+        let inside = if let Some(t) = self.nodes.text_of(n.text) {
             self.text.longest_word(&t.0, &t.1, &t.2, scale) / scale
         } else {
             let (mut all, mut n) = (0.0f32, 0);
@@ -485,7 +485,7 @@ impl Ui {
     /// How far below its top an element's first line of text stands. Without text: its bottom edge.
     fn baseline(&mut self, id: NodeId, w: f32, h: f32, scale: f32) -> f32 {
         let st = self.nodes.at(id).st;
-        if let Some(t) = &self.nodes.at(id).text {
+        if let Some(t) = self.nodes.at_text(id) {
             return st.pad[1] + self.text.rich_paragraph(&t.0, &t.1, &t.2, scale, st.inner(w) * scale).baseline / scale;
         }
         let first = self.nodes.at(id).children.iter().copied().find(|c| self.n(*c).st.in_flow());
@@ -969,7 +969,7 @@ impl El {
     }
     /// Centres children both ways.
     pub fn center(self) -> El {
-        self.align(Align::Center).justify(Justify::Center)
+        self.style(|s| (s.align, s.justify) = (Align::Center, Justify::Center))
     }
     /// Lets a row continue on the next line.
     pub fn wrap(self) -> El {

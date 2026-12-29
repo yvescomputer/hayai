@@ -371,7 +371,7 @@ impl TestApp {
                     continue;
                 }
                 out.push(Found {
-                    el: El(id), role: u.shown_role(id), name: u.name(id), text: n.text.as_ref().map(|t| t.0.clone()),
+                    el: El(id), role: u.shown_role(id), name: u.name(id), text: u.nodes.text_of(n.text).map(|t| t.0.clone()),
                     bounds: u.bounds(id), depth,
                 });
                 todo.extend(n.children.iter().rev().map(|c| (*c, depth + 1)));
@@ -529,7 +529,7 @@ impl ui::Ui {
         if let Some(l) = n.ext.as_ref().and_then(|e| e.semantics.label.clone()) {
             return l;
         }
-        if let Some(t) = &n.text {
+        if let Some(t) = self.nodes.text_of(n.text) {
             return t.0.clone();
         }
         if let Some((f, _)) = n.ext.as_ref().and_then(|e| e.edit.as_ref()) {

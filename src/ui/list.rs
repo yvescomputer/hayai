@@ -615,11 +615,11 @@ impl El {
 }
 
 impl Ui {
-    fn take_child(&mut self, parent: NodeId, id: NodeId) -> Vec<Node> {
+    fn take_child(&mut self, parent: NodeId, id: NodeId) -> Vec<Box<Ext>> {
         self.nodes[parent as usize].children.retain(|c| *c != id);
         self.remove(id)
     }
-    fn drop_tiles(&mut self, list: NodeId, gone: &BTreeMap<usize, Tile>) -> Vec<Node> {
+    fn drop_tiles(&mut self, list: NodeId, gone: &BTreeMap<usize, Tile>) -> Vec<Box<Ext>> {
         if gone.is_empty() {
             return vec![];
         }
@@ -1070,7 +1070,7 @@ fn update_headers(ix: usize, node: NodeId) -> bool {
             }
         });
     }
-    let gone: Vec<Vec<Node>> = ui(|u| old.iter().map(|o| u.take_child(node, o.0)).collect());
+    let gone: Vec<Vec<Box<Ext>>> = ui(|u| old.iter().map(|o| u.take_child(node, o.0)).collect());
     drop((gone, old));
     true
 }
