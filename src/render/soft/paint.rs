@@ -195,6 +195,232 @@ fn erf(x: F) -> F {
     let s = x.sign();
     s - s / (v * v)
 }
+/// Row-invariant shadow quadrature: `y`, the four Gaussian weights and the four corner half-widths
+/// depend only on the scanline `py`, so they are computed once per row instead of per 8 pixels.
+pub struct ShadowRow {
+    k: f32,
+    w: [f32; 4],
+    c_left: [f32; 4],
+    c_right: [f32; 4],
+    uniform: bool,
+    empty: bool,
+}
+
+impl ShadowRow {
+    #[inline(always)]
+    pub fn new(py: f32, half: [f32; 2], r_left: f32, r_right: f32, blur: f32) -> ShadowRow {
+        let min_h = half[0].min(half[1]);
+        if min_h <= 0.0 {
+            return ShadowRow { k: 0.0, w: [0.0; 4], c_left: [0.0; 4], c_right: [0.0; 4], uniform: true, empty: true };
+        }
+        let s = (blur * 0.5).max(0.4);
+        let lo = (-3.0 * s).max(py - half[1]).min(py + half[1]);
+        let hi = (3.0 * s).max(py - half[1]).min(py + half[1]);
+        let step = (hi - lo) * 0.25;
+        if step <= 0.0 {
+            return ShadowRow { k: 0.0, w: [0.0; 4], c_left: [0.0; 4], c_right: [0.0; 4], uniform: true, empty: true };
+        }
+        let k = 0.70710678 / s;
+        let inv_2s2 = -0.5 / (s * s) * std::f32::consts::LOG2_E;
+        let scale = step * (0.39894228 / s) * 0.5;
+        let (rl, rr) = (r_left.min(min_h), r_right.min(min_h));
+        let uniform = rl == rr;
+        let (mut w, mut c_left, mut c_right) = ([0.0; 4], [0.0; 4], [0.0; 4]);
+        let mut y = lo + step * 0.5;
+        for j in 0..4 {
+            // Same exp2 polynomial as `shadow_cover` so pixels stay identical.
+            w[j] = F::new(y * y * inv_2s2).exp2().0[0] * scale;
+            let ay = (py - y).abs();
+            let dl = (half[1] - rl - ay).min(0.0);
+            c_left[j] = ((rl * rl - dl * dl).max(0.0).sqrt() + (half[0] - rl)) * k;
+            c_right[j] = if uniform {
+                c_left[j]
+            } else {
+                let dr = (half[1] - rr - ay).min(0.0);
+                ((rr * rr - dr * dr).max(0.0).sqrt() + (half[0] - rr)) * k
+            };
+            y += step;
+        }
+        ShadowRow { k, w, c_left, c_right, uniform, empty: false }
+    }
+
+    #[inline(always)]
+    pub fn at(&self, px_sh: F, px_shape: F) -> F {
+        if self.empty {
+            return F::new(0.0);
+        }
+        let pxk = px_sh * self.k;
+        let mut v = F::new(0.0);
+        if self.uniform {
+            for j in 0..4 {
+                let ck = F::new(self.c_left[j]);
+                v = v + (erf(pxk + ck) - erf(pxk - ck)) * self.w[j];
+            }
+        } else {
+            let right = px_shape.gt(0.0);
+            for j in 0..4 {
+                let ck = right.pick(F::new(self.c_right[j]), F::new(self.c_left[j]));
+                v = v + (erf(pxk + ck) - erf(pxk - ck)) * self.w[j];
+            }
+        }
+        v
+    }
+
+    #[inline(always)]
+    pub fn at_zero(&self) -> f32 {
+        if self.empty {
+            return 0.0;
+        }
+        let mut v = 0.0;
+        for j in 0..4 {
+            let c = self.c_left[j];
+            let a = c.abs();
+            let p = 1.0 + (0.278393 + (0.230389 + a * a * 0.078108) * a) * a;
+            let p = p * p;
+            let e = 1.0 - 1.0 / (p * p);
+            v += (e + e) * self.w[j];
+        }
+        v
+    }
+}
+
+/// Row-invariant smooth shadow: precomputes the quadrature and corner blending factors once per row.
+pub struct SmoothShadowRow {
+    soft: ShadowRow,
+    py: f32,
+    half: [f32; 2],
+    r_left: f32,
+    r_right: f32,
+    smoothing: f32,
+    sharp_left: f32,
+    sharp_right: f32,
+    k: f32,
+}
+
+impl SmoothShadowRow {
+    #[inline(always)]
+    pub fn new(py: f32, half: [f32; 2], r_left: f32, r_right: f32, smoothing: f32, blur: f32) -> SmoothShadowRow {
+        let s = (blur * 0.5).max(0.4);
+        let k = 0.70710678 / s;
+        if smoothing <= 0.0 {
+            return SmoothShadowRow {
+                soft: ShadowRow::new(py, half, r_left, r_right, blur), py, half, r_left, r_right, smoothing: 0.0, sharp_left: 0.0, sharp_right: 0.0, k,
+            };
+        }
+        let (rl, rr) = (r_left.max(0.0), r_right.max(0.0));
+        let sharp_left = (2.0 - 8.0 * s / rl.max(1e-3)).clamp(0.0, 1.0);
+        let sharp_right = (2.0 - 8.0 * s / rr.max(1e-3)).clamp(0.0, 1.0);
+        let min_h = half[0].min(half[1]);
+        let sk = (1.0 - (-0.5 / (1.0 + smoothing)).exp2()) * 3.4142136;
+        let round_l = (rl * (1.0 + 0.45 * smoothing)).min(min_h) * sk;
+        let round_r = (rr * (1.0 + 0.45 * smoothing)).min(min_h) * sk;
+        let soft = if sharp_left < 1.0 || sharp_right < 1.0 {
+            ShadowRow::new(py, half, round_l, round_r, blur)
+        } else {
+            ShadowRow { k: 0.0, w: [0.0; 4], c_left: [0.0; 4], c_right: [0.0; 4], uniform: true, empty: true }
+        };
+        SmoothShadowRow { soft, py, half, r_left: rl, r_right: rr, smoothing, sharp_left, sharp_right, k }
+    }
+
+    #[inline(always)]
+    pub fn is_empty(&self) -> bool {
+        self.soft.empty && self.sharp_left == 0.0 && self.sharp_right == 0.0
+    }
+
+    #[inline(always)]
+    pub fn is_soft(&self) -> bool {
+        self.sharp_left == 0.0 && self.sharp_right == 0.0 && self.soft.uniform
+    }
+
+    #[inline(always)]
+    pub fn at(&self, px_sh: F, px_shape: F) -> F {
+        if self.sharp_left == 0.0 && self.sharp_right == 0.0 {
+            return self.soft.at(px_sh, px_shape);
+        }
+        let (r, sharp) = if self.r_left == self.r_right {
+            (F::new(self.r_left), F::new(self.sharp_left))
+        } else {
+            let right = px_shape.gt(0.0);
+            (right.pick(F::new(self.r_right), F::new(self.r_left)), right.pick(F::new(self.sharp_right), F::new(self.sharp_left)))
+        };
+        let soft = if self.sharp_left < 1.0 || self.sharp_right < 1.0 { self.soft.at(px_sh, px_shape) } else { F::new(0.0) };
+        let d = smooth_distance(px_sh, F::new(self.py), self.half, r, self.smoothing);
+        soft.mix(F::new(0.5) - erf(d * self.k) * 0.5, sharp)
+    }
+
+    #[inline(always)]
+    pub fn at_zero(&self) -> f32 {
+        self.soft.at_zero()
+    }
+}
+
+#[inline(always)]
+pub fn spread_f(r: f32, by: f32) -> f32 {
+    if r > 0.0 { (r + by).max(0.0) } else { 0.0 }
+}
+
+dual! {
+    pub mod shadow_span_draw (row: &mut [u32], x0: i32, mid_x: f32, sh_dx: f32, sh: &SmoothShadowRow, color: [f32; 4], opacity: f32) {
+        if row.is_empty() || sh.is_empty() {
+            return;
+        }
+        let alpha = color[3] * opacity;
+        let (cr, cg, cb) = (color[0], color[1], color[2]);
+        eights!(row, x0, |p, x| {
+            let px = F::ramp(x as f32 + 0.5) - mid_x;
+            let a = sh.at(px - sh_dx, px) * alpha;
+            if a.gt(0.0).any() {
+                blend(p, [a * cr, a * cg, a * cb, a], a);
+            }
+        });
+    }
+}
+
+/// Dispatches a shadow-only span to the matching baseline or AVX2+FMA implementation.
+#[inline(always)]
+pub fn run_shadow_span<const WIDE: bool>(row: &mut [u32], x0: i32, mid_x: f32, sh_dx: f32, sh: &SmoothShadowRow, color: [f32; 4], opacity: f32) {
+    let _ = WIDE;
+    if row.is_empty() || sh.is_empty() {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if WIDE {
+        unsafe { shadow_span_draw::wide(row, x0, mid_x, sh_dx, sh, color, opacity) };
+        return;
+    }
+    shadow_span_draw::base(row, x0, mid_x, sh_dx, sh, color, opacity);
+}
+
+dual! {
+    mod inner_shadow_span_draw (row: &mut [u32], x0: i32, mid_x: f32, sh_dx: f32, sh: &SmoothShadowRow, color: [f32; 4], alpha: f32) {
+        if row.is_empty() {
+            return;
+        }
+        let (cr, cg, cb) = (color[0], color[1], color[2]);
+        eights!(row, x0, |p, x| {
+            let px = F::ramp(x as f32 + 0.5) - mid_x;
+            let a = (F::new(1.0) - sh.at(px - sh_dx, px)) * alpha;
+            if a.gt(0.0).any() {
+                blend(p, [a * cr, a * cg, a * cb, a], a);
+            }
+        });
+    }
+}
+
+#[inline(always)]
+fn run_inner_shadow_span<const WIDE: bool>(row: &mut [u32], x0: i32, mid_x: f32, sh_dx: f32, sh: &SmoothShadowRow, color: [f32; 4], alpha: f32) {
+    let _ = WIDE;
+    if row.is_empty() {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if WIDE {
+        unsafe { inner_shadow_span_draw::wide(row, x0, mid_x, sh_dx, sh, color, alpha) };
+        return;
+    }
+    inner_shadow_span_draw::base(row, x0, mid_x, sh_dx, sh, color, alpha);
+}
+
 #[inline(always)]
 pub fn shadow_cover(px: F, py: F, half: [f32; 2], corner: F, blur: f32) -> F {
     if half[0].min(half[1]) <= 0.0 {
@@ -365,6 +591,9 @@ pub struct ShapeOp {
     /// Has whole pixels as edges and is not scaled or turned: most of it can be filled in rows.
     exact: bool,
     shadow: bool,
+    /// Pre-unpacked plain fill and shadow colours.
+    fill_color: [f32; 4],
+    shadow_color: [f32; 4],
     /// How far corners reach along the top and the bottom edge: left, right.
     corners: [[f32; 2]; 2],
 }
@@ -385,7 +614,7 @@ impl ShapeOp {
         // With numbers beyond that the sums below would not come out whole.
         let whole = |v: f32| v == v.round() && v.abs() < 4e6;
         let flat = l.m == [1.0, 0.0, 0.0, 1.0];
-        let exact = flat && [x + l.t[0], y + l.t[1], w, h].into_iter().all(whole);
+        let exact = flat && w > 0.0 && h > 0.0 && [x + l.t[0], y + l.t[1], w, h].into_iter().all(whole);
         let e = if exact { 0.0 } else { 1.0 };
         let mut q = [x - e, y - e, x + w + e, y + h + e];
         if shadow {
@@ -395,7 +624,10 @@ impl ShapeOp {
         let reach = s.radii.map(|r| reach(r, s.smoothing, w.min(h)));
         let op = ShapeOp {
             s: *s, layer: *l, inv: [l.m[3] / det, -l.m[1] / det, -l.m[2] / det, l.m[0] / det], px: l.m[0].hypot(l.m[1]), half: [w / 2.0, h / 2.0],
-            mid: [x + w / 2.0, y + h / 2.0], ramp: Ramp::new(s.fill_kind, &s.colors, s.stops, s.geo, [w, h]), exact, shadow, corners: [[reach[0], reach[1]], [reach[3], reach[2]]],
+            mid: [x + w / 2.0, y + h / 2.0], ramp: Ramp::new(s.fill_kind, &s.colors, s.stops, s.geo, [w, h]), exact, shadow,
+            fill_color: if s.fill_kind == 0 || s.fill_kind == 4 { unpack(s.colors[0]) } else { [0.0; 4] },
+            shadow_color: if shadow { unpack(s.shadow_color) } else { [0.0; 4] },
+            corners: [[reach[0], reach[1]], [reach[3], reach[2]]],
         };
         let see_through = s.colors[..if s.fill_kind == 0 { 1 } else { 4 }].iter().any(|c| c >> 24 != 255);
         let mut hides = [0; 4];
@@ -408,9 +640,29 @@ impl ShapeOp {
         Some((op, on_screen(l, q), hides))
     }
 
+    #[inline(always)]
+    fn outer_shadow_row(&self, py: f32) -> SmoothShadowRow {
+        let s = &self.s;
+        let down = py > 0.0;
+        let rl = spread_f(if down { s.radii[3] } else { s.radii[0] }, s.shadow[3]);
+        let rr = spread_f(if down { s.radii[2] } else { s.radii[1] }, s.shadow[3]);
+        let h = [self.half[0] + s.shadow[3], self.half[1] + s.shadow[3]];
+        SmoothShadowRow::new(py - s.shadow[1], h, rl, rr, s.smoothing, s.shadow[2])
+    }
+
+    #[inline(always)]
+    fn inner_shadow_row(&self, py: f32) -> SmoothShadowRow {
+        let s = &self.s;
+        let down = py > 0.0;
+        let rl = (if down { s.radii[3] } else { s.radii[0] } - s.geo[3]).max(0.0);
+        let rr = (if down { s.radii[2] } else { s.radii[1] } - s.geo[3]).max(0.0);
+        let h = [(self.half[0] - s.geo[3]).max(0.0), (self.half[1] - s.geo[3]).max(0.0)];
+        SmoothShadowRow::new(py - s.geo[1], h, rl, rr, s.smoothing, s.geo[2])
+    }
+
     /// The whole shader for eight pixels from `x0` in row `y`.
     #[inline(always)]
-    fn shade(&self, p: &mut [u32; N], x0: i32, y: i32, clipped: bool) {
+    fn shade(&self, p: &mut [u32; N], x0: i32, y: i32, clipped: bool, row_sh: Option<&SmoothShadowRow>) {
         let s = &self.s;
         let l = &self.layer;
         let (fx, fy) = (F::ramp(x0 as f32 + 0.5), F::new(y as f32 + 0.5));
@@ -421,21 +673,37 @@ impl ShapeOp {
         let c = (F::new(0.5) - d).clamp(0.0, 1.0);
         let zero = F::new(0.0);
         let mut o = [zero; 4];
-        if self.shadow && c.lt(F::new(1.0)).any() {
-            let k = unpack(s.shadow_color);
-            let h = [self.half[0] + s.shadow[3], self.half[1] + s.shadow[3]];
-            let a = shadow_smooth(px - s.shadow[0], py - s.shadow[1], h, spread(corner(px, py, s.radii), s.shadow[3]), s.smoothing, s.shadow[2]) * k[3];
+        if self.shadow && s.fill_kind != 4 && c.lt(F::new(1.0)).any() {
+            let k = self.shadow_color;
+            let a = match row_sh {
+                Some(sh) => sh.at(px - s.shadow[0], px) * k[3],
+                None => {
+                    let h = [self.half[0] + s.shadow[3], self.half[1] + s.shadow[3]];
+                    shadow_smooth(px - s.shadow[0], py - s.shadow[1], h, spread(corner(px, py, s.radii), s.shadow[3]), s.smoothing, s.shadow[2]) * k[3]
+                }
+            };
             o = [a * k[0], a * k[1], a * k[2], a];
         }
         if s.fill_kind == 4 {
             // An inner shadow: what a box with a hole, moved and blurred, would let through.
-            let h = [(self.half[0] - s.geo[3]).max(0.0), (self.half[1] - s.geo[3]).max(0.0)];
-            let hole = shadow_smooth(px - s.geo[0], py - s.geo[1], h, (corner(px, py, s.radii) - s.geo[3]).max(zero), s.smoothing, s.geo[2]);
-            let k = unpack(s.colors[0]);
-            let a = (F::new(1.0) - hole) * c * k[3];
-            o = [a * k[0], a * k[1], a * k[2], a];
+            if c.gt(0.0).any() {
+                let hole = match row_sh {
+                    Some(sh) => sh.at(px - s.geo[0], px),
+                    None => {
+                        let h = [(self.half[0] - s.geo[3]).max(0.0), (self.half[1] - s.geo[3]).max(0.0)];
+                        shadow_smooth(px - s.geo[0], py - s.geo[1], h, (corner(px, py, s.radii) - s.geo[3]).max(zero), s.smoothing, s.geo[2])
+                    }
+                };
+                let k = self.fill_color;
+                let a = (F::new(1.0) - hole) * c * k[3];
+                o = [a * k[0], a * k[1], a * k[2], a];
+            }
         } else if c.gt(0.0).any() {
-            let f = if s.fill_kind == 0 { unpack(s.colors[0]).map(F::new) } else { self.ramp.at(x - s.rect[0], y - s.rect[1], fx, fy) };
+            let f = if s.fill_kind == 0 {
+                [F::new(self.fill_color[0]), F::new(self.fill_color[1]), F::new(self.fill_color[2]), F::new(self.fill_color[3])]
+            } else {
+                self.ramp.at(x - s.rect[0], y - s.rect[1], fx, fy)
+            };
             let mut f = [f[0] * f[3], f[1] * f[3], f[2] * f[3], f[3]];
             if s.border_width > 0.0 {
                 let b = (d + s.border_width * self.px + 0.5).clamp(0.0, 1.0);
@@ -471,40 +739,101 @@ impl ShapeOp {
     fn draw_inner<const WIDE: bool>(&self, to: &Surface, a: Area) {
         let clipped = clips(&self.layer.clip, a);
         let s = &self.s;
-        let shade = |row: &mut [u32], x0: i32, y: i32, clipped: bool| {
+        let l = &self.layer;
+        let shade = |row: &mut [u32], x0: i32, y: i32, clipped: bool, row_sh: Option<&SmoothShadowRow>| {
             let _ = WIDE;
             if row.is_empty() {
                 return;
             }
             #[cfg(target_arch = "x86_64")]
             if WIDE {
-                unsafe { shade_span::wide(self, row, x0, y, clipped) };
+                unsafe { shade_span::wide(self, row, x0, y, clipped, row_sh) };
                 return;
             }
-            shade_span::base(self, row, x0, y, clipped);
+            shade_span::base(self, row, x0, y, clipped, row_sh);
         };
-        if !self.exact || clipped || s.fill_kind > 1 {
-            let hole = if s.fill_kind == 4 { self.unshaded() } else { [0; 4] };
-            for y in a[1]..a[3] {
-                if y >= hole[1] && y < hole[3] {
-                    shade(to.row(a[0], hole[0].clamp(a[0], a[2]), y), a[0], y, clipped);
-                    let x = hole[2].clamp(a[0], a[2]);
-                    shade(to.row(x, a[2], y), x, y, clipped);
-                    continue;
+        if s.fill_kind == 4 && self.exact && !clipped {
+            let [x, y, w, h] = [s.rect[0] + l.t[0], s.rect[1] + l.t[1], s.rect[2], s.rect[3]];
+            let (left, right, top, bottom) = (x as i32, (x + w) as i32, y as i32, (y + h) as i32);
+            let (y0, y1) = (a[1].max(top), a[3].min(bottom));
+            let (start, end) = (a[0].max(left), a[2].min(right));
+            if start >= end {
+                return;
+            }
+            let hole = self.unshaded();
+            let mid_x = x + self.half[0];
+            let k = self.fill_color;
+            let alpha = k[3] * l.opacity;
+            let (hx, hy) = ((self.half[0] - s.geo[3]).max(0.0), (self.half[1] - s.geo[3]).max(0.0));
+            let max_r = (s.radii.iter().fold(0.0f32, |a, r| a.max(*r)) - s.geo[3]).max(0.0) * (1.0 + 0.45 * s.smoothing);
+            let reach = hx - max_r.min(hx.min(hy)) - 3.6 * (s.geo[2] * 0.5).max(0.4);
+            let (flat_lo, flat_hi) = if reach > 0.0 { ((mid_x + s.geo[0] - reach).ceil() as i32, (mid_x + s.geo[0] + reach).floor() as i32) } else { (end, end) };
+            for row in y0..y1 {
+                let py = row as f32 + 0.5 - (y + self.half[1]);
+                let sh_row = self.inner_shadow_row(py);
+                let (down, up) = (row as f32 + 0.5 - y, (y + h) - (row as f32 + 0.5));
+                let mut inset = [0.0f32; 2];
+                for (dist, c) in [(down, self.corners[0]), (up, self.corners[1])] {
+                    if dist < c[0].max(c[1]) {
+                        inset = [inset[0].max(c[0]), inset[1].max(c[1])];
+                    }
                 }
-                shade(to.row(a[0], a[2], y), a[0], y, clipped);
+                // Outside [in_from, in_to] the box's rounded corners clip the inner shadow; inside, c == 1.
+                let (in_from, in_to) = ((left + inset[0].ceil() as i32).clamp(start, end), (right - inset[1].ceil() as i32).clamp(start, end));
+                let (in_from, in_to) = if in_from < in_to { (in_from, in_to) } else { (end, end) };
+                shade(to.row(start, in_from, row), start, row, false, Some(&sh_row));
+                if row >= hole[1] && row < hole[3] {
+                    let hl = hole[0].clamp(in_from, in_to);
+                    let hr = hole[2].clamp(in_from, in_to);
+                    run_inner_shadow_span::<WIDE>(to.row(in_from, hl, row), in_from, mid_x, s.geo[0], &sh_row, k, alpha);
+                    run_inner_shadow_span::<WIDE>(to.row(hr, in_to, row), hr, mid_x, s.geo[0], &sh_row, k, alpha);
+                } else if flat_lo < flat_hi && sh_row.is_soft() {
+                    let (fl, fh) = (flat_lo.clamp(in_from, in_to), flat_hi.clamp(in_from, in_to));
+                    let (fl, fh) = if fl < fh { (fl, fh) } else { (in_to, in_to) };
+                    run_inner_shadow_span::<WIDE>(to.row(in_from, fl, row), in_from, mid_x, s.geo[0], &sh_row, k, alpha);
+                    if fl < fh {
+                        let v = (1.0 - sh_row.at_zero()) * alpha;
+                        flat_span(to.row(fl, fh, row), [k[0] * v, k[1] * v, k[2] * v, v]);
+                    }
+                    run_inner_shadow_span::<WIDE>(to.row(fh, in_to, row), fh, mid_x, s.geo[0], &sh_row, k, alpha);
+                } else {
+                    run_inner_shadow_span::<WIDE>(to.row(in_from, in_to, row), in_from, mid_x, s.geo[0], &sh_row, k, alpha);
+                }
+                shade(to.row(in_to, end, row), in_to, row, false, Some(&sh_row));
             }
             return;
         }
-        let l = &self.layer;
+        if !self.exact || clipped || s.fill_kind > 1 {
+            let hole = if s.fill_kind == 4 { self.unshaded() } else { [0; 4] };
+            let flat_m = l.m == [1.0, 0.0, 0.0, 1.0];
+            for y in a[1]..a[3] {
+                let row_sh = if flat_m && s.fill_kind == 4 {
+                    Some(self.inner_shadow_row(y as f32 + 0.5 - l.t[1] - self.mid[1]))
+                } else if flat_m && self.shadow {
+                    Some(self.outer_shadow_row(y as f32 + 0.5 - l.t[1] - self.mid[1]))
+                } else {
+                    None
+                };
+                if y >= hole[1] && y < hole[3] {
+                    shade(to.row(a[0], hole[0].clamp(a[0], a[2]), y), a[0], y, clipped, row_sh.as_ref());
+                    let x = hole[2].clamp(a[0], a[2]);
+                    shade(to.row(x, a[2], y), x, y, clipped, row_sh.as_ref());
+                    continue;
+                }
+                shade(to.row(a[0], a[2], y), a[0], y, clipped, row_sh.as_ref());
+            }
+            return;
+        }
         let [x, y, w, h] = [s.rect[0] + l.t[0], s.rect[1] + l.t[1], s.rect[2], s.rect[3]];
         let (left, right, top, bottom) = (x as i32, (x + w) as i32, y as i32, (y + h) as i32);
+        let mid_x = x + self.half[0];
         for row in a[1]..a[3] {
             // Between `from` and `to_` only the fill can change from pixel to pixel.
             let (mut start, mut end) = (a[0], a[2]);
             let (from, to_);
             let mut color = [0.0; 4];
             let mut gradient = None;
+            let row_sh = self.shadow.then(|| self.outer_shadow_row(row as f32 + 0.5 - (y + self.half[1])));
             if row >= top && row < bottom {
                 let (down, up) = (row as f32 + 0.5 - y, (y + h) - (row as f32 + 0.5));
                 let mut inset = [0.0f32; 2];
@@ -527,7 +856,7 @@ impl ShapeOp {
                     edge = [c[0] * a, c[1] * a, c[2] * a, a];
                 }
                 if s.fill_kind == 0 {
-                    let f = unpack(s.colors[0]);
+                    let f = self.fill_color;
                     let under = f[3] * (1.0 - edge[3]);
                     color = [edge[0] + f[0] * under, edge[1] + f[1] * under, edge[2] + f[2] * under, edge[3] + under];
                 } else {
@@ -535,14 +864,22 @@ impl ShapeOp {
                 }
             } else {
                 // Only the shadow reaches here; away from its ends it is the same all along the row.
+                let Some(sh) = &row_sh else { continue };
+                if sh.is_empty() {
+                    continue;
+                }
                 let (hx, hy) = (self.half[0] + s.shadow[3], self.half[1] + s.shadow[3]);
-                let round = spread(F::new(s.radii.iter().fold(0.0f32, |a, r| a.max(*r))), s.shadow[3]).0[0] * (1.0 + 0.45 * s.smoothing);
+                let round = spread_f(s.radii.iter().fold(0.0f32, |a, r| a.max(*r)), s.shadow[3]) * (1.0 + 0.45 * s.smoothing);
                 let reach = hx - round.min(hx.min(hy)) - 3.6 * (s.shadow[2] * 0.5).max(0.4);
-                let mid = x + w / 2.0 + s.shadow[0];
+                let mid = mid_x + s.shadow[0];
                 (from, to_) = ((mid - reach).ceil() as i32, (mid + reach).floor() as i32);
                 if from < to_ {
-                    let k = unpack(s.shadow_color);
-                    let v = shadow_cover(F::new(0.0), F::new(row as f32 + 0.5 - (y + h / 2.0) - s.shadow[1]), [hx, hy], F::new(round), s.shadow[2]).0[0] * k[3];
+                    let k = self.shadow_color;
+                    let v = if sh.is_soft() {
+                        sh.at_zero() * k[3]
+                    } else {
+                        shadow_cover(F::new(0.0), F::new(row as f32 + 0.5 - (y + h / 2.0) - s.shadow[1]), [hx, hy], F::new(round), s.shadow[2]).0[0] * k[3]
+                    };
                     color = [k[0] * v, k[1] * v, k[2] * v, v];
                 }
             }
@@ -550,13 +887,28 @@ impl ShapeOp {
                 continue;
             }
             let (from, to_) = if from < to_ { (from.clamp(start, end), to_.clamp(start, end)) } else { (end, end) };
-            shade(to.row(start, from, row), start, row, false);
-            let color = color.map(|v| v * l.opacity);
-            match gradient {
-                None => flat_span(to.row(from, to_, row), color),
-                Some(edge) => self.gradient_span(to.row(from, to_, row), from, row, edge),
+            if row < top || row >= bottom {
+                // Strictly above or below the box: shape coverage is 0 everywhere on this row.
+                let sh = row_sh.as_ref().unwrap();
+                run_shadow_span::<WIDE>(to.row(start, from, row), start, mid_x, s.shadow[0], sh, self.shadow_color, l.opacity);
+                flat_span(to.row(from, to_, row), color.map(|v| v * l.opacity));
+                run_shadow_span::<WIDE>(to.row(to_, end, row), to_, mid_x, s.shadow[0], sh, self.shadow_color, l.opacity);
+            } else {
+                let (bl, br) = (left.clamp(start, from), right.clamp(to_, end));
+                if let Some(sh) = &row_sh {
+                    run_shadow_span::<WIDE>(to.row(start, bl, row), start, mid_x, s.shadow[0], sh, self.shadow_color, l.opacity);
+                }
+                shade(to.row(bl, from, row), bl, row, false, row_sh.as_ref());
+                let color = color.map(|v| v * l.opacity);
+                match gradient {
+                    None => flat_span(to.row(from, to_, row), color),
+                    Some(edge) => self.gradient_span(to.row(from, to_, row), from, row, edge),
+                }
+                shade(to.row(to_, br, row), to_, row, false, row_sh.as_ref());
+                if let Some(sh) = &row_sh {
+                    run_shadow_span::<WIDE>(to.row(br, end, row), br, mid_x, s.shadow[0], sh, self.shadow_color, l.opacity);
+                }
             }
-            shade(to.row(to_, end, row), to_, row, false);
         }
     }
 
@@ -668,8 +1020,8 @@ fn over(p: &mut u32, c: [f32; 4], cover: [f32; 4]) {
 }
 
 dual! {
-    mod shade_span (op: &ShapeOp, row: &mut [u32], x0: i32, y: i32, clipped: bool) {
-        eights!(row, x0, |p, x| op.shade(p, x, y, clipped));
+    mod shade_span (op: &ShapeOp, row: &mut [u32], x0: i32, y: i32, clipped: bool, row_sh: Option<&SmoothShadowRow>) {
+        eights!(row, x0, |p, x| op.shade(p, x, y, clipped, row_sh));
     }
 }
 
@@ -909,6 +1261,34 @@ dual! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shadow_row_matches_shadow_smooth() {
+        let half = [60.0, 40.0];
+        for smoothing in [0.0f32, 0.6, 1.0] {
+            for blur in [0.0f32, 4.0, 18.0, 36.0] {
+                for (rl, rr) in [(0.0f32, 0.0), (16.0, 16.0), (4.0, 24.0)] {
+                    for py in [-70.0f32, -40.5, -12.5, 0.5, 35.5, 65.0] {
+                        let row = SmoothShadowRow::new(py, half, rl, rr, smoothing, blur);
+                        for x0 in [-90, -56, -16, -4, 12, 52] {
+                            let px = F::ramp(x0 as f32 + 0.5);
+                            let r = px.gt(0.0).pick(F::new(rr), F::new(rl));
+                            let want = shadow_smooth(px, F::new(py), half, r, smoothing, blur);
+                            let got = row.at(px, px);
+                            for i in 0..N {
+                                assert!((got.0[i] - want.0[i]).abs() < 1e-5, "s={smoothing} b={blur} r=({rl},{rr}) py={py} x={}: {} vs {}", x0 + i as i32, got.0[i], want.0[i]);
+                            }
+                        }
+                        if row.is_soft() {
+                            let z = row.at_zero();
+                            let want = shadow_smooth(F::new(0.0), F::new(py), half, F::new(rl), smoothing, blur).0[0];
+                            assert!((z - want).abs() < 1e-5, "zero s={smoothing} b={blur} r={rl} py={py}: {z} vs {want}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn vectorized_glyph_matches_scalar_formula() {
