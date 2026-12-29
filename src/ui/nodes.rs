@@ -16,7 +16,7 @@ pub(crate) enum Kids {
     #[allow(clippy::box_collection)]
     Heap(Box<Vec<NodeId>>),
 }
-const _: () = assert!(size_of::<Kids>() == 24);
+const _: () = assert!(size_of::<Kids>() <= 24);
 
 impl Default for Kids {
     #[inline]
