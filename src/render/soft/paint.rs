@@ -701,6 +701,51 @@ fn glyph_put(p: &mut u32, flags: u32, c: [f32; 4], light: [f32; 3], t: [f32; 4],
 }
 
 #[inline(always)]
+fn lift_lanes(m: F, light: f32, ca: f32) -> F {
+    if light != 0.0 {
+        (m + m * (F::new(1.0) - m) * (F::new(0.55) - m * 0.36) * light) * ca
+    } else {
+        m * ca
+    }
+}
+
+#[inline(always)]
+fn blend_gray_pixel(p: &mut u32, t: u32, c255: [f32; 3], l0: f32, ca: f32) {
+    let m = ((t & 255) + (t >> 8 & 255) + (t >> 16 & 255)) as i32 as f32 * (1.0 / 765.0);
+    let a = if l0 != 0.0 { (m + m * (1.0 - m) * l0 * (0.55 - 0.36 * m)) * ca } else { m * ca };
+    let keep = 1.0 - a;
+    let px = *p;
+    let r = unsafe { (a * c255[0] + (px >> 16 & 255) as i32 as f32 * keep + 0.5).to_int_unchecked::<i32>() } as u32;
+    let g = unsafe { (a * c255[1] + (px >> 8 & 255) as i32 as f32 * keep + 0.5).to_int_unchecked::<i32>() } as u32;
+    let b = unsafe { (a * c255[2] + (px & 255) as i32 as f32 * keep + 0.5).to_int_unchecked::<i32>() } as u32;
+    let al = unsafe { (a * 255.0 + (px >> 24) as i32 as f32 * keep + 0.5).to_int_unchecked::<i32>() } as u32;
+    *p = al << 24 | r << 16 | g << 8 | b;
+}
+
+#[inline(always)]
+fn blend_lcd_pixel(p: &mut u32, t: u32, c255: [f32; 3], light: [f32; 3], ca: f32, lift: bool) {
+    let m0 = (t & 255) as i32 as f32 * (1.0 / 255.0);
+    let m1 = (t >> 8 & 255) as i32 as f32 * (1.0 / 255.0);
+    let m2 = (t >> 16 & 255) as i32 as f32 * (1.0 / 255.0);
+    let (m0, m1, m2) = if lift {
+        (
+            (m0 + m0 * (1.0 - m0) * light[0] * (0.55 - 0.36 * m0)) * ca,
+            (m1 + m1 * (1.0 - m1) * light[1] * (0.55 - 0.36 * m1)) * ca,
+            (m2 + m2 * (1.0 - m2) * light[2] * (0.55 - 0.36 * m2)) * ca,
+        )
+    } else {
+        (m0 * ca, m1 * ca, m2 * ca)
+    };
+    let a = m0.max(m1).max(m2);
+    let px = *p;
+    let r = unsafe { (m0 * c255[0] + (px >> 16 & 255) as i32 as f32 * (1.0 - m0) + 0.5).to_int_unchecked::<i32>() } as u32;
+    let g = unsafe { (m1 * c255[1] + (px >> 8 & 255) as i32 as f32 * (1.0 - m1) + 0.5).to_int_unchecked::<i32>() } as u32;
+    let b = unsafe { (m2 * c255[2] + (px & 255) as i32 as f32 * (1.0 - m2) + 0.5).to_int_unchecked::<i32>() } as u32;
+    let al = unsafe { (a * 255.0 + (px >> 24) as i32 as f32 * (1.0 - a) + 0.5).to_int_unchecked::<i32>() } as u32;
+    *p = al << 24 | r << 16 | g << 8 | b;
+}
+
+#[inline(always)]
 fn draw_glyph_inner(g: &Glyph, l: &LayerData, atlas: &Atlas, to: &Surface, a: Area) {
     let size = ATLAS_SIZE as usize;
     let (u, v) = ((g.atlas[0] & 0xFFFF) as i32, (g.atlas[0] >> 16) as i32);
@@ -718,6 +763,82 @@ fn draw_glyph_inner(g: &Glyph, l: &LayerData, atlas: &Atlas, to: &Surface, a: Ar
     };
     if whole {
         let (gx, gy) = (at[0] as i32, at[1] as i32);
+        if !clipped && g.flags != 1 {
+            let ca = c[3] * k;
+            let c255 = [c[0] * 255.0, c[1] * 255.0, c[2] * 255.0];
+            let one = F::new(1.0);
+            if !lcd {
+                let l0 = light[0];
+                for y in a[1]..a[3] {
+                    let from = (v + y - gy) as usize * size + (u + a[0] - gx) as usize;
+                    let row = to.row(a[0], a[2], y);
+                    let texels = &atlas.px[from..from + row.len()];
+                    let (dst_chunks, dst_rest) = row.as_chunks_mut::<N>();
+                    let (src_chunks, src_rest) = texels.as_chunks::<N>();
+                    for (p, t) in dst_chunks.iter_mut().zip(src_chunks) {
+                        if (t[0] | t[1] | t[2] | t[3] | t[4] | t[5] | t[6] | t[7]) == 0 {
+                            continue;
+                        }
+                        let mut mv = [0.0; N];
+                        for i in 0..N {
+                            let x = t[i];
+                            mv[i] = ((x & 255) + (x >> 8 & 255) + (x >> 16 & 255)) as i32 as f32;
+                        }
+                        let m = F(mv) * (1.0 / 765.0);
+                        let al = lift_lanes(m, l0, ca);
+                        let d = load(p);
+                        let keep = one - al;
+                        store(p, [al * c255[0] + d[0] * keep, al * c255[1] + d[1] * keep, al * c255[2] + d[2] * keep, al * 255.0 + d[3] * keep]);
+                    }
+                    for (p, &t) in dst_rest.iter_mut().zip(src_rest) {
+                        if t != 0 {
+                            blend_gray_pixel(p, t, c255, l0, ca);
+                        }
+                    }
+                }
+            } else {
+                let lift = g.flags != 2;
+                for y in a[1]..a[3] {
+                    let from = (v + y - gy) as usize * size + (u + a[0] - gx) as usize;
+                    let row = to.row(a[0], a[2], y);
+                    let texels = &atlas.px[from..from + row.len()];
+                    let (dst_chunks, dst_rest) = row.as_chunks_mut::<N>();
+                    let (src_chunks, src_rest) = texels.as_chunks::<N>();
+                    for (p, t) in dst_chunks.iter_mut().zip(src_chunks) {
+                        if (t[0] | t[1] | t[2] | t[3] | t[4] | t[5] | t[6] | t[7]) == 0 {
+                            continue;
+                        }
+                        let (mut r0, mut g0, mut b0) = ([0.0; N], [0.0; N], [0.0; N]);
+                        for i in 0..N {
+                            let x = t[i];
+                            r0[i] = (x & 255) as i32 as f32;
+                            g0[i] = (x >> 8 & 255) as i32 as f32;
+                            b0[i] = (x >> 16 & 255) as i32 as f32;
+                        }
+                        let (m0, m1, m2) = (F(r0) * (1.0 / 255.0), F(g0) * (1.0 / 255.0), F(b0) * (1.0 / 255.0));
+                        let (m0, m1, m2) = if lift {
+                            (lift_lanes(m0, light[0], ca), lift_lanes(m1, light[1], ca), lift_lanes(m2, light[2], ca))
+                        } else {
+                            (m0 * ca, m1 * ca, m2 * ca)
+                        };
+                        let al = m0.max(m1).max(m2);
+                        let d = load(p);
+                        store(p, [
+                            m0 * c255[0] + d[0] * (one - m0),
+                            m1 * c255[1] + d[1] * (one - m1),
+                            m2 * c255[2] + d[2] * (one - m2),
+                            al * 255.0 + d[3] * (one - al),
+                        ]);
+                    }
+                    for (p, &t) in dst_rest.iter_mut().zip(src_rest) {
+                        if t != 0 {
+                            blend_lcd_pixel(p, t, c255, light, ca, lift);
+                        }
+                    }
+                }
+            }
+            return;
+        }
         for y in a[1]..a[3] {
             let from = (v + y - gy) as usize * size + (u + a[0] - gx) as usize;
             let row = to.row(a[0], a[2], y);
@@ -742,11 +863,14 @@ fn draw_glyph_inner(g: &Glyph, l: &LayerData, atlas: &Atlas, to: &Surface, a: Ar
     if det.abs() < 1e-12 {
         return;
     }
+    let inv_det = 1.0 / det;
+    let (m00, m01, m10, m11) = (l.m[3] * inv_det, -l.m[2] * inv_det, -l.m[1] * inv_det, l.m[0] * inv_det);
     let (w, h) = ((g.atlas[1] & 0xFFFF) as f32, (g.atlas[1] >> 16) as f32);
     for y in a[1]..a[3] {
+        let sy = y as f32 + 0.5 - l.t[1];
         for (i, p) in to.row(a[0], a[2], y).iter_mut().enumerate() {
-            let (sx, sy) = ((a[0] + i as i32) as f32 + 0.5 - l.t[0], y as f32 + 0.5 - l.t[1]);
-            let (gx, gy) = ((sx * l.m[3] - sy * l.m[2]) / det - g.pos[0], (sy * l.m[0] - sx * l.m[1]) / det - g.pos[1]);
+            let sx = (a[0] + i as i32) as f32 + 0.5 - l.t[0];
+            let (gx, gy) = (sx * m00 + sy * m01 - g.pos[0], sx * m10 + sy * m11 - g.pos[1]);
             if gx < 0.0 || gy < 0.0 || gx >= w || gy >= h {
                 continue;
             }
@@ -779,5 +903,69 @@ fn draw_glyph_inner(g: &Glyph, l: &LayerData, atlas: &Atlas, to: &Surface, a: Ar
 dual! {
     pub mod glyph_draw (g: &Glyph, l: &LayerData, atlas: &Atlas, to: &Surface, a: Area) {
         draw_glyph_inner(g, l, atlas, to, a);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vectorized_glyph_matches_scalar_formula() {
+        let mut atlas = Atlas { px: vec![0; (ATLAS_SIZE * ATLAS_SIZE) as usize] };
+        let (w, h) = (19i32, 7i32);
+        for y in 0..h {
+            for x in 0..w {
+                let v = if (x + y) % 5 == 0 { 0 } else { ((x * 37 + y * 53) & 255) as u32 | (((x * 19 + y * 71) & 255) as u32) << 8 | (((x * 11 + y * 97) & 255) as u32) << 16 | 0xFF00_0000 };
+                atlas.px[y as usize * ATLAS_SIZE as usize + x as usize] = v;
+            }
+        }
+        for lcd in [0.0f32, 1.0] {
+            for flags in [0u32, 2] {
+                for color in [0xFF_F3F4F6u32, 0xFF_111111, 0x99_FF8F6E] {
+                    let g = Glyph { pos: [0.0, 0.0], atlas: [0, w as u32 | (h as u32) << 16], color, flags };
+                    let l = LayerData { m: [1.0, 0.0, 0.0, 1.0], t: [0.0, 0.0], opacity: 0.85, lcd, clip: Clip::NONE };
+                    let mut got = vec![0xFF_203040u32; (w * h) as usize];
+                    let mut want = got.clone();
+                    let surf = Surface { px: got.as_mut_ptr(), stride: w as usize, x: 0, y: 0 };
+                    #[cfg(target_arch = "x86_64")]
+                    let wide = std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma");
+                    #[cfg(not(target_arch = "x86_64"))]
+                    let wide = false;
+                    if wide {
+                        #[cfg(target_arch = "x86_64")]
+                        unsafe {
+                            glyph_draw::wide(&g, &l, &atlas, &surf, [0, 0, w, h]);
+                        }
+                    } else {
+                        glyph_draw::base(&g, &l, &atlas, &surf, [0, 0, w, h]);
+                    }
+                    let c = unpack(color);
+                    let light = match flags {
+                        2 => [0.0; 3],
+                        _ if lcd > 0.5 => [c[0], c[1], c[2]],
+                        _ => [c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114; 3],
+                    };
+                    for y in 0..h {
+                        for x in 0..w {
+                            let t = atlas.px[y as usize * ATLAS_SIZE as usize + x as usize];
+                            if t == 0 {
+                                continue;
+                            }
+                            let b = [t & 255, t >> 8 & 255, t >> 16 & 255];
+                            let m = if lcd > 0.5 { b.map(|v| v as f32 / 255.0) } else { [(b[0] + b[1] + b[2]) as f32 / 765.0; 3] };
+                            glyph_put(&mut want[(y * w + x) as usize], flags, c, light, [0.0; 4], m, l.opacity);
+                        }
+                    }
+                    for i in 0..got.len() {
+                        for shift in [0, 8, 16, 24] {
+                            let a = (got[i] >> shift & 255) as u8;
+                            let b = (want[i] >> shift & 255) as u8;
+                            assert!(a.abs_diff(b) <= 1, "lcd={lcd} flags={flags} px={i} shift={shift}: {a} vs {b}");
+                        }
+                    }
+                }
+            }
+        }
     }
 }
