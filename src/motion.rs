@@ -34,8 +34,8 @@ pub struct Motion {
 impl Motion {
     /// No difference at all.
     pub const NONE: Motion = Motion { x: 0.0, y: 0.0, scale: 1.0, rotate: 0.0, opacity: 1.0, spring: Spring::SNAPPY, delay: 0.0, swift: false };
-    /// Invisible.
-    pub const FADE: Motion = Motion { opacity: 0.0, ..Motion::NONE };
+    /// Invisible. What comes in with it starts at full speed, so that something of it is to be seen at once.
+    pub const FADE: Motion = Motion { opacity: 0.0, swift: true, ..Motion::NONE };
     /// A short fade for pages and whatever else a click brings up: it can be read in the first picture.
     pub const APPEAR: Motion = Motion { opacity: 0.3, spring: Spring { response: 0.12, damping: 1.0 }, swift: true, ..Motion::NONE };
     /// This far from its place, to the right and down.
