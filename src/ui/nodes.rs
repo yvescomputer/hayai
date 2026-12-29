@@ -3,10 +3,208 @@
 //! such a handle asks for or changes is `gone`, an element nobody sees, and never the one that has the slot now.
 
 use super::{NONE, Node, NodeId};
-use std::ops::{Index, IndexMut};
+use std::ops::{Deref, DerefMut, Index, IndexMut};
 
 const BITS: u32 = 24;
 const MOST: usize = (1 << BITS) - 1;
+
+/// Up to four children stored inline in the node; spills to the heap only for larger containers.
+#[derive(Clone)]
+pub(crate) enum Kids {
+    Inline { len: u8, items: [NodeId; 4] },
+    // Boxed so `Kids` stays 24 bytes, the same size as `Vec<NodeId>`.
+    #[allow(clippy::box_collection)]
+    Heap(Box<Vec<NodeId>>),
+}
+const _: () = assert!(size_of::<Kids>() <= 24);
+
+impl Default for Kids {
+    #[inline]
+    fn default() -> Self {
+        Kids::Inline { len: 0, items: [0; 4] }
+    }
+}
+impl Deref for Kids {
+    type Target = [NodeId];
+    #[inline]
+    fn deref(&self) -> &[NodeId] {
+        match self {
+            Kids::Inline { len, items } => &items[..*len as usize],
+            Kids::Heap(v) => v,
+        }
+    }
+}
+impl DerefMut for Kids {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut [NodeId] {
+        match self {
+            Kids::Inline { len, items } => &mut items[..*len as usize],
+            Kids::Heap(v) => v,
+        }
+    }
+}
+impl Kids {
+    #[inline]
+    pub fn len(&self) -> usize {
+        match self {
+            Kids::Inline { len, .. } => *len as usize,
+            Kids::Heap(v) => v.len(),
+        }
+    }
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    #[inline]
+    pub fn push(&mut self, id: NodeId) {
+        match self {
+            Kids::Inline { len, items } if (*len as usize) < 4 => {
+                items[*len as usize] = id;
+                *len += 1;
+            }
+            Kids::Heap(v) => v.push(id),
+            Kids::Inline { len, items } => {
+                let mut v = Vec::with_capacity(8);
+                v.extend_from_slice(&items[..*len as usize]);
+                v.push(id);
+                *self = Kids::Heap(Box::new(v));
+            }
+        }
+    }
+    #[inline]
+    pub fn reserve(&mut self, additional: usize) {
+        match self {
+            Kids::Inline { len, items } if *len as usize + additional > 4 => {
+                let mut v = Vec::with_capacity(*len as usize + additional);
+                v.extend_from_slice(&items[..*len as usize]);
+                *self = Kids::Heap(Box::new(v));
+            }
+            Kids::Heap(v) => v.reserve(additional),
+            Kids::Inline { .. } => {}
+        }
+    }
+    pub fn insert(&mut self, index: usize, id: NodeId) {
+        match self {
+            Kids::Inline { len, items } if (*len as usize) < 4 => {
+                let n = *len as usize;
+                items.copy_within(index..n, index + 1);
+                items[index] = id;
+                *len += 1;
+            }
+            Kids::Heap(v) => v.insert(index, id),
+            Kids::Inline { len, items } => {
+                let mut v = Vec::with_capacity(8);
+                v.extend_from_slice(&items[..*len as usize]);
+                v.insert(index, id);
+                *self = Kids::Heap(Box::new(v));
+            }
+        }
+    }
+    pub fn retain(&mut self, mut f: impl FnMut(&NodeId) -> bool) {
+        match self {
+            Kids::Inline { len, items } => {
+                let mut w = 0;
+                for r in 0..*len as usize {
+                    if f(&items[r]) {
+                        items[w] = items[r];
+                        w += 1;
+                    }
+                }
+                *len = w as u8;
+            }
+            Kids::Heap(v) => v.retain(f),
+        }
+    }
+    #[inline]
+    pub fn clear(&mut self) {
+        match self {
+            Kids::Inline { len, .. } => *len = 0,
+            Kids::Heap(v) => v.clear(),
+        }
+    }
+    pub fn splice(&mut self, range: std::ops::Range<usize>, replace: impl IntoIterator<Item = NodeId>) {
+        match self {
+            Kids::Heap(v) => {
+                v.splice(range, replace);
+            }
+            Kids::Inline { len, items } => {
+                let mut v = Vec::with_capacity(*len as usize);
+                v.extend_from_slice(&items[..*len as usize]);
+                v.splice(range, replace);
+                *self = Kids::from(v);
+            }
+        }
+    }
+    #[inline]
+    pub fn drain_into(&mut self, out: &mut Vec<NodeId>) {
+        match self {
+            Kids::Inline { len, items } => {
+                out.extend_from_slice(&items[..*len as usize]);
+                *len = 0;
+            }
+            Kids::Heap(v) => out.append(v),
+        }
+    }
+}
+impl From<Vec<NodeId>> for Kids {
+    fn from(v: Vec<NodeId>) -> Self {
+        if v.len() <= 4 {
+            let mut items = [0; 4];
+            items[..v.len()].copy_from_slice(&v);
+            Kids::Inline { len: v.len() as u8, items }
+        } else {
+            Kids::Heap(Box::new(v))
+        }
+    }
+}
+impl From<&[NodeId]> for Kids {
+    fn from(s: &[NodeId]) -> Self {
+        if s.len() <= 4 {
+            let mut items = [0; 4];
+            items[..s.len()].copy_from_slice(s);
+            Kids::Inline { len: s.len() as u8, items }
+        } else {
+            Kids::Heap(Box::new(s.to_vec()))
+        }
+    }
+}
+impl<'a> IntoIterator for &'a Kids {
+    type Item = &'a NodeId;
+    type IntoIter = std::slice::Iter<'a, NodeId>;
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+pub(crate) enum KidsIntoIter {
+    Inline { pos: u8, len: u8, items: [NodeId; 4] },
+    Heap(std::vec::IntoIter<NodeId>),
+}
+impl Iterator for KidsIntoIter {
+    type Item = NodeId;
+    #[inline]
+    fn next(&mut self) -> Option<NodeId> {
+        match self {
+            KidsIntoIter::Inline { pos, len, items } => (*pos < *len).then(|| {
+                let v = items[*pos as usize];
+                *pos += 1;
+                v
+            }),
+            KidsIntoIter::Heap(it) => it.next(),
+        }
+    }
+}
+impl IntoIterator for Kids {
+    type Item = NodeId;
+    type IntoIter = KidsIntoIter;
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        match self {
+            Kids::Inline { len, items } => KidsIntoIter::Inline { pos: 0, len, items },
+            Kids::Heap(v) => KidsIntoIter::Heap((*v).into_iter()),
+        }
+    }
+}
 
 pub(crate) struct Nodes {
     slots: Vec<Node>,
@@ -89,5 +287,39 @@ impl IndexMut<usize> for Nodes {
             Some(n) if n.id as usize == id => n,
             _ => &mut self.gone,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kids_inline_and_heap_behave_like_vec() {
+        let mut k = Kids::default();
+        assert!(k.is_empty());
+        for i in 1..=4 {
+            k.push(i);
+            assert!(matches!(k, Kids::Inline { .. }));
+        }
+        assert_eq!(&*k, &[1, 2, 3, 4]);
+        k.retain(|&x| x != 2);
+        assert_eq!(&*k, &[1, 3, 4]);
+        k.insert(1, 20);
+        assert_eq!(&*k, &[1, 20, 3, 4]);
+        k.insert(0, 99);
+        assert!(matches!(k, Kids::Heap(_)));
+        assert_eq!(&*k, &[99, 1, 20, 3, 4]);
+        k.splice(1..3, [7, 8]);
+        assert_eq!(&*k, &[99, 7, 8, 3, 4]);
+        let mut out = vec![];
+        k.drain_into(&mut out);
+        assert_eq!(out, [99, 7, 8, 3, 4]);
+        assert!(k.is_empty());
+
+        let mut small = Kids::from([10, 20].as_slice());
+        small.splice(1..1, [15]);
+        assert!(matches!(small, Kids::Inline { .. }));
+        assert_eq!(small.into_iter().collect::<Vec<_>>(), [10, 15, 20]);
     }
 }

@@ -241,7 +241,7 @@ impl Shared {
         }
         let kids = &u.n(row).children;
         if self.frozen == 0 || kids.is_empty() {
-            return kids.clone();
+            return kids.to_vec();
         }
         let front = u.n(kids[0]).children[0];
         u.n(front).children.iter().chain(&kids[1..]).copied().collect()

@@ -358,7 +358,7 @@ pub(crate) struct Node {
     /// The size can depend on the available width even when everything fits.
     pub fluid: bool,
     pub parent: NodeId,
-    pub children: Vec<NodeId>,
+    pub children: nodes::Kids,
     pub rect: Rect,
     /// Sizes already worked out, by available width (see layout.rs).
     pub measured: [(u32, f32, f32); 3],
@@ -699,29 +699,31 @@ impl El {
 
     /// Adds several children after those it has.
     pub fn children(self, c: impl IntoIterator<Item = El>) -> El {
-        let c: Vec<El> = c.into_iter().collect();
-        ui(|u| {
-            for e in &c {
-                let k = &mut u.nodes[e.0 as usize];
-                if !k.live {
-                    continue;
+        let mut it = c.into_iter();
+        let mut buf = [El(NONE); 8];
+        let mut n = 0;
+        while n < buf.len() {
+            match it.next() {
+                Some(e) => {
+                    buf[n] = e;
+                    n += 1;
                 }
-                // An element is in one place. The last one asked for is it.
-                let (old, leaf) = (std::mem::replace(&mut k.parent, self.0), k.children.is_empty());
-                assert!(e.0 != self.0 && (leaf || !u.inside(self.0, e.0)), "an element cannot be inside of itself");
-                if old != NONE {
-                    u.nodes[old as usize].children.retain(|k| *k != e.0);
-                    u.mark_inside(old);
+                None => {
+                    ui(|u| u.add_children(self.0, &buf[..n]));
+                    return self;
                 }
-                u.nodes[self.0 as usize].children.push(e.0);
             }
-            u.mark_inside(self.0);
-        });
+        }
+        let mut all = Vec::with_capacity(n + it.size_hint().0);
+        all.extend_from_slice(&buf);
+        all.extend(it);
+        ui(|u| u.add_children(self.0, &all));
         self
     }
     /// Adds a child after those it has.
     pub fn child(self, c: El) -> El {
-        self.children([c])
+        ui(|u| u.add_children(self.0, &[c]));
+        self
     }
     /// Rebuilds this element's children whenever a signal read by `f` changes.
     pub fn dynamic(self, f: impl Fn() -> Vec<El> + 'static) -> El {
@@ -1062,6 +1064,30 @@ impl Ui {
         n.id
     }
 
+    fn add_children(&mut self, parent: NodeId, children: &[El]) {
+        let p = &mut self.nodes[parent as usize];
+        let attached = p.parent != NONE;
+        let fresh = p.dirty && p.cached == 0 && p.spot.epoch == 0 && !attached && p.layer.is_none();
+        p.children.reserve(children.len());
+        for e in children {
+            let k = &mut self.nodes[e.0 as usize];
+            if !k.live {
+                continue;
+            }
+            // An element is in one place. The last one asked for is it.
+            let (old, leaf) = (std::mem::replace(&mut k.parent, parent), k.children.is_empty());
+            assert!(e.0 != parent && (leaf || !attached || !self.inside(parent, e.0)), "an element cannot be inside of itself");
+            if old != NONE {
+                self.nodes[old as usize].children.retain(|k| *k != e.0);
+                self.mark_inside(old);
+            }
+            self.nodes[parent as usize].children.push(e.0);
+        }
+        if !fresh || self.a11y.is_some() {
+            self.mark_inside(parent);
+        }
+    }
+
     /// A fresh number.
     pub fn next_id(&mut self) -> u32 {
         self.next_id += 1;
@@ -1216,7 +1242,7 @@ impl Ui {
         let (old, framed) = (std::mem::replace(&mut w.content, new), w.frame.is_some());
         if framed {
             let slot = self.n(old).parent;
-            self.nodes[slot as usize].children = vec![new];
+            self.nodes[slot as usize].children = nodes::Kids::from([new].as_slice());
             self.nodes[new as usize].parent = slot;
             self.nodes[new as usize].st.abs = Some([Some(0.0); 4]);
         } else {
@@ -1425,7 +1451,7 @@ impl Ui {
                 t.forget(id);
             }
             let mut n = self.nodes.take(id);
-            todo.append(&mut n.children);
+            n.children.drain_into(&mut todo);
             if let Some((l, _)) = n.layer {
                 self.drop_layer(l);
                 self.dirty_content.remove(&id);
