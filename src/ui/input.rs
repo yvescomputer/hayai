@@ -371,7 +371,16 @@ pub(crate) fn handle_input(win: WindowId, input: Input) {
             };
             match held {
                 Some(id) => _ = deliver(id, &ev(id)),
-                None => _ = bubble(&ui(|u| u.win(win).unwrap().input.path.clone()), ev),
+                None => {
+                    let path = ui(|u| {
+                        let p = &u.windows.iter().find(|w| w.id == win).unwrap().input.path;
+                        let any = p.iter().any(|&id| u.nodes[id as usize].ext.as_ref().is_some_and(|e| e.widget.is_some() || !e.on_event.is_empty()));
+                        any.then(|| p.clone())
+                    });
+                    if let Some(path) = path {
+                        _ = bubble(&path, ev);
+                    }
+                }
             }
         }
         Input::Button { button, down } if ui(|u| u.win(win).unwrap().input.joins(button)) => {
@@ -660,12 +669,26 @@ impl Ui {
             return vec![];
         }
         let found = w.input.at.and_then(|(x, y)| Some(w.over).filter(|o| *o != NONE).and_then(|o| self.hit(o, x, y)).or_else(|| self.hit(w.root, x, y)));
+        let same = {
+            let old = &self.windows.iter().find(|w| w.id == win).unwrap().input.path;
+            match found {
+                None => old.is_empty(),
+                Some(mut id) => {
+                    let mut k = old.len();
+                    while id != NONE && k > 0 && old[k - 1] == id {
+                        k -= 1;
+                        id = self.n(id).parent;
+                    }
+                    id == NONE && k == 0
+                }
+            }
+        };
+        if same {
+            return vec![];
+        }
         let path = found.map_or(vec![], |id| self.path_to(id));
         let mut calls = vec![];
         let i = &mut self.win(win).unwrap().input;
-        if path == i.path {
-            return calls;
-        }
         let old = std::mem::replace(&mut i.path, path.clone());
         for (ids, on, other) in [(&old, false, &path), (&path, true, &old)] {
             for &id in ids.iter().filter(|i| !other.contains(i)) {
@@ -688,8 +711,11 @@ impl Ui {
         let cursor = w.input.path.iter().rev().find_map(|&i| {
             let e = self.n(i).ext.as_ref()?;
             let c = e.cursor.or(e.on_click.as_ref().map(|_| Cursor::Hand))?;
-            let link = e.over_link || self.meaning(i).role == Role::Link;
-            Some(if c == Cursor::Hand && self.hands_on_links && !link { Cursor::Arrow } else { c })
+            if c == Cursor::Hand && self.hands_on_links {
+                let link = e.over_link || e.semantics.role == Role::Link || (e.edit.is_none() && e.widget.is_some() && self.meaning(i).role == Role::Link);
+                return Some(if link { Cursor::Hand } else { Cursor::Arrow });
+            }
+            Some(c)
         }).unwrap_or_default();
         self.show_cursor(win, cursor);
     }

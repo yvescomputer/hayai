@@ -152,17 +152,53 @@ impl Ui {
         n.children.iter().for_each(|c| self.texts_in(*c, out));
     }
 
+    /// Walks `id` top-down in local coords, updating `best` with the closest text node to `(x, y)`.
+    fn nearest_text(&self, id: NodeId, x: f32, y: f32, inside_only: bool, best: &mut Option<(NodeId, f32, f32, f32, f32)>) {
+        let n = self.n(id);
+        if n.st.hidden || n.ext.as_ref().is_some_and(|e| e.unselectable) {
+            return;
+        }
+        let far = |v: f32, size: f32| (-v).max(v - size).max(0.0);
+        let (dy, dx) = (far(y, n.rect.h), far(x, n.rect.w));
+        let plain_box = !n.loose && n.layer.as_ref().is_none_or(|l| l.1.scale == 1.0 && l.1.rotate == 0.0 && l.1.zoom.is_none());
+        if inside_only && plain_box && (dy > 0.0 || dx > 0.0) {
+            return;
+        }
+        if !inside_only && plain_box && let Some((_, _, _, bdy, bdx)) = *best && (dy, dx) > (bdy, bdx) {
+            return;
+        }
+        if n.text.is_some() && best.is_none_or(|(_, _, _, bdy, bdx)| dy.total_cmp(&bdy).then(dx.total_cmp(&bdx)) == std::cmp::Ordering::Less) {
+            *best = Some((id, x, y, dy, dx));
+        }
+        if n.children.is_empty() {
+            return;
+        }
+        let ([ox, oy], k) = self.content_shift(id);
+        let (cx, cy) = ((x - ox) / k, (y - oy) / k);
+        for &c in &n.children {
+            let kn = self.n(c);
+            let (lx, ly) = if kn.layer.is_none() && !kn.st.sticky {
+                (cx - kn.rect.x, cy - kn.rect.y)
+            } else {
+                self.into(c, cx, cy)
+            };
+            if inside_only && !kn.loose && kn.layer.is_none() && (lx < 0.0 || ly < 0.0 || lx > kn.rect.w || ly > kn.rect.h) {
+                continue;
+            }
+            self.nearest_text(c, lx, ly, inside_only, best);
+        }
+    }
+
     /// The text place nearest to a point in the window, and whether the pointer is on text there.
     fn text_near(&mut self, area: NodeId, wx: f32, wy: f32) -> Option<(NodeId, usize, bool)> {
-        let mut all = vec![];
-        self.texts_in(area, &mut all);
-        let far = |v: f32, size: f32| (-v).max(v - size).max(0.0);
-        let best = all.into_iter().map(|id| {
-            let (x, y) = self.from_window(id, wx, wy);
-            let r = self.n(id).rect;
-            (id, x, y, far(y, r.h), far(x, r.w))
-        }).min_by(|a, b| a.3.total_cmp(&b.3).then(a.4.total_cmp(&b.4)))?;
-        let (id, x, y, ..) = best;
+        self.text_at(area, wx, wy, false)
+    }
+
+    fn text_at(&mut self, area: NodeId, wx: f32, wy: f32, inside_only: bool) -> Option<(NodeId, usize, bool)> {
+        let (ax, ay) = self.from_window(area, wx, wy);
+        let mut best = None;
+        self.nearest_text(area, ax, ay, inside_only, &mut best);
+        let (id, x, y, ..) = best?;
         let len = self.n(id).text.as_ref()?.0.len();
         // Above or below all lines is before or after all text.
         let (at, on) = self.place_in(id, x, y)?;
@@ -171,7 +207,7 @@ impl Ui {
     }
 
     fn show_text_cursor(&mut self, area: NodeId, wx: f32, wy: f32) {
-        let on = self.text_near(area, wx, wy).is_some_and(|t| t.2);
+        let on = self.text_at(area, wx, wy, true).is_some_and(|t| t.2);
         let e = self.nodes[area as usize].ext();
         let cursor = on.then_some(Cursor::Text);
         if e.cursor != cursor {

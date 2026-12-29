@@ -209,7 +209,7 @@ impl Ui {
         let mut layers: Vec<(i16, NodeId, f32, f32)> = vec![];
         let mut own = None;
         self.gather(top, x, y, &mut layers, &mut own);
-        if layers.iter().any(|l| l.0 != 0) {
+        if layers.len() > 1 && layers.iter().any(|l| l.0 != 0) {
             layers.sort_by_key(|l| l.0);
         }
         layers.iter().rev().find_map(|&(_, id, x, y)| self.hit(id, x, y)).or(own)
@@ -232,11 +232,21 @@ impl Ui {
             if k.st.hidden || k.st.leaving || k.st.ghost || k.ext.as_ref().is_some_and(|e| e.click_through) {
                 continue;
             }
-            let (x, y) = self.into(c, x, y);
-            if k.layer.is_some() {
-                layers.push((k.st.z, c, x, y));
+            if let Some((_, p)) = &k.layer {
+                let (lx, ly) = if !k.st.sticky && p.scale == 1.0 && p.rotate == 0.0 {
+                    (x - (k.rect.x + p.dx), y - (k.rect.y + p.dy))
+                } else {
+                    self.into(c, x, y)
+                };
+                let inside = lx >= 0.0 && ly >= 0.0 && lx < k.rect.w && ly < k.rect.h;
+                if inside || (k.loose && !p.clip) {
+                    layers.push((k.st.z, c, lx, ly));
+                }
             } else {
-                self.gather(c, x, y, layers, own);
+                let (lx, ly) = if k.st.sticky { self.into(c, x, y) } else { (x - k.rect.x, y - k.rect.y) };
+                if k.loose || (lx >= 0.0 && ly >= 0.0 && lx < k.rect.w && ly < k.rect.h) {
+                    self.gather(c, lx, ly, layers, own);
+                }
             }
         }
     }
