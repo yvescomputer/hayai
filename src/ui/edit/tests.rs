@@ -70,6 +70,21 @@ impl Test {
 }
 
 #[test]
+fn line_numbers_use_the_new_scale_and_size_before_layout() {
+    let t = Test::code("one\ntwo");
+    t.e.0.with(|st, text| {
+        st.numbers = true;
+        st.numbers_width(text, 1.0);
+        for (scale, size) in [(2.0, st.style.size), (2.0, st.style.size * 1.5)] {
+            st.style.size = size;
+            let width = st.numbers_width(text, scale);
+            st.digits = None;
+            assert_eq!(width, st.numbers_width(text, scale));
+        }
+    });
+}
+
+#[test]
 fn the_cursor_glides_when_moved_but_not_while_writing() {
     let mut t = Test::line("Hello");
     t.at(5).app.settle();

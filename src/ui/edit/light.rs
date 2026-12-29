@@ -159,21 +159,38 @@ impl State {
     }
     /// Colours lines that are about to be painted. Returns whether some may have another height now.
     pub(super) fn colour(&mut self, lines: Range<usize>) -> bool {
+        if self.light.is_none() {
+            return false;
+        }
         // While something is being selected nothing moves away under the pointer.
-        let here: Option<Vec<(usize, usize)>> = self.pressed.is_none().then(|| {
+        let mut one_here = None;
+        let mut many_here = None;
+        let tracks_here = self.pressed.is_none();
+        if tracks_here && (self.focused || self.in_menu) {
             let place = |s: &Sel| {
-                let (at, l) = (self.out(s.head.byte), self.doc.paragraph_of(self.out(s.head.byte)));
+                let at = self.out(s.head.byte);
+                let l = self.doc.paragraph_of(at);
                 (l, at - self.doc.start_of(l))
             };
-            if self.focused || self.in_menu { self.sels.iter().map(place).collect() } else { vec![] }
-        });
+            if self.sels.len() == 1 {
+                one_here = Some(place(&self.sels[0]));
+            } else {
+                many_here = Some(self.sels.iter().map(place).collect::<Vec<_>>());
+            }
+        }
         let Some(l) = &mut self.light else { return false };
         let mut moved = false;
         // Shown is one line more or less than the buffer has only while something is composed, which has no line feeds.
         let mut state = None;
         for i in lines.clone() {
             let had = l.done.get(&i);
-            let here = here.as_ref().map_or(had.and_then(|d| d.here), |h| h.iter().find(|h| h.0 == i).map(|h| h.1));
+            let here = if !tracks_here {
+                had.and_then(|d| d.here)
+            } else if let Some(h) = &many_here {
+                h.iter().find(|h| h.0 == i).map(|h| h.1)
+            } else {
+                one_here.filter(|h| h.0 == i).map(|h| h.1)
+            };
             if let Some(d) = had && d.here == here && state.is_none_or(|s| s == d.states.0) {
                 state = Some(d.states.1);
                 continue;
