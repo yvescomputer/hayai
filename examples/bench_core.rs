@@ -70,7 +70,7 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("signals: 20k readers of one", 880.0, 1.1),
     ("signals: drop those", 390.0, 0.1),
     ("tree 10k: create", 5500.0, 9.0),
-    ("tree 10k: first layout+paint", 8000.0, 2.0),
+    ("tree 10k: first layout+paint", 7600.0, 2.0),
     ("tree 10k: apply", 84.0, 0.1),
     ("tree 10k: frame", 520.0, 0.0),
     ("tree 10k: 20% change", 8120.0, 1.1),
@@ -78,7 +78,7 @@ const LIMITS: &[(&str, f64, f64)] = &[
     ("tree 10k: resize", 385.0, 0.1),
     ("tree 10k: drop", 2000.0, 0.1),
     ("tree 100k: create", 5600.0, 9.0),
-    ("tree 100k: first layout+paint", 7000.0, 0.3),
+    ("tree 100k: first layout+paint", 5900.0, 0.3),
     ("tree 100k: apply", 83.0, 0.1),
     ("tree 100k: frame", 520.0, 0.0),
     ("tree 100k: 20% change", 8120.0, 1.1),
@@ -190,7 +190,7 @@ fn main() {
         println!("    for one change: {} uploads, {} patches, {} instances. The picture takes {} draws", now.0 - was.0, now.1 - was.1, now.2 - was.2, h.counts.draws.get());
         expect("uploads for one change", (now.0 - was.0) as f64, 0.0);
         expect("instances for one change", (now.2 - was.2) as f64, 9.0);
-        expect("draws of a table", h.counts.draws.get() as f64, 4.0);
+        expect("draws of a table", h.counts.draws.get() as f64, 2.0);
         time(&format!("tree {k}k: resize"), n, 5, |i| { h.resize(2000.0 + i as f32 * 10.0, 1400.0, 1.5); h.update(); });
         time(&format!("tree {k}k: drop"), n, 1, { let mut h = Some(h); move |_| drop(h.take()) });
     }
