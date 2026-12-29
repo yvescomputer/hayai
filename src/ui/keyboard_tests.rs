@@ -71,6 +71,20 @@ fn tab_goes_round_and_skips_what_cannot_be_used() {
 }
 
 #[test]
+fn tab_from_a_scope_ignores_groups_outside_it() {
+    let (first, last) = (button("first"), button("last"));
+    let scope = col().focus_scope().focusable().children([first, last]);
+    let group = row().arrow_keys(Arrows::Row).child(scope);
+    open(col().children([button("before"), group, button("after")]));
+    assert_eq!(focus(), Some(scope));
+    key(Key::Tab);
+    assert_eq!(focus(), Some(first));
+    scope.focus();
+    press(Key::Tab, Mods { shift: true, ..Default::default() });
+    assert_eq!(focus(), Some(last));
+}
+
+#[test]
 fn a_group_is_one_stop_and_arrows_move_inside() {
     let (a, b, c) = (button("a"), button("b"), button("c"));
     let after = button("after");

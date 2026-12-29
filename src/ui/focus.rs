@@ -463,7 +463,7 @@ impl Ui {
         }
         // An outer non-root arrows group collapses its descendants to one Tab stop.
         let mut group = None;
-        let mut p = self.n(now).parent;
+        let mut p = if now == root { NONE } else { self.n(now).parent };
         while p != NONE && p != root {
             if self.arrows(p).is_some() {
                 group = Some(p);
