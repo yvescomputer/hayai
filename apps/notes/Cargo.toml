@@ -14,7 +14,7 @@ name = "hayai-notes"
 path = "src/main.rs"
 
 [dependencies]
-hayai = { path = "../..", default-features = false, features = ["a11y"] }
+hayai = { package = "hayai-ui", path = "../..", default-features = false, features = ["a11y"] }
 
 # What `hayai build` packs.
 [package.metadata.hayai]

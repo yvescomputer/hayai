@@ -26,7 +26,7 @@ Options for dev and build:
   --target <triple>      builds for another system (build)
   -- <args>              for the app itself (dev)
 Options for new:
-  --hayai <folder>       a copy of the crate hayai to use, instead of the one on GitHub
+  --hayai <folder>       a copy of the crate hayai to use, instead of the one on crates.io
 ";
 
 /// One line of progress.

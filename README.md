@@ -26,7 +26,7 @@ fn main() {
 }
 ```
 
-**Hayai is young.** A large chat app has been moved to it, but its interface still changes, it is not on crates.io yet, and some platforms have seen
+**Hayai is young.** A large chat app has been moved to it, but its interface still changes and some platforms have seen
 little testing. [What has been tested where](docs/PLATFORMS.md#where-it-has-been-tested) is written down honestly.
 
 ## Start
@@ -41,11 +41,11 @@ hayai dev            # runs it; saved changes show up in the running window (Lin
 hayai build          # a small, fast release, packed for this system
 ```
 
-Or add it to an app you have:
+For an existing app, add [hayai-ui](https://crates.io/crates/hayai-ui) to `Cargo.toml` and import it with `use hayai::*;`.
 
 ```toml
 [dependencies]
-hayai = { git = "https://github.com/yvescomputer/hayai" }
+hayai = { package = "hayai-ui", version = "0.1" }
 ```
 
 [The guide](docs/GUIDE.md) teaches all of it in about 20 minutes. To look around first:

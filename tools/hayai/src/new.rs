@@ -6,11 +6,8 @@ use std::{fs, path::{Path, PathBuf}};
 const MAIN: &str = include_str!("../../../examples/hello.rs");
 const ICONS: [(&str, &[u8]); 2] = [("icon-256.png", include_bytes!("../assets/icon-256.png")), ("icon-512.png", include_bytes!("../assets/icon-512.png"))];
 
-/// Where new apps get the crate from, unless there is a copy of it here.
-const HOME: &str = "https://github.com/yvescomputer/hayai";
-
 /// `name` may be a path; its last part is the name. `hayai` is a folder with the crate. Without one it is the clone this program
-/// was built from, or else the crate comes from GitHub.
+/// was built from, or else the crate comes from crates.io.
 pub fn run(name: &str, hayai: Option<&str>) -> Result<(), String> {
     let folder = PathBuf::from(name);
     let name = folder.file_name().and_then(|n| n.to_str()).ok_or("this name does not work")?.to_string();
@@ -30,7 +27,7 @@ pub fn run(name: &str, hayai: Option<&str>) -> Result<(), String> {
         None => {
             let own = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
             // `cargo install --git` builds in a folder of cargo's, which goes away some day.
-            crate_in(own).filter(|h| h.join(".git").exists() && !h.components().any(|c| c.as_os_str() == "checkouts")).map_or(format!("git = {HOME:?}"), |h| path(&h))
+            crate_in(own).filter(|h| h.join(".git").exists() && !h.components().any(|c| c.as_os_str() == "checkouts")).map_or_else(|| r#"version = "0.1""#.to_string(), |h| path(&h))
         }
     };
     make(&folder, &name, &from).map_err(|e| format!("cannot write to {}: {e}", folder.display()))?;
@@ -68,7 +65,7 @@ description = "A small app made with Hayai"
 
 [dependencies]
 # Features to add when needed, each makes the program larger: "svg" (svg files as pictures), "shaders" (custom shaders). Without "x11" it needs Wayland on Linux.
-hayai = {{ {from}, default-features = false, features = ["a11y", "images", "x11"] }}
+hayai = {{ package = "hayai-ui", {from}, default-features = false, features = ["a11y", "images", "x11"] }}
 
 # What `hayai build` packs. The id has to be the app_id in main.rs.
 [package.metadata.hayai]

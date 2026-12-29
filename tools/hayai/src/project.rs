@@ -5,6 +5,7 @@ use std::{path::{Path, PathBuf}, process::{Command, Stdio}};
 
 pub struct Project {
     pub package: String,
+    pub dev_feature: String,
     pub version: String,
     pub about: String,
     /// Where the package's Cargo.toml is.
@@ -62,7 +63,9 @@ impl Project {
             let names: Vec<_> = all.iter().map(|t| t.get("name").str()).collect();
             return Err(format!("which one? --bin {}", names.join(" or --bin ")));
         }
+        let direct = p.get("dependencies").list().iter().any(|d| d.get("name").str() == "hayai-ui" && d.get("rename").str().is_empty());
         Ok(Project {
+            dev_feature: if direct { "hayai-ui/dev" } else { "hayai/dev" }.into(),
             package: p.get("name").str().into(), version: p.get("version").str().into(), about: p.get("description").str().into(), root: dir(p),
             workspace: meta.get("workspace_root").str().into(), target: meta.get("target_directory").str().into(),
             kind: t.get("kind").list()[0].str().into(), name: t.get("name").str().into(), main: t.get("src_path").str().into(),
@@ -83,6 +86,6 @@ impl Project {
     }
     /// Hayai's own examples belong to the crate itself.
     pub fn is_hayai(&self) -> bool {
-        self.package == "hayai"
+        self.package == "hayai-ui"
     }
 }

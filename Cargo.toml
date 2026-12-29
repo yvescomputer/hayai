@@ -1,5 +1,5 @@
 [package]
-name = "hayai"
+name = "hayai-ui"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.93"
@@ -9,7 +9,10 @@ repository = "https://github.com/yvescomputer/hayai"
 readme = "README.md"
 keywords = ["ui", "gui", "desktop", "native", "framework"]
 categories = ["gui"]
-publish = false
+include = ["src/**", "assets/**", "shaders/**", "docs/**", "tests/**", "examples/**", "bench/prose.js", "LICENSE", "THIRD-PARTY.md", "README.md"]
+
+[lib]
+name = "hayai"
 
 [workspace]
 members = ["apps/*"]

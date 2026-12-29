@@ -388,7 +388,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "hayai"
+name = "hayai-notes"
+version = "0.1.0"
+dependencies = [
+ "hayai-ui",
+]
+
+[[package]]
+name = "hayai-ui"
 version = "0.1.0"
 dependencies = [
  "accesskit",
@@ -425,13 +432,6 @@ dependencies = [
  "yazi",
  "zeno",
  "zune-jpeg",
-]
-
-[[package]]
-name = "hayai-notes"
-version = "0.1.0"
-dependencies = [
- "hayai",
 ]
 
 [[package]]

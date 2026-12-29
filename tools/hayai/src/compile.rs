@@ -94,9 +94,9 @@ pub fn everything(p: &Project, paths: &Paths) -> Result<(), Vec<Problem>> {
     let me = std::env::current_exe().map_err(|e| fail(e.to_string()))?;
     let mut c = cargo();
     c.args(["build", "--message-format=json-diagnostic-rendered-ansi"]).args(p.args())
-        .args(["--features", if p.is_hayai() { "dev" } else { "hayai/dev" }]).arg("--target-dir").arg(&paths.cargo);
+        .args(["--features", if p.is_hayai() { "dev" } else { &p.dev_feature }]).arg("--target-dir").arg(&paths.cargo);
     // Libraries fast to run, all of it without debug information, which only costs time here.
-    for o in ["debug=false", "panic=\"unwind\"", "package.\"*\".opt-level=3", "package.hayai.opt-level=3", "package.\"*\".debug=false"] {
+    for o in ["debug=false", "panic=\"unwind\"", "package.\"*\".opt-level=3", "package.hayai-ui.opt-level=3", "package.\"*\".debug=false"] {
         c.arg("--config").arg(format!("profile.dev.{o}"));
     }
     c.env("RUSTC_WRAPPER", me).env("HAYAI_WRAP", &paths.work).env("HAYAI_WRAP_CRATE", p.name.replace('-', "_"));
