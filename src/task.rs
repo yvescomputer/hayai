@@ -1,6 +1,7 @@
 //! Timers, background work and futures, all reporting back on the app thread.
 
 use crate::{app::{AppEvent, post, reports_to}, clock::now};
+use rustc_hash::FxHashMap;
 use std::{
     any::Any,
     cell::RefCell,
@@ -10,22 +11,32 @@ use std::{
     panic::AssertUnwindSafe,
     pin::Pin,
     rc::Rc,
-    sync::{Arc, Mutex, mpsc::Sender},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::Sender,
+    },
     task::{Context, Poll, Wake, Waker},
     time::{Duration, Instant},
 };
 
-type Callback = Rc<RefCell<dyn FnMut()>>;
+enum Callback {
+    Once(Box<dyn FnOnce()>),
+    Every(Rc<RefCell<dyn FnMut()>>, Duration),
+}
 type Done = Box<dyn FnOnce(Box<dyn Any + Send>)>;
+type TaskFuture = (Pin<Box<dyn Future<Output = ()>>>, Arc<Notify>, Waker);
 
 #[derive(Default)]
 pub(crate) struct Tasks {
     next: u64,
-    timers: BTreeMap<(Instant, u64), (Callback, Option<Duration>)>,
+    timers: BTreeMap<(Instant, u64), Callback>,
+    /// Where each scheduled timer sits in `timers`, so `Timer::stop` is O(log n) instead of scanning all timers.
+    timer_at: FxHashMap<u64, Instant>,
     frames: Vec<(u64, Instant, Rc<RefCell<dyn FnMut(f32)>>)>,
     asked: bool,
-    waiting: BTreeMap<u64, Done>,
-    futures: BTreeMap<u64, Pin<Box<dyn Future<Output = ()>>>>,
+    waiting: FxHashMap<u64, Done>,
+    futures: FxHashMap<u64, TaskFuture>,
 }
 thread_local!(static TASKS: RefCell<Tasks> = RefCell::default());
 
@@ -54,31 +65,38 @@ impl Timer {
             return;
         }
         // Dropped outside the borrow: what a timer owns may use timers itself.
-        let _gone: (Vec<_>, Vec<_>) = tasks(|t| (t.timers.extract_if(.., |k, _| k.1 == self.0).collect(), t.frames.extract_if(.., |f| f.0 == self.0).collect()));
+        let _gone: (Option<Callback>, Option<Rc<RefCell<dyn FnMut(f32)>>>) = tasks(|t| {
+            if let Some(at) = t.timer_at.remove(&self.0) {
+                return (t.timers.remove(&(at, self.0)), None);
+            }
+            if let Some(i) = t.frames.iter().position(|f| f.0 == self.0) {
+                return (None, Some(t.frames.remove(i).2));
+            }
+            (None, None)
+        });
     }
 }
 
 /// Runs `f` once on the app thread after `d`.
 pub fn after(d: Duration, f: impl FnOnce() + 'static) -> Timer {
-    let mut f = Some(f);
-    start(d, None, move || {
-        if let Some(f) = f.take() {
-            f()
-        }
-    })
+    start(d, Callback::Once(Box::new(f)))
 }
 /// Runs `f` on the app thread every `d`, until stopped or until the surrounding scope ends.
 pub fn every(d: Duration, f: impl FnMut() + 'static) -> Timer {
-    let t = start(d, Some(d.max(Duration::from_micros(100))), f);
+    let t = start(d, Callback::Every(Rc::new(RefCell::new(f)), d.max(Duration::from_micros(100)).min(AGES)));
     crate::reactive::on_cleanup(move || t.stop());
     t
 }
 /// Longer than any app runs, and still something a clock can count.
 const AGES: Duration = Duration::from_secs(100 * 365 * 24 * 3600);
 
-fn start(d: Duration, again: Option<Duration>, f: impl FnMut() + 'static) -> Timer {
+fn start(d: Duration, cb: Callback) -> Timer {
     let n = id();
-    tasks(|t| t.timers.insert((now() + d.min(AGES), n), (Rc::new(RefCell::new(f)), again.map(|d| d.min(AGES)))));
+    let at = now() + d.min(AGES);
+    tasks(|t| {
+        t.timers.insert((at, n), cb);
+        t.timer_at.insert(n, at);
+    });
     Timer(n)
 }
 
@@ -99,10 +117,11 @@ pub(crate) fn take_app() -> Tasks {
         Tasks {
             next: 0,
             timers: t.timers.extract_if(.., |k, _| theirs(k.1)).collect(),
-            waiting: t.waiting.extract_if(.., |k, _| theirs(*k)).collect(),
+            timer_at: t.timer_at.extract_if(|k, _| theirs(*k)).collect(),
+            waiting: t.waiting.extract_if(|k, _| theirs(*k)).collect(),
             frames: t.frames.extract_if(.., |f| theirs(f.0)).collect(),
             asked: false,
-            futures: t.futures.extract_if(.., |k, _| theirs(*k)).collect(),
+            futures: t.futures.extract_if(|k, _| theirs(*k)).collect(),
         }
     })
 }
@@ -112,6 +131,7 @@ pub(crate) fn put_back(old: Tasks) {
     let _failed = take_app();
     tasks(|t| {
         t.timers.extend(old.timers);
+        t.timer_at.extend(old.timer_at);
         t.waiting.extend(old.waiting);
         t.frames.extend(old.frames);
         t.futures.extend(old.futures);
@@ -132,8 +152,22 @@ pub(crate) fn wants_frames() -> bool {
     tasks(|t| !t.frames.is_empty() && !std::mem::replace(&mut t.asked, true))
 }
 pub(crate) fn run_frames() {
-    tasks(|t| t.asked = false);
     let now = now();
+    // Common case (0 or 1 callback): avoids allocating an id list every frame.
+    let single = tasks(|t| {
+        t.asked = false;
+        match t.frames.as_mut_slice() {
+            [] => Some(None),
+            [f] => Some(Some((f.2.clone(), now.duration_since(std::mem::replace(&mut f.1, now)).as_secs_f32()))),
+            _ => None,
+        }
+    });
+    if let Some(one) = single {
+        if let Some((f, dt)) = one {
+            (f.borrow_mut())(dt);
+        }
+        return;
+    }
     // Each of them may end others or start new ones, whose turn comes with the next frame.
     for id in tasks(|t| t.frames.iter().map(|f| f.0).collect::<Vec<_>>()) {
         if let Some((f, dt)) = tasks(|t| {
@@ -152,18 +186,32 @@ pub(crate) fn next_timer() -> Option<Instant> {
 
 pub(crate) fn run_timers() {
     let now = now();
-    while let Some((f, n)) = tasks(|t| {
-        let ((at, n), _) = t.timers.first_key_value().filter(|e| e.0.0 <= now).map(|(k, v)| (*k, v.1))?;
-        let (f, again) = t.timers.remove(&(at, n)).unwrap();
-        if let Some(d) = again {
-            // Keeps the beat, but skips beats that were missed entirely.
-            let next = if at + d > now { at + d } else { now + d };
-            t.timers.insert((next, n), (f.clone(), again));
+    while let Some((cb, n)) = tasks(|t| {
+        if t.timers.first_key_value().is_none_or(|e| e.0.0 > now) {
+            return None;
         }
-        Some((f, n))
+        let ((at, n), cb) = t.timers.pop_first().unwrap();
+        match cb {
+            Callback::Once(f) => {
+                t.timer_at.remove(&n);
+                Some((Callback::Once(f), n))
+            }
+            Callback::Every(f, d) => {
+                // Keeps the beat, but skips beats that were missed entirely.
+                let next = if at + d > now { at + d } else { now + d };
+                t.timers.insert((next, n), Callback::Every(f.clone(), d));
+                if let Some(slot) = t.timer_at.get_mut(&n) {
+                    *slot = next;
+                }
+                Some((Callback::Every(f, d), n))
+            }
+        }
     }) {
         let _dev = crate::dev::task(n);
-        (f.borrow_mut())();
+        match cb {
+            Callback::Once(f) => f(),
+            Callback::Every(f, _) => (f.borrow_mut())(),
+        }
     }
 }
 
@@ -232,8 +280,46 @@ impl<T> Drop for Ticket<T> {
     }
 }
 
-type Letter = Rc<RefCell<dyn FnMut(Box<dyn Any + Send>)>>;
-thread_local!(static BOXES: RefCell<BTreeMap<u64, Letter>> = RefCell::default());
+type Drain = Rc<RefCell<dyn FnMut()>>;
+thread_local!(static BOXES: RefCell<FxHashMap<u64, Drain>> = RefCell::default());
+
+struct MailboxState<T> {
+    queue: Mutex<Vec<T>>,
+    alive: AtomicBool,
+}
+
+trait Close {
+    fn close(&self);
+}
+impl<T> Close for MailboxState<T> {
+    fn close(&self) {
+        self.alive.store(false, Ordering::Relaxed);
+        // A message's destructor may itself send mail.
+        let pending = std::mem::take(&mut *self.queue.lock().unwrap_or_else(|e| e.into_inner()));
+        drop(pending);
+    }
+}
+
+/// If the app exits with an event still in the channel, nobody will drain this batch.
+pub(crate) struct Delivery {
+    n: u64,
+    pending: Option<Arc<dyn Close + Send + Sync>>,
+}
+impl Delivery {
+    pub(crate) fn drain(mut self) {
+        if let Some(f) = BOXES.with(|b| b.borrow().get(&self.n).cloned()) {
+            self.pending = None;
+            (f.borrow_mut())();
+        }
+    }
+}
+impl Drop for Delivery {
+    fn drop(&mut self) {
+        if let Some(s) = &self.pending {
+            s.close();
+        }
+    }
+}
 
 /// For threads that report again and again: what they `send`, from anywhere, `f` gets on the app thread. It ends with the
 /// element it was made in; what arrives later is dropped.
@@ -246,39 +332,86 @@ thread_local!(static BOXES: RefCell<BTreeMap<u64, Letter>> = RefCell::default())
 /// ```
 pub fn mailbox<T: Send + 'static>(mut f: impl FnMut(T) + 'static) -> Mailbox<T> {
     let n = id();
-    BOXES.with(|b| b.borrow_mut().insert(n, Rc::new(RefCell::new(move |v: Box<dyn Any + Send>| f(*v.downcast::<T>().unwrap())))));
-    crate::reactive::on_cleanup(move || drop(BOXES.with(|b| b.borrow_mut().remove(&n))));
-    Mailbox { n, home: reports_to(None), _of: PhantomData }
+    let state = Arc::new(MailboxState {
+        queue: Mutex::new(Vec::new()),
+        alive: AtomicBool::new(true),
+    });
+    let s = state.clone();
+    let mut buf = Vec::new();
+    BOXES.with(|b| {
+        b.borrow_mut().insert(n, Rc::new(RefCell::new(move || {
+            {
+                let mut q = s.queue.lock().unwrap_or_else(|e| e.into_inner());
+                if q.is_empty() {
+                    return;
+                }
+                std::mem::swap(&mut *q, &mut buf);
+            }
+            for v in buf.drain(..) {
+                if !s.alive.load(Ordering::Relaxed) {
+                    break;
+                }
+                f(v);
+            }
+            if buf.capacity() > 1024 {
+                buf.shrink_to(256);
+            }
+        })));
+    });
+    let cleanup_state = state.clone();
+    crate::reactive::on_cleanup(move || {
+        cleanup_state.close();
+        drop(BOXES.with(|b| b.borrow_mut().remove(&n)));
+    });
+    Mailbox { n, home: reports_to(None), state }
 }
 /// Where other threads send to. Made with [`mailbox`].
 pub struct Mailbox<T> {
     n: u64,
     home: Option<Sender<AppEvent>>,
-    _of: PhantomData<fn(T)>,
+    state: Arc<MailboxState<T>>,
 }
 impl<T> Clone for Mailbox<T> {
     fn clone(&self) -> Self {
-        Mailbox { n: self.n, home: self.home.clone(), _of: PhantomData }
+        Mailbox { n: self.n, home: self.home.clone(), state: self.state.clone() }
     }
 }
 impl<T: Send + 'static> Mailbox<T> {
     /// Returns at once, and nothing happens if the app is gone.
     pub fn send(&self, v: T) {
-        let (n, v): (_, Box<dyn Any + Send>) = (self.n, Box::new(v));
-        if let Some(h) = &self.home {
-            _ = h.send(AppEvent::Run(Box::new(move || if let Some(f) = BOXES.with(|b| b.borrow().get(&n).cloned()) {
-                (f.borrow_mut())(v)
-            })));
+        let Some(home) = &self.home else { return };
+        if !self.state.alive.load(Ordering::Relaxed) {
+            return;
+        }
+        let first = {
+            let mut q = self.state.queue.lock().unwrap_or_else(|e| e.into_inner());
+            if !self.state.alive.load(Ordering::Relaxed) {
+                return;
+            }
+            let first = q.is_empty();
+            q.push(v);
+            first
+        };
+        if first {
+            _ = home.send(AppEvent::Mailbox(Delivery { n: self.n, pending: Some(self.state.clone()) }));
         }
     }
 }
 
-struct Notify(u64, Option<Sender<AppEvent>>);
+struct Notify {
+    id: u64,
+    home: Option<Sender<AppEvent>>,
+    queued: AtomicBool,
+}
 impl Wake for Notify {
     fn wake(self: Arc<Self>) {
-        let n = self.0;
-        if let Some(s) = &self.1 {
-            _ = s.send(AppEvent::Run(Box::new(move || poll(n))));
+        self.wake_by_ref();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        if !self.queued.swap(true, Ordering::SeqCst) {
+            if let Some(s) = &self.home {
+                _ = s.send(AppEvent::Wake(self.id));
+            }
         }
     }
 }
@@ -287,15 +420,17 @@ impl Wake for Notify {
 /// effect that starts one does not follow what it reads.
 pub fn spawn(f: impl Future<Output = ()> + 'static) {
     let n = id();
-    tasks(|t| t.futures.insert(n, Box::pin(f)));
+    let notify = Arc::new(Notify { id: n, home: reports_to(None), queued: AtomicBool::new(false) });
+    let waker = Waker::from(notify.clone());
+    tasks(|t| t.futures.insert(n, (Box::pin(f), notify, waker)));
     crate::untrack(|| poll(n));
 }
 
-fn poll(n: u64) {
-    let Some(mut f) = tasks(|t| t.futures.remove(&n)) else { return };
-    let w = Waker::from(Arc::new(Notify(n, reports_to(None))));
-    if let Poll::Pending = f.as_mut().poll(&mut Context::from_waker(&w)) {
-        tasks(|t| t.futures.insert(n, f));
+pub(crate) fn poll(n: u64) {
+    let Some((mut f, notify, waker)) = tasks(|t| t.futures.remove(&n)) else { return };
+    notify.queued.swap(false, Ordering::SeqCst);
+    if let Poll::Pending = f.as_mut().poll(&mut Context::from_waker(&waker)) {
+        tasks(|t| t.futures.insert(n, (f, notify, waker)));
     }
 }
 
@@ -354,5 +489,118 @@ mod tests {
         t.stop();
         a.advance_ms(100);
         assert!(n.peek() <= seen + 1);
+    }
+
+    #[test]
+    fn mailbox_batches_and_stops_when_scope_ends() {
+        use crate::*;
+        let mut a = testing::TestApp::new(100.0, 100.0, col);
+        let seen = Rc::new(RefCell::new(vec![]));
+        let s = seen.clone();
+        let (mb, sc) = scope(move || mailbox(move |v: usize| s.borrow_mut().push(v)));
+        let mb2 = mb.clone();
+        for i in 0..5 {
+            mb.send(i);
+        }
+        mb2.send(99);
+        a.update();
+        assert_eq!(*seen.borrow(), [0, 1, 2, 3, 4, 99]);
+        // Closing mid-batch drops remaining messages.
+        let got = Rc::new(RefCell::new(vec![]));
+        let g = got.clone();
+        let hold: Rc<RefCell<Option<Scope>>> = Rc::new(RefCell::new(None));
+        let h = hold.clone();
+        let (mb, sc2) = scope(move || {
+            mailbox(move |v: usize| {
+                g.borrow_mut().push(v);
+                if v == 1 {
+                    drop(h.borrow_mut().take());
+                }
+            })
+        });
+        *hold.borrow_mut() = Some(sc2);
+        mb.send(0);
+        mb.send(1);
+        mb.send(2);
+        a.update();
+        assert_eq!(*got.borrow(), [0, 1]);
+        mb.send(3);
+        a.update();
+        assert_eq!(*got.borrow(), [0, 1]);
+        drop(sc);
+    }
+
+    #[test]
+    fn mailbox_drops_messages_when_the_app_is_gone() {
+        let payload = Arc::new(());
+        for pending in [false, true] {
+            let (mut mb, _scope) = crate::scope(|| mailbox(|_: Arc<()>| unreachable!()));
+            mb.home = None;
+            mb.send(payload.clone());
+            assert_eq!(Arc::strong_count(&payload), 1);
+            let (tx, rx) = std::sync::mpsc::channel();
+            mb.home = Some(tx);
+            if pending {
+                mb.send(payload.clone());
+                assert_eq!(Arc::strong_count(&payload), 2);
+            }
+            drop(rx);
+            mb.send(payload.clone());
+            assert_eq!(Arc::strong_count(&payload), 1);
+        }
+    }
+
+    #[test]
+    fn mailbox_cleanup_drops_messages_outside_the_queue_lock() {
+        struct Probe(std::sync::Weak<MailboxState<Probe>>);
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                assert!(self.0.upgrade().unwrap().queue.try_lock().is_ok());
+            }
+        }
+        let (mut mb, scope) = crate::scope(|| mailbox(|_: Probe| unreachable!()));
+        let (tx, _rx) = std::sync::mpsc::channel();
+        mb.home = Some(tx);
+        mb.send(Probe(Arc::downgrade(&mb.state)));
+        drop(scope);
+        assert!(mb.state.queue.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn future_waker_coalesces_and_re_wakes_during_poll() {
+        use crate::*;
+        struct TwoStep {
+            polls: Rc<RefCell<usize>>,
+            waker: Rc<RefCell<Option<Waker>>>,
+        }
+        impl Future for TwoStep {
+            type Output = ();
+            fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+                let mut p = self.polls.borrow_mut();
+                *p += 1;
+                if *p == 1 {
+                    *self.waker.borrow_mut() = Some(cx.waker().clone());
+                    Poll::Pending
+                } else if *p == 2 {
+                    // Self-wake during poll must not be lost.
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                } else {
+                    Poll::Ready(())
+                }
+            }
+        }
+        let mut a = testing::TestApp::new(100.0, 100.0, col);
+        let polls = Rc::new(RefCell::new(0));
+        let waker = Rc::new(RefCell::new(None));
+        spawn(TwoStep { polls: polls.clone(), waker: waker.clone() });
+        assert_eq!(*polls.borrow(), 1);
+        // Multiple wakes before poll coalesce.
+        let w = waker.borrow_mut().take().unwrap();
+        w.wake_by_ref();
+        w.wake_by_ref();
+        w.wake();
+        a.update();
+        assert_eq!(*polls.borrow(), 3);
     }
 }
