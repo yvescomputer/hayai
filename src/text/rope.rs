@@ -91,6 +91,12 @@ impl Default for Rope {
 impl From<String> for Rope {
     fn from(s: String) -> Rope {
         let all = s.len();
+        if all == 0 {
+            return Rope::default();
+        }
+        if all <= PIECE {
+            return Rope(Tree::leaf(Piece::new(Arc::new(s), 0, all)));
+        }
         let buf = Arc::new(s);
         let cuts: Vec<usize> = (0..=all.div_ceil(PIECE)).map(|i| unicode::floor(&buf, (i * PIECE).min(all))).collect();
         let make = |c: &[usize]| c.windows(2).filter(|w| w[0] < w[1]).map(|w| Piece::new(buf.clone(), w[0], w[1])).collect::<Vec<_>>();
@@ -207,8 +213,14 @@ impl Rope {
     /// The text of a range. Only copied when it is in several pieces.
     pub fn get(&self, r: Range<usize>) -> Cow<'_, str> {
         let r = r.start.min(self.len())..r.end.min(self.len());
+        if r.is_empty() {
+            return "".into();
+        }
+        if let Some((at, _, p)) = self.0.at(r.start) && r.end <= at + p.len() {
+            return (&p.get()[r.start - at..r.end - at]).into();
+        }
         let mut it = self.pieces_in(r.clone()).map(|p| p.1);
-        let first = if r.is_empty() { "" } else { it.next().unwrap_or("") };
+        let first = it.next().unwrap_or("");
         if first.len() == r.len() {
             return first.into();
         }
@@ -259,9 +271,26 @@ impl Rope {
     }
     /// The bytes of a line without its line feed.
     pub fn line_range(&self, line: usize) -> Range<usize> {
-        let start = self.line_start(line);
+        let (at, before, p, off) = if line == 0 {
+            let Some((at, before, p)) = self.0.at(0) else { return 0..0 };
+            (at, before.0, p, 0)
+        } else {
+            let Some((at, before, p)) = self.0.find(|_, s| s.0 >= line) else { return self.len()..self.len() };
+            let off = after_feed(p.get().as_bytes(), line - before.0);
+            (at, before.0, p, off)
+        };
+        let start = at + off;
         if line + 1 >= self.lines() {
             return start..self.len();
+        }
+        if before + p.feeds > line {
+            let b = p.get().as_bytes();
+            let rel = b[off..].iter().position(|&c| c == b'\n').unwrap();
+            let mut end = off + rel;
+            if end > off && b[end - 1] == b'\r' {
+                end -= 1;
+            }
+            return start..at + end;
         }
         let mut end = self.line_start(line + 1) - 1;
         if end > start && self.byte(end - 1) == Some(b'\r') {
@@ -304,8 +333,26 @@ impl Rope {
 
     /// The nearest place between two `char`s at or before a byte, and never inside a line feed.
     pub fn floor(&self, at: usize) -> usize {
-        let (from, s, i) = self.around(at);
-        from.start + unicode::floor(&s, i)
+        let at = at.min(self.len());
+        if at == 0 || at == self.len() {
+            return at;
+        }
+        let Some((from, _, p)) = self.0.at(at) else { return 0 };
+        let b = p.get().as_bytes();
+        let mut i = at - from;
+        while i > 0 && b[i] & 0xC0 == 0x80 {
+            i -= 1;
+        }
+        if b[i] == b'\n' {
+            if i > 0 {
+                if b[i - 1] == b'\r' {
+                    i -= 1;
+                }
+            } else if from > 0 && self.byte(from - 1) == Some(b'\r') {
+                return from - 1;
+            }
+        }
+        from + i
     }
     /// The line a byte is in, and the place in it. Only the part of a very long line that matters for the next word.
     fn around(&self, at: usize) -> (Range<usize>, Cow<'_, str>, usize) {
@@ -421,5 +468,36 @@ mod tests {
         assert_eq!(t.next_grapheme(9), 9 + "👩‍👩‍👧".len());
         assert_eq!(t.word_at(5), 4..7);
         assert_eq!(t.floor(8), 7);
+    }
+
+    #[test]
+    fn floor_and_line_range_across_piece_boundaries() {
+        // Force a CRLF split right at a piece boundary (4096 bytes).
+        let mut s = "a".repeat(PIECE - 1);
+        s.push_str("\r\nsecond\r\n");
+        s.push_str(&"b".repeat(PIECE));
+        s.push_str("\r\nlast");
+        let mut t = Rope::from(s.clone());
+        assert_eq!(t.floor(PIECE), PIECE - 1);
+        assert_eq!(t.line_range(0), 0..PIECE - 1);
+        assert_eq!(t.line_range(1), PIECE + 1..PIECE + 7);
+        assert_eq!(t.line(1), "second");
+        // Single-leaf edits while shared (cloned) and unshared must both keep tree invariants.
+        let snap = t.clone();
+        for i in 0..40 {
+            let at = PIECE + 1 + i;
+            t.replace(at..at, "x");
+            s.insert(at, 'x');
+        }
+        assert!(t.0.check() < 6);
+        assert!(t == *s && snap != *s);
+        // Now unshared edits (unique Arc path) must also keep invariants.
+        drop(snap);
+        for _ in 0..40 {
+            t.replace(PIECE + 1..PIECE + 2, "");
+            s.remove(PIECE + 1);
+        }
+        assert!(t.0.check() < 6);
+        assert!(t == *s);
     }
 }
