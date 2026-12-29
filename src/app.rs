@@ -319,7 +319,7 @@ pub(crate) enum AppEvent {
     /// A spawned future's waker fired.
     Wake(u64),
     /// A mailbox has queued messages to drain.
-    Mailbox(u64),
+    Mailbox(crate::task::Delivery),
     /// The desktop is ready for the next frame.
     Refresh,
     #[cfg(target_os = "linux")]
@@ -726,7 +726,7 @@ pub(crate) fn handle(e: AppEvent) {
         AppEvent::Scrolled { layer, at, zoom } => crate::ui::scrolled(layer, at, zoom),
         AppEvent::Run(f) => f(),
         AppEvent::Wake(n) => crate::task::poll(n),
-        AppEvent::Mailbox(n) => crate::task::drain_mailbox(n),
+        AppEvent::Mailbox(delivery) => delivery.drain(),
         AppEvent::Refresh => crate::task::run_frames(),
         #[cfg(target_os = "linux")]
         AppEvent::Screens(s) => if screens().peek() != s {

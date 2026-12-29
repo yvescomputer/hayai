@@ -285,9 +285,40 @@ thread_local!(static BOXES: RefCell<FxHashMap<u64, Drain>> = RefCell::default())
 
 struct MailboxState<T> {
     queue: Mutex<Vec<T>>,
-    /// Coalesces multiple sends into one `AppEvent::Mailbox` wakeup while a drain is pending.
-    queued: AtomicBool,
     alive: AtomicBool,
+}
+
+trait Close {
+    fn close(&self);
+}
+impl<T> Close for MailboxState<T> {
+    fn close(&self) {
+        self.alive.store(false, Ordering::Relaxed);
+        // A message's destructor may itself send mail.
+        let pending = std::mem::take(&mut *self.queue.lock().unwrap_or_else(|e| e.into_inner()));
+        drop(pending);
+    }
+}
+
+/// If the app exits with an event still in the channel, nobody will drain this batch.
+pub(crate) struct Delivery {
+    n: u64,
+    pending: Option<Arc<dyn Close + Send + Sync>>,
+}
+impl Delivery {
+    pub(crate) fn drain(mut self) {
+        if let Some(f) = BOXES.with(|b| b.borrow().get(&self.n).cloned()) {
+            self.pending = None;
+            (f.borrow_mut())();
+        }
+    }
+}
+impl Drop for Delivery {
+    fn drop(&mut self) {
+        if let Some(s) = &self.pending {
+            s.close();
+        }
+    }
 }
 
 /// For threads that report again and again: what they `send`, from anywhere, `f` gets on the app thread. It ends with the
@@ -303,14 +334,12 @@ pub fn mailbox<T: Send + 'static>(mut f: impl FnMut(T) + 'static) -> Mailbox<T> 
     let n = id();
     let state = Arc::new(MailboxState {
         queue: Mutex::new(Vec::new()),
-        queued: AtomicBool::new(false),
         alive: AtomicBool::new(true),
     });
     let s = state.clone();
     let mut buf = Vec::new();
     BOXES.with(|b| {
         b.borrow_mut().insert(n, Rc::new(RefCell::new(move || {
-            s.queued.swap(false, Ordering::SeqCst);
             {
                 let mut q = s.queue.lock().unwrap_or_else(|e| e.into_inner());
                 if q.is_empty() {
@@ -331,8 +360,7 @@ pub fn mailbox<T: Send + 'static>(mut f: impl FnMut(T) + 'static) -> Mailbox<T> 
     });
     let cleanup_state = state.clone();
     crate::reactive::on_cleanup(move || {
-        cleanup_state.alive.store(false, Ordering::Relaxed);
-        cleanup_state.queue.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        cleanup_state.close();
         drop(BOXES.with(|b| b.borrow_mut().remove(&n)));
     });
     Mailbox { n, home: reports_to(None), state }
@@ -351,27 +379,22 @@ impl<T> Clone for Mailbox<T> {
 impl<T: Send + 'static> Mailbox<T> {
     /// Returns at once, and nothing happens if the app is gone.
     pub fn send(&self, v: T) {
+        let Some(home) = &self.home else { return };
         if !self.state.alive.load(Ordering::Relaxed) {
             return;
         }
-        {
+        let first = {
             let mut q = self.state.queue.lock().unwrap_or_else(|e| e.into_inner());
             if !self.state.alive.load(Ordering::Relaxed) {
                 return;
             }
+            let first = q.is_empty();
             q.push(v);
+            first
+        };
+        if first {
+            _ = home.send(AppEvent::Mailbox(Delivery { n: self.n, pending: Some(self.state.clone()) }));
         }
-        if !self.state.queued.swap(true, Ordering::SeqCst) {
-            if let Some(h) = &self.home {
-                _ = h.send(AppEvent::Mailbox(self.n));
-            }
-        }
-    }
-}
-
-pub(crate) fn drain_mailbox(n: u64) {
-    if let Some(f) = BOXES.with(|b| b.borrow().get(&n).cloned()) {
-        (f.borrow_mut())();
     }
 }
 
@@ -505,6 +528,42 @@ mod tests {
         a.update();
         assert_eq!(*got.borrow(), [0, 1]);
         drop(sc);
+    }
+
+    #[test]
+    fn mailbox_drops_messages_when_the_app_is_gone() {
+        let payload = Arc::new(());
+        for pending in [false, true] {
+            let (mut mb, _scope) = crate::scope(|| mailbox(|_: Arc<()>| unreachable!()));
+            mb.home = None;
+            mb.send(payload.clone());
+            assert_eq!(Arc::strong_count(&payload), 1);
+            let (tx, rx) = std::sync::mpsc::channel();
+            mb.home = Some(tx);
+            if pending {
+                mb.send(payload.clone());
+                assert_eq!(Arc::strong_count(&payload), 2);
+            }
+            drop(rx);
+            mb.send(payload.clone());
+            assert_eq!(Arc::strong_count(&payload), 1);
+        }
+    }
+
+    #[test]
+    fn mailbox_cleanup_drops_messages_outside_the_queue_lock() {
+        struct Probe(std::sync::Weak<MailboxState<Probe>>);
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                assert!(self.0.upgrade().unwrap().queue.try_lock().is_ok());
+            }
+        }
+        let (mut mb, scope) = crate::scope(|| mailbox(|_: Probe| unreachable!()));
+        let (tx, _rx) = std::sync::mpsc::channel();
+        mb.home = Some(tx);
+        mb.send(Probe(Arc::downgrade(&mb.state)));
+        drop(scope);
+        assert!(mb.state.queue.lock().unwrap().is_empty());
     }
 
     #[test]
