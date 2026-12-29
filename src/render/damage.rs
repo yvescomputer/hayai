@@ -106,6 +106,10 @@ pub fn changed(old: &Frame, new: &Frame, news: impl Fn(Option<ContentId>, &[Run]
 /// have to find it as it was below them.
 pub fn grown(mut area: Area, f: &Frame, window: Scissor) -> Scissor {
     area = inside(area, window);
+    if area == NOTHING {
+        // Even the one pixel needed to present may be behind glass.
+        area = [window[0], window[1], window[0] + 1, window[1] + 1].map(|v| v as f32);
+    }
     loop {
         let before = area;
         for d in &f.draws {
@@ -121,10 +125,6 @@ pub fn grown(mut area: Area, f: &Frame, window: Scissor) -> Scissor {
         if area == before {
             break;
         }
-    }
-    if area == NOTHING {
-        // Something has to be shown.
-        return [window[0], window[1], window[0] + 1, window[1] + 1];
     }
     [area[0].floor() as i32, area[1].floor() as i32, area[2].ceil() as i32, area[3].ceil() as i32]
 }
@@ -176,6 +176,8 @@ mod tests {
         // Behind the first, which is behind the second.
         assert_eq!(grown([290.0, 290.0, 295.0, 295.0], &f, ALL), [270, 270, 480, 480]);
         assert_eq!(grown(NOTHING, &f, ALL), [0, 0, 1, 1]);
+        f.draws.push(glass(0.0));
+        assert_eq!(grown(NOTHING, &f, ALL), [0, 0, 80, 80]);
         assert_eq!(grown([-50.0, 990.0, 20.0, 1200.0], &f, ALL), [0, 990, 20, 1000]);
     }
 }
