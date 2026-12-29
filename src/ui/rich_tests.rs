@@ -427,6 +427,21 @@ fn markdown_that_grows_is_the_same() {
     }
 }
 
+#[test]
+fn a_markdown_link_under_the_pointer_becomes_plain_text() {
+    let said = signal("Read [here](x)".to_string());
+    let mut t = TestApp::new(400.0, 200.0, move || markdown(said, &Markdown::default()));
+    let el = t.get("Read here");
+    let cursor = |t: &TestApp| t.requests.iter().rev().find_map(|r| if let Request::Cursor(_, c) = r { Some(*c) } else { None });
+    let (x, y) = at(el, 6);
+    t.move_to(x, y);
+    assert_eq!(cursor(&t), Some(Cursor::Hand));
+    said.set("Read here".to_string());
+    t.update();
+    assert_eq!(t.get("Read here"), el);
+    assert_eq!(cursor(&t), Some(Cursor::Arrow));
+}
+
 /// Whatever is written on, what was there before it stays the same element.
 #[test]
 fn markdown_that_grows_keeps_its_elements() {

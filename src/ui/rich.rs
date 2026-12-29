@@ -151,6 +151,8 @@ pub fn rich<M>(r: impl Prop<Rich, M>) -> El {
 /// Lets a text element show something else.
 pub(super) fn show(el: El, r: Rich) {
     if ui(|u| !u.n(el.0).children.is_empty()) {
+        // Clear the hand cursor while the old link still remembers the pointer.
+        hover_link(el, None);
         el.clear();
     }
     let links = r.links.iter().map(|(range, _, f)| {
