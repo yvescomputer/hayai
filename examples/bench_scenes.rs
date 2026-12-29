@@ -1,5 +1,5 @@
 //! The screens bench/compare.sh measures. The same ones exist in bench/gpui and bench/electron.
-//! usage: bench_scenes dash5|dash20|open|springs|rich|type|chat|table|graph|page|layers|burn     SHARE=20 (percent of the cells that change per frame)
+//! usage: bench_scenes dash5|dash20|open|springs|rich|type|chat|table|graph|page|fade|layers|burn     SHARE=20 (percent of the cells that change per frame)
 #[path = "scenes/apps.rs"]
 mod apps;
 use hayai::*;
@@ -110,6 +110,13 @@ fn layers() -> El {
     })))).child(col().pin(Some(1200.0), Some(700.0), None, None).size(60.0, 60.0).radius(12.0).bg(rgb(0xE9546B)).looping(Loop::Spin { period: 1.4 }))
 }
 
+/// Two long pages that give way to each other twice a second. The new one fades in.
+fn fade() -> El {
+    let nr = signal(0usize);
+    every(Duration::from_millis(500), move || nr.update(|n| *n = 1 - *n));
+    col().fill().swap(nr, |n| apps::long_page(n).enter(Motion::FADE))
+}
+
 /// Keeps the GPU busy for others: a shader that computes for nothing. BURN= how much, 400 is about half of an RTX 5090.
 fn burn() -> El {
     let n: u32 = std::env::var("BURN").ok().and_then(|s| s.parse().ok()).unwrap_or(400);
@@ -131,6 +138,7 @@ fn main() {
         "table" => apps::table_live(),
         "graph" => apps::graph(),
         "page" => apps::page(),
+        "fade" => fade(),
         "rich" => col().grow().child(rich()),
         s => panic!("no scene {s}"),
     });

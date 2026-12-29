@@ -165,3 +165,21 @@ pub fn page() -> El {
         line.pad(24.0, 9.0).child(text(s.join(" ")).w(760.0).font(17.0, 400.0).line_height(28.0 / 17.0).color(rgb(0xD5D8DE)))
     }).fill()
 }
+
+// ---- Two pages ----
+
+/// A page as large as those of real apps: 60 paragraphs, a list and a table, all of it there at once.
+pub fn long_page(nr: usize) -> El {
+    let prose = prose();
+    let line = |k: usize| prose[(nr * 11 + k * 7) % prose.len()].replace(['*', '`'], "");
+    let text_ = |s: String| text(s).font(16.0, 400.0).line_height(1.6).color(rgb(0xD5D8DE));
+    let part = |k: usize| col().gap(12.0).children([
+        text(format!("Part {k} of page {nr}")).font(24.0, 700.0).color(INK),
+        text_((0..4).map(|i| line(k * 5 + i)).collect::<Vec<_>>().join(" ")),
+        text_((0..5).map(|i| line(k * 9 + i)).collect::<Vec<_>>().join(" ")),
+        col().gap(6.0).children((0..6).map(|i| row().gap(10.0).children([col().size(6.0, 6.0).radius(3.0).bg(QUIET), text_(line(k * 3 + i)).one_line()]))),
+        col().radius(10.0).border(1.0, rgb(0x343945)).children((0..12).map(|r| row().h(30.0).align(Align::Center).bg(rgb(if r % 2 == 0 { 0x15181E } else { 0x1B1E25 })).children(
+            (0..6).map(|c| text(if c == 0 { NAMES[(r + k + nr) % 8].to_string() } else { ((r * 7919 + c * 104_729 + k + nr) % 99_991).to_string() }).w(120.0).font(13.0, 450.0).color(INK).one_line())))),
+    ]);
+    col().fill().scroll().pad(40.0, 40.0).align(Align::Center).child(col().w(800.0).gap(28.0).children((0..30).map(part)))
+}
