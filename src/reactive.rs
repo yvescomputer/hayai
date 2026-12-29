@@ -161,7 +161,7 @@ impl ReadGuard {
         assert!(c.type_id.get() == TypeId::of::<T>(), "signal type mismatch");
         let b = c.borrow.get();
         assert!(b >= 0, "signal is already mutably borrowed");
-        c.borrow.set(b + 1);
+        c.borrow.set(b.checked_add(1).expect("too many signal borrows"));
         ReadGuard { val_idx, cell }
     }
     #[inline]
@@ -520,7 +520,7 @@ impl Runtime {
                 if page_idx >= self.vals.len() {
                     self.grow_vals();
                 }
-                self.val_len = i + 1;
+                self.val_len = i.checked_add(1).expect("too many signal values");
                 i
             }
         };
@@ -542,6 +542,7 @@ impl Runtime {
     #[inline]
     fn alloc(&mut self, val_idx: u32, site: Site) -> Id {
         let i = self.free.pop().unwrap_or_else(|| {
+            assert!(self.slots.len() < NO_ONE as usize, "too many reactive slots");
             self.slots.push(Slot::default());
             self.slots.len() as u32 - 1
         });
