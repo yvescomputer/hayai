@@ -137,7 +137,14 @@ impl TextSystem {
     }
 
     fn lines(&mut self, s: &Shaped, st: &TextStyle, wrap: Wrap, max_w: f32) -> Lines {
-        let mut b = Breaker { s, max_w, wrap, out: Lines { lines: vec![], segs: vec![], extras: vec![], width: 0.0, height: 0.0, limit: max_w, wrap, cut: false }, tab: 0.0, hang: 0.0 };
+        let mut pens = std::mem::take(&mut self.pens);
+        if pens.len() <= s.clusters.len() {
+            pens.resize(s.clusters.len() + 1, 0.0);
+        }
+        // About as many lines and pieces as there will be.
+        let most = s.paras.len() + s.natural.get().map_or(0, |n| (n.width / max_w.max(1.0)) as usize).min(s.clusters.len() / 8);
+        let out = Lines { lines: Vec::with_capacity(most), segs: Vec::with_capacity(most * 2 + s.runs.len()), extras: vec![], width: 0.0, height: 0.0, limit: max_w, wrap, cut: false };
+        let mut b = Breaker { s, max_w, wrap, out, pens, levels: vec![], tab: 0.0, hang: 0.0 };
         let base = &s.styles[0];
         b.tab = (base.space * wrap.tab).max(1.0);
         let extra = |t: &mut TextSystem, c: &str| {
@@ -171,7 +178,7 @@ impl TextSystem {
                 } else {
                     let to = if done { end } else { line.end };
                     let h = if line.hyphen { hyphen.as_ref() } else { None };
-                    b.push(&[(start, line.end)], h.map(|h| (h, 1)), (start, to), para.level, line.width, done);
+                    b.push(&[(start, line.end)], true, h.map(|h| (h, 1)), (start, to), para.level, line.width, done);
                 }
                 if b.out.lines.len() >= limit {
                     b.out.cut = too_many;
@@ -184,6 +191,9 @@ impl TextSystem {
                     break;
                 }
             }
+        }
+        if b.pens.len() < 100_000 {
+            self.pens = b.pens;
         }
         b.out
     }
@@ -202,6 +212,9 @@ struct Breaker<'a> {
     tab: f32,
     /// Of the line that is being made.
     hang: f32,
+    /// Where `next` found each cluster to stand in its line, and the one after the last.
+    pens: Vec<f32>,
+    levels: Vec<u8>,
     out: Lines,
 }
 
@@ -227,32 +240,49 @@ impl Breaker<'_> {
     }
 
     /// Takes as much as fits, starting at cluster `from`.
-    fn next(&self, from: usize, end: usize, max: f32, hyphen: f32) -> Next {
-        let breaks: &[u64] = if max.is_finite() { self.s.breaks() } else { &[] };
+    fn next(&mut self, from: usize, end: usize, max: f32, hyphen: f32) -> Next {
+        let s = self.s;
+        let breaks: &[u64] = if max.is_finite() { s.breaks() } else { &[] };
+        let (tracking, limit) = (s.styles[0].tracking, max + 0.01);
         // Letter spacing after the last letter does not count.
-        let loose = self.s.styles[0].tracking.max(0.0);
+        let loose = tracking.max(0.0);
+        let mut pens = std::mem::take(&mut self.pens);
         let (mut pen, mut visible) = (0.0f32, 0.0f32);
         let mut good: Option<Next> = None;
-        for c in from..end {
-            let cl = self.s.clusters[c];
-            let adv = self.adv(c, pen);
-            if cl.flags & SPACE != 0 {
-                pen += adv;
-            } else {
-                if pen + adv - loose > max + 0.01 && c > from {
-                    return good.unwrap_or(Next { end: c, width: visible, hyphen: false });
+        let mut c = from;
+        'line: while c < end {
+            // As many as there are bits in a word of `breaks`.
+            let to = end.min((c / 64 + 1) * 64);
+            let mut bits = breaks.get(c / 64).map_or(0, |b| b >> (c % 64));
+            for (cl, p) in s.clusters[c..to].iter().zip(&mut pens[c..to]) {
+                *p = pen;
+                if cl.flags & SPACE != 0 {
+                    pen += self.adv(c, pen);
+                } else {
+                    let after = pen + cl.adv;
+                    if after - loose > limit && c > from {
+                        good = good.or(Some(Next { end: c, width: visible, hyphen: false }));
+                        break 'line;
+                    }
+                    pen = after;
+                    visible = pen - tracking;
                 }
-                pen += adv;
-                visible = pen - self.s.styles[0].tracking;
+                c += 1;
+                if bits & 1 != 0 {
+                    let soft = cl.flags & SOFT_HYPHEN != 0;
+                    if !soft || visible + hyphen <= max {
+                        good = Some(Next { end: c, width: visible, hyphen: soft });
+                    }
+                }
+                bits >>= 1;
             }
-            if max.is_finite() && breaks[c / 64] >> (c % 64) & 1 != 0 {
-                let soft = cl.flags & SOFT_HYPHEN != 0;
-                if !soft || visible + hyphen <= max {
-                    good = Some(Next { end: c + 1, width: visible, hyphen: soft });
-                }
+            if c == end {
+                pens[end] = pen;
+                good = Some(Next { end, width: visible.max(0.0), hyphen: false });
             }
         }
-        Next { end, width: visible.max(0.0), hyphen: false }
+        self.pens = pens;
+        good.unwrap_or(Next { end, width: 0.0, hyphen: false })
     }
 
     /// One line with dots in place of what does not fit, or of what comes after it.
@@ -291,17 +321,19 @@ impl Breaker<'_> {
         }
         let ranges = [(from, a), (b, content)];
         let width = ranges.iter().flat_map(|r| r.0..r.1).map(|c| self.s.clusters[c].adv).sum::<f32>() + dots_w;
-        self.push(&ranges, Some((dots, 1)), (from, end), level, width.min(self.max_w), true);
+        self.push(&ranges, false, Some((dots, 1)), (from, end), level, width.min(self.max_w), true);
         self.out.cut = true;
     }
 
-    /// Adds a line showing `ranges` of clusters, with `extra` after the range of that number.
-    fn push(&mut self, ranges: &[(usize, usize)], extra: Option<(&Rc<Shaped>, usize)>, whole: (usize, usize), level: u8, width: f32, last: bool) {
+    /// Adds a line showing `ranges` of clusters, with `extra` after the range of that number. `known`: they are what `next` went over last.
+    #[allow(clippy::too_many_arguments)]
+    fn push(&mut self, ranges: &[(usize, usize)], known: bool, extra: Option<(&Rc<Shaped>, usize)>, whole: (usize, usize), level: u8, width: f32, last: bool) {
         let s = self.s;
         let first_seg = self.out.segs.len();
         // Pieces in the order of the text: cut at runs, and before the spaces at the end.
         let mut segs: Vec<Seg> = std::mem::take(&mut self.out.segs);
-        let mut levels: Vec<u8> = vec![];
+        let mut levels = std::mem::take(&mut self.levels);
+        levels.clear();
         let (mut pen, mut hanging) = (0.0, 0.0);
         let (mut above, mut below) = (s.styles[0].above, s.styles[0].below);
         let visible_end = |(a, b): (usize, usize)| (a..b).rev().find(|c| s.clusters[*c].flags & SPACE == 0).map_or(a, |c| c + 1);
@@ -319,8 +351,10 @@ impl Breaker<'_> {
                     to = to.min(solid);
                 }
                 let from = pen;
-                for k in c..to {
-                    pen += self.adv(k, pen);
+                if known {
+                    pen = self.pens[to];
+                } else {
+                    pen = (c..to).fold(pen, |pen, k| pen + self.adv(k, pen));
                 }
                 if c >= solid {
                     hanging += pen - from;
@@ -358,6 +392,7 @@ impl Breaker<'_> {
                 new[to] = old[from];
             }
         }
+        self.levels = levels;
         // Spaces at the end hang out: to the right, or in right to left text to the left.
         let mut x = if level % 2 == 1 { -hanging } else { 0.0 };
         for g in new.iter_mut() {

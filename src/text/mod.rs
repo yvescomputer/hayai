@@ -278,6 +278,8 @@ pub struct TextSystem {
     fonts: fonts::Fonts,
     words: shape::Words,
     shaped: Aging<Rc<Shaped>, 4000>,
+    /// Room for `layout` to work in.
+    pens: Vec<f32>,
     /// Text asked for since this was last cleared is not final: a font is on its way.
     pub(crate) waiting: bool,
     pub(crate) atlas: atlas::Atlas,
@@ -290,7 +292,7 @@ pub struct TextSystem {
 impl TextSystem {
     pub(crate) fn new() -> Self {
         TextSystem {
-            fonts: fonts::Fonts::new(), words: Default::default(), shaped: Default::default(), waiting: false, atlas: Default::default(),
+            fonts: fonts::Fonts::new(), words: Default::default(), shaped: Default::default(), pens: vec![], waiting: false, atlas: Default::default(),
             strikes: Default::default(), wish: None, system: None,
         }
     }
