@@ -266,6 +266,8 @@ A signal that changes costs as much as what it changes, whatever else is on the 
 * The driver and Vulkan: from 12 small runs in a row on, shapes and glyphs of any number of layers go to the GPU in one call
   (`Stretch` in `render/vulkan.rs`, `shaders/many.*`). They share their code with `shape.frag` and `glyph.frag` through
   `shape.glsl` and `glyph.glsl`.
+* Where a layer begins with one opaque colour over the whole window, Vulkan clears to that colour and draws nothing below it
+  (`Gpu::ground`). A background without round corners, border or gradient is therefore almost free.
 
 Which call to use when a node changes:
 
