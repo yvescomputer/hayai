@@ -38,19 +38,16 @@ pub type Program = Arc<dyn Fn(&Surface, Area, &ShaderQuad, &LayerData, f32) + Se
 
 const TILE: [i32; 2] = [256, 64];
 
-/// Fresh memory that several threads look at for the first time.
+/// Has the kernel hand out fresh shared memory before it is drawn to. Otherwise every 4 KB are a fault of their own, and threads
+/// that draw at the same time mostly wait for each other in there: five times the work for the same result.
 #[cfg(target_os = "linux")]
-struct Shared(*mut u32);
-#[cfg(target_os = "linux")]
-unsafe impl Sync for Shared {}
-#[cfg(target_os = "linux")]
-impl Shared {
-    fn touch(&self, from: usize, to: usize) {
-        (from..to).step_by(4096).for_each(|at| unsafe { self.0.byte_add(at).write_volatile(0) });
-    }
+fn fill(pool: &Pool, px: *mut u32, bytes: usize) {
+    // More at a time gets in each other's way again.
+    const PART: usize = 12 << 20;
+    let at = px as usize;
+    // Before Linux 5.14 this does nothing, and the memory comes when it is drawn to.
+    pool.run(bytes.div_ceil(PART), &|i| _ = unsafe { libc::madvise((at + i * PART) as *mut _, PART.min(bytes - i * PART), libc::MADV_POPULATE_WRITE) });
 }
-#[cfg(target_os = "linux")]
-const PART: usize = 1 << 20;
 
 #[derive(Clone, Copy)]
 enum What {
@@ -604,8 +601,7 @@ impl Renderer for Soft {
                 if self.targets.is_empty() {
                     // The first picture is waiting for the app anyway. By then its memory should really be there.
                     let bytes = w.max(1) as usize * h.max(1) as usize * 4;
-                    let px = Shared(desktop.ready(&mut screen, bytes)?);
-                    self.pool.run(bytes.div_ceil(PART), &|i| px.touch(i * PART, ((i + 1) * PART).min(bytes)));
+                    desktop.ready(&self.pool, &mut screen, bytes)?;
                 }
                 Out::Shared(screen)
             }
@@ -709,7 +705,7 @@ impl Renderer for Soft {
             }
             #[cfg(target_os = "linux")]
             Out::Shared(screen) => {
-                let (page, to) = self.desktop.as_mut().unwrap().start(screen, t.size, f.clear[3] >= 1.0)?;
+                let (page, to) = self.desktop.as_mut().unwrap().start(&self.pool, screen, t.size, f.clear[3] >= 1.0)?;
                 self.work.list(f, &self.contents, &mut self.textures, &self.shaders, t.size, &self.glyphs);
                 self.work.sort(t.size, screen.hashes(page));
                 self.work.draw(&self.pool, &self.atlas, &self.textures, t.size, to);
