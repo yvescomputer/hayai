@@ -481,6 +481,8 @@ pub(crate) struct Ui {
     zones: zone::Zones,
     /// Working memory of the layout.
     items: Vec<layout::Item>,
+    /// Any element has ever asked for baseline alignment, so `leads` has to check.
+    pub(super) has_baseline: bool,
     /// The tree for assistive technology, while something uses it.
     pub a11y: Option<Box<crate::a11y::Tree>>,
     pub a11y_next: u32,
@@ -502,7 +504,7 @@ fn empty() -> Ui {
         nodes: Default::default(), next_layer: 1, free_layers: vec![], next_id: 0, text: TextSystem::new(), waiting: Default::default(), windows: vec![], reserved: vec![],
         picked: None, selection_color: rgb(0x3B82F6).a(0.35),
         dirty_content: Default::default(), dirty_paint: vec![], relayout: vec![], epoch: 0, spill: 0.0, scratch: Content::default(), passed: vec![], batcher: Default::default(), dirty_props: Default::default(),
-        lists: vec![], scroll_to: vec![], ready: vec![], layer_nodes: vec![], chunks: vec![], cutting: false, calm: false, zoom: 1.0, floats: vec![], active: None, drifting: None, moved: false, zooming: 0, ops: vec![], requests: vec![], resized: vec![], placed: vec![], items: vec![],
+        lists: vec![], scroll_to: vec![], ready: vec![], layer_nodes: vec![], chunks: vec![], cutting: false, calm: false, zoom: 1.0, floats: vec![], active: None, drifting: None, moved: false, zooming: 0, ops: vec![], requests: vec![], resized: vec![], placed: vec![], items: vec![], has_baseline: false,
         a11y: None, a11y_next: 0, ring: Default::default(), hands_on_links: false, scopes: vec![], autofocus: vec![], shortcuts: vec![], want_row: None,
         zones: Default::default(),
     }
@@ -1348,6 +1350,9 @@ impl Ui {
     }
     /// Its first line of text is what something around it is aligned by.
     fn leads(&self, mut id: NodeId) -> bool {
+        if !self.has_baseline {
+            return false;
+        }
         loop {
             let up = self.n(id).parent;
             if up == NONE {

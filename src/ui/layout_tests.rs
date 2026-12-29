@@ -158,6 +158,16 @@ fn grid_fills_with_as_many_columns_as_fit() {
 }
 
 #[test]
+fn a_small_grid_share_stays_finite_when_the_others_reach_their_minimum() {
+    let mut tracks = [Track::MinFr(5.3, 1_000_000.0); 11];
+    tracks[10] = Track::Fr(0.1);
+    let k: [El; 11] = cells(|_| col());
+    show(grid(tracks).children(k), 53.0, 20.0);
+    let last = rect(k[10]);
+    assert!((last.x + last.w - 53.0).abs() < 0.001);
+}
+
+#[test]
 fn grid_tracks_with_limits_and_fixed_places() {
     let k: [El; 3] = cells(|_| col().h(20.0));
     k[2].cell(0, 1).span(3, 1);
