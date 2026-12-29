@@ -314,6 +314,8 @@ pub(crate) struct Spot {
     pub area: batch::Area,
     /// Has other instances, or a mixed order: only the whole layer can be painted again.
     pub mixed: bool,
+    /// Text that nothing comes after: it may go on below its area where no layer is.
+    pub open: bool,
 }
 
 /// Where a shadow falls.

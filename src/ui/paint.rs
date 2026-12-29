@@ -109,13 +109,57 @@ impl Ui {
         }
     }
 
+    /// Whether nothing next to it or around it is painted after it into the same layer.
+    fn ends_layer(&self, mut id: NodeId) -> bool {
+        while self.nodes.at(id).layer.is_none() {
+            let up = self.nodes.at(id).parent;
+            if up == NONE || self.nodes.at(up).children.last() != Some(&id) {
+                return false;
+            }
+            id = up;
+        }
+        true
+    }
+
+    /// Where a layer in `parent` can be.
+    fn layer_place(&self, id: NodeId, parent: Rect) -> Rect {
+        let n = self.nodes.at(id);
+        match n.ext.as_ref().and_then(|e| e.reach) {
+            Some((a, _)) => Rect { x: parent.x + a.x, y: parent.y + a.y, ..a },
+            None => n.place(parent, false),
+        }
+    }
+
+    /// Whether `r` meets a layer that comes before `id` in the same layer. They may have moved since that was painted.
+    fn meets_layer(&self, id: NodeId, r: Rect) -> bool {
+        // None: go on after this element.
+        fn look(u: &Ui, at: NodeId, parent: Rect, id: NodeId, r: &Rect) -> Option<bool> {
+            let n = u.nodes.at(at);
+            if at == id {
+                return Some(false);
+            }
+            if n.st.hidden {
+                return None;
+            }
+            if n.layer.is_some() {
+                return (n.st.z <= 0 && touch(&u.layer_place(at, parent), r)).then_some(true);
+            }
+            let place = n.place(parent, false);
+            n.children.iter().find_map(|c| look(u, *c, place, id, r))
+        }
+        let mut root = id;
+        while self.nodes.at(root).layer.is_none() {
+            root = self.nodes.at(root).parent;
+        }
+        self.nodes.at(root).children.iter().find_map(|c| look(self, *c, Rect::default(), id, &r)).unwrap_or(true)
+    }
+
     /// Whether the element paints something where a layer before it is.
     fn passes_under(&self, id: NodeId, r: Rect) -> bool {
         let n = self.nodes.at(id);
         let paints = !n.fill.invisible() || n.border.is_some() || n.shadow.is_some() || n.text.is_some()
             || n.ext.as_ref().is_some_and(|e| e.hover_fill.is_some() || !e.shadows.is_empty() || e.widget.is_some());
-        let touch = |a: &Rect| a.x + a.w > r.x + 0.5 && r.x + r.w > a.x + 0.5 && a.y + a.h > r.y + 0.5 && r.y + r.h > a.y + 0.5;
-        paints && self.passed.iter().any(touch)
+        paints && self.passed.iter().any(|a| touch(a, &r))
     }
     fn paint_node(&mut self, id: NodeId, parent: Rect, out: &mut Content, layers: &mut Vec<(i16, LayerId)>, top: bool, s: f32) {
         let n = self.nodes.at(id);
@@ -126,11 +170,8 @@ impl Ui {
             if let Some((l, _)) = &n.layer {
                 layers.push((n.st.z, *l));
                 if n.st.z <= 0 {
-                    let r = n.place(parent, false);
-                    self.passed.push(match n.ext.as_ref().and_then(|e| e.reach) {
-                        Some((a, _)) => Rect { x: parent.x + a.x, y: parent.y + a.y, ..a },
-                        None => r,
-                    });
+                    let r = self.layer_place(id, parent);
+                    self.passed.push(r);
                 }
                 return;
             }
@@ -164,16 +205,18 @@ impl Ui {
                 area = p;
             }
         }
+        // Nothing comes after it that could be covered: text that is still arriving gets more lines.
+        let open = n.varies && n.text.is_some() && !top && self.ends_layer(id);
         let start = (from.0 as u32, from.1 as u32);
         let end = (out.shapes.len() as u32, out.glyphs.len() as u32);
         if mixed {
             self.batcher.add_fixed(start, end, &out.runs);
         } else {
-            self.batcher.add(start, end, area);
+            self.batcher.add(start, end, if open { [area[0], area[1], area[2], f32::MAX] } else { area });
         }
         out.runs.clear();
         let n = self.nodes.at_mut(id);
-        n.spot = Spot { epoch, chunk, shape: start.0, glyph: start.1, shapes: end.0 - start.0, glyphs: end.1 - start.1, area, mixed };
+        n.spot = Spot { epoch, chunk, shape: start.0, glyph: start.1, shapes: end.0 - start.0, glyphs: end.1 - start.1, area, mixed, open };
         n.repaint = Repaint::No;
         let mut i = 0;
         while let Some(&c) = self.nodes.at(id).children.get(i) {
@@ -263,7 +306,10 @@ impl Ui {
         self.paint_own(id, r, s, new, false);
         let (shapes, glyphs) = (new.shapes.len(), new.glyphs.len());
         let area = batch::area(&new.shapes, &new.glyphs);
-        let fits = inside(area, spot.area);
+        let mut fits = inside(area, spot.area);
+        if !fits && spot.open && inside(area, [spot.area[0], spot.area[1], spot.area[2], f32::MAX]) && !self.meets_layer(id, r) {
+            (fits, self.nodes.at_mut(id).spot.area[3]) = (true, area[3]);
+        }
         let n = self.nodes.at(id);
         if !fits && !top && n.varies && shapes == 0 && self.n(n.parent).children.len() == 1 {
             let p = pixels(parent, s);
@@ -274,6 +320,10 @@ impl Ui {
             return false;
         }
         if shapes > spot.shapes as usize || glyphs > spot.glyphs as usize {
+            // Text at the end that has become longer goes on: room for that, or all of the layer is painted with every word.
+            let more = n.text.is_some() && glyphs > 16 && self.ends_layer(id);
+            let (shapes, glyphs) = if more { (shapes + 4 * (shapes > 0) as usize, glyphs + (glyphs / 2).max(32)) } else { (shapes, glyphs) };
+            let n = self.nodes.at_mut(id);
             n.want = (shapes.min(255) as u8, glyphs.next_multiple_of(4).min(65535) as u16);
             return false;
         }
@@ -593,6 +643,9 @@ fn both(a: Rect, b: Rect) -> Rect {
     Rect { x, y, w: (a.x + a.w).max(b.x + b.w) - x, h: (a.y + a.h).max(b.y + b.h) - y }
 }
 
+fn touch(a: &Rect, b: &Rect) -> bool {
+    a.x + a.w > b.x + 0.5 && b.x + b.w > a.x + 0.5 && a.y + a.h > b.y + 0.5 && b.y + b.h > a.y + 0.5
+}
 fn pixels(r: Rect, s: f32) -> batch::Area {
     [(r.x * s).round(), (r.y * s).round(), ((r.x + r.w) * s).round(), ((r.y + r.h) * s).round()]
 }
