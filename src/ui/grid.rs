@@ -220,7 +220,6 @@ fn size_tracks(tracks: &[Track], want: &[f32], avail: f32, gap: f32, stretch: bo
                     out[i].1 = v.max(min);
                     if v < min {
                         fixed += min;
-                        total_fr -= f;
                         false
                     } else {
                         true
@@ -229,6 +228,8 @@ fn size_tracks(tracks: &[Track], want: &[f32], avail: f32, gap: f32, stretch: bo
                 if open.len() == n {
                     break;
                 }
+                // Subtracting large shares can round the remaining ones down to zero.
+                total_fr = open.iter().map(|&i| share(i).unwrap().0).sum();
             }
         }
         if !shared && stretch && free > 0.0 {
