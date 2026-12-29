@@ -319,6 +319,7 @@ impl TextSystem {
         self.system = look.or(self.system);
         if loaded {
             self.shaped = Default::default();
+            self.words.recent.clear();
         }
         (found || loaded, self.smooth_changed())
     }

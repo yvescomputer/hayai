@@ -105,6 +105,7 @@ pub(crate) struct Shaped {
     /// Something in it waits for a font.
     pub(super) waiting: bool,
     style: Box<(TextStyle, Vec<SpanRun>)>,
+    pub(super) lang: Lang,
     breaks: OnceCell<Vec<u64>>,
     /// Without a width limit, and for the last few widths.
     pub(super) natural: OnceCell<Rc<Lines>>,
@@ -155,18 +156,57 @@ impl Shaped {
     pub(super) fn breaks(&self) -> &[u64] {
         self.breaks.get_or_init(|| {
             let mut bits = vec![0u64; self.clusters.len().div_ceil(64)];
-            let mut at = 0;
-            unicode::line_breaks(&self.text, |byte, _| {
-                while self.clusters.get(at).is_some_and(|c| (c.byte as usize) < byte || c.byte as usize == byte && c.flags & PAD_END != 0) {
-                    at += 1;
-                }
-                // Inside a cluster nothing can break.
-                if at > 0 && self.clusters.get(at).is_none_or(|c| c.byte as usize == byte) {
-                    bits[(at - 1) / 64] |= 1 << ((at - 1) % 64);
-                }
-            });
+            self.find_breaks(&mut bits, 0, 0);
             bits
         })
+    }
+    /// The same from a byte and its cluster on.
+    fn find_breaks(&self, bits: &mut [u64], from: usize, mut at: usize) {
+        unicode::line_breaks(&self.text[from..], |byte, _| {
+            let byte = from + byte;
+            while self.clusters.get(at).is_some_and(|c| (c.byte as usize) < byte || c.byte as usize == byte && c.flags & PAD_END != 0) {
+                at += 1;
+            }
+            // Inside a cluster nothing can break.
+            if at > 0 && self.clusters.get(at).is_none_or(|c| c.byte as usize == byte) {
+                bits[(at - 1) / 64] |= 1 << ((at - 1) % 64);
+            }
+        });
+    }
+
+    /// The last word that starts alike in this text and another one, as byte and cluster, when everything before it is
+    /// the same in both. What comes after a word that starts with a plain letter, or after an ideograph (a word of its own),
+    /// does not change what is before it, as long as all of the paragraph runs from left to right.
+    pub(super) fn in_common(&self, text: &str, st: &TextStyle, spans: &[SpanRun], scale: f32, lang: Lang) -> Option<(usize, usize)> {
+        let (a, b) = (self.text.as_bytes(), text.as_bytes());
+        if a.first() != b.first() || self.scale != scale || self.lang != lang || !same(&self.style.0, st) {
+            return None;
+        }
+        let blocks = a.chunks_exact(32).zip(b.chunks_exact(32)).take_while(|(a, b)| a == b).count() * 32;
+        let mut n = blocks + a[blocks..].iter().zip(&b[blocks..]).take_while(|(a, b)| a == b).count();
+        let old = &self.style.1;
+        let k = old.iter().zip(spans).take_while(|(a, b)| a.range == b.range && same_span(&a.style, &b.style)).count();
+        n = match (old.get(k), spans.get(k)) {
+            (Some(a), Some(b)) if a.range.start == b.range.start && same_span(&a.style, &b.style) => n.min(a.range.end).min(b.range.end),
+            (a, b) => [a, b].into_iter().flatten().fold(n, |n, s| n.min(s.range.start)),
+        };
+        let edge = |i: usize| {
+            let k = spans.partition_point(|s| s.range.end < i);
+            spans[k..].iter().take(2).any(|s| s.range.start == i || s.range.end == i)
+        };
+        let ideograph = |i: usize| b[i] >= 0xE1 && unicode::char_at(text, i).map(unicode::props).is_some_and(|p| p.lb == ucd::Lb::ID && p.wide());
+        // Further back there is little left to keep.
+        // Two different letters can share their first bytes but break differently before them.
+        let last = self.cluster_at(unicode::floor(text, n));
+        let (at, c) = (last.saturating_sub(400).max(1)..last).rev().map(|c| (self.clusters[c].byte as usize, c))
+            .find(|&(i, _)| i > 0 && if b[i] < 128 { b[i].is_ascii_alphanumeric() && b[i - 1] == b' ' } else { ideograph(i) } && !edge(i))?;
+        let p = self.paras.partition_point(|p| p.end as usize <= c);
+        let first = if p == 0 { 0 } else { self.paras[p - 1].end as usize };
+        let run = self.runs.partition_point(|r| r.start as usize <= first).saturating_sub(1);
+        let start = self.clusters[first].byte as usize;
+        let end = (at..b.len()).find(|i| has_new_line(b, *i) > 0).unwrap_or(b.len());
+        let forward = self.paras[p].level == 0 && self.runs[run..].iter().take_while(|r| (r.start as usize) < c).all(|r| r.level == 0);
+        (forward && !bidi::needed(&text[start..end])).then_some((at, c))
     }
 }
 
@@ -195,6 +235,8 @@ impl Weigh for Rc<Shaped> {
 
 #[derive(Default)]
 pub(super) struct Words {
+    /// The last few texts that were new, the latest first.
+    pub recent: Vec<Rc<Shaped>>,
     cache: Aging<Rc<Word>, 16000>,
     buffer: Buffer,
     /// What `Word::style` stands for: font wished for and font used, digits of equal width, letters spread, language.
@@ -202,6 +244,8 @@ pub(super) struct Words {
 }
 
 const LONG_WORD: usize = 64;
+/// Shorter texts are made anew faster than compared with others.
+const WORTH_KEEPING: usize = 80;
 
 fn has_new_line(b: &[u8], i: usize) -> usize {
     match b[i] {
@@ -252,6 +296,10 @@ impl TextSystem {
         self.waiting |= s.waiting;
         if !s.waiting {
             self.shaped.insert(key, s.clone());
+            if text.len() >= WORTH_KEEPING {
+                self.words.recent.truncate(3);
+                self.words.recent.insert(0, s.clone());
+            }
         }
         s
     }
@@ -312,9 +360,13 @@ impl TextSystem {
         let (first, waiting) = self.run_style(st, None, lang, scale);
         let mut s = Shaped {
             text: text.into(), clusters: Vec::with_capacity(text.len() + 1), glyphs: vec![], runs: vec![], paras: vec![], styles: vec![first], scale, waiting,
-            style: Box::new((*st, vec![])), breaks: OnceCell::new(), natural: OnceCell::new(), narrow: RefCell::default(),
+            style: Box::new((*st, vec![])), lang, breaks: OnceCell::new(), natural: OnceCell::new(), narrow: RefCell::default(),
         };
         let spans: Vec<SpanRun> = spans.iter().filter(|s| s.style.shapes()).cloned().collect();
+        // An answer that arrives word by word, or a paragraph somebody types in: most of it has just been here.
+        let same = if text.len() < WORTH_KEEPING { None } else {
+            self.words.recent.iter().enumerate().find_map(|(i, o)| Some((i, o.in_common(text, st, &spans, scale, lang)?)))
+        };
         for sp in &spans {
             let (r, w) = self.run_style(st, Some(&sp.style), lang, scale);
             s.styles.push(r);
@@ -322,6 +374,17 @@ impl TextSystem {
         }
         let bytes = text.as_bytes();
         let (mut at, mut span) = (0, 0);
+        let known = same.map(|(i, (byte, c))| {
+            let old = self.words.recent.remove(i);
+            s.clusters.extend_from_slice(&old.clusters[..c]);
+            s.runs.extend(old.runs.iter().take_while(|r| (r.start as usize) < c));
+            s.paras.extend(old.paras.iter().take_while(|p| p.end as usize <= c).map(|p| Para { ..*p }));
+            // Glyphs lie in the order of their words.
+            let glyphs = old.clusters[c..].iter().filter(|c| c.count > 0 && c.flags & PLAIN == 0).map(|c| c.glyph).min();
+            s.glyphs.extend_from_slice(&old.glyphs[..glyphs.map_or(old.glyphs.len(), |g| g as usize)]);
+            at = byte;
+            (byte, c, old)
+        });
         loop {
             // One paragraph.
             let mut end = at;
@@ -373,6 +436,15 @@ impl TextSystem {
             at += n;
         }
         s.style.1 = spans;
+        if let Some((byte, c, old)) = known && let Some(b) = old.breaks.get() {
+            let mut bits = b[..c.div_ceil(64)].to_vec();
+            if c % 64 > 0 {
+                *bits.last_mut().unwrap() &= (1 << (c % 64)) - 1;
+            }
+            bits.resize(s.clusters.len().div_ceil(64), 0);
+            s.find_breaks(&mut bits, byte, c);
+            _ = s.breaks.set(bits);
+        }
         s
     }
 
