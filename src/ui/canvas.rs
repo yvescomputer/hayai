@@ -96,11 +96,13 @@ impl Painter {
     }
     /// The inside of a path. Gradients span the path.
     pub fn fill(&mut self, p: &Path, fill: impl Into<Fill>) {
-        self.cmds.push(Cmd::Path(p.clone().moved(self.at.0, self.at.1), None, fill.into()));
+        let path = if self.at == (0.0, 0.0) { p.clone() } else { p.clone().moved(self.at.0, self.at.1) };
+        self.cmds.push(Cmd::Path(path, None, fill.into()));
     }
     /// A line along a path.
     pub fn stroke(&mut self, p: &Path, stroke: impl Into<Stroke>, fill: impl Into<Fill>) {
-        self.cmds.push(Cmd::Path(p.clone().moved(self.at.0, self.at.1), Some(stroke.into()), fill.into()));
+        let path = if self.at == (0.0, 0.0) { p.clone() } else { p.clone().moved(self.at.0, self.at.1) };
+        self.cmds.push(Cmd::Path(path, Some(stroke.into()), fill.into()));
     }
     /// Text at a point. `anchor` says which part of the text is there: (0, 0) its top left, (0.5, 0.5) its middle,
     /// (1, 0.5) the middle of its right side.
@@ -138,6 +140,21 @@ impl Drawing {
         self.cmds = cmds;
         self.changes = self.changes.saturating_add(1);
         self.made = None;
+    }
+    /// Updates a solid-colour path fill in place without dropping its cached mask texture.
+    pub fn recolor_path(&mut self, idx: usize, fill: Fill) -> bool {
+        if fill.kind != 0 || fill.invisible() {
+            return false;
+        }
+        let Some(Cmd::Path(_, _, f)) = self.cmds.get_mut(idx) else { return false };
+        if f.kind != 0 || f.invisible() {
+            return false;
+        }
+        *f = fill;
+        if let Some((_, _, sheet)) = &mut self.made {
+            sheet.recolor(idx, fill.colors[0]);
+        }
+        true
     }
     #[cfg_attr(not(feature = "images"), allow(unused_variables))]
     pub fn paint(&mut self, cx: &mut PaintCx, el: El) {
@@ -260,7 +277,9 @@ impl Widget for Line {
     fn paint(&mut self, cx: &mut PaintCx) {
         if self.fill.is_none() && self.stroke.is_none() && self.color != cx.color {
             self.color = cx.color;
-            self.record();
+            if !self.drawing.recolor_path(0, cx.color.into()) {
+                self.record();
+            }
         }
         self.drawing.paint(cx, self.el);
     }
@@ -287,7 +306,16 @@ fn line(el: El, redo: Redo, f: impl FnOnce(&mut Line)) {
 impl El {
     /// What the inside of a `path()` is filled with.
     pub fn filled<M>(self, f: impl Prop<Fill, M>) -> El {
-        f.bind(move |f| line(self, Redo::Paint, |l| l.fill = Some(f)));
+        f.bind(move |f| {
+            self.with_widget(|l: &mut Line| {
+                let had_fill = l.fill.is_some() || l.stroke.is_none();
+                l.fill = Some(f);
+                if !(had_fill && l.drawing.recolor_path(0, f)) {
+                    l.record();
+                }
+                (Redo::Paint, ())
+            }).expect("only paths have a fill and a stroke");
+        });
         self
     }
     /// Draws a line along a `path()`.
@@ -295,5 +323,25 @@ impl El {
         let s = s.into();
         f.bind(move |f| line(self, Redo::Layout, |l| l.stroke = Some((s.clone(), f))));
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::tests::{commit, show};
+
+    #[test]
+    fn recoloring_a_large_path_keeps_its_texture() {
+        let c = signal(rgb(0xFF0000));
+        let e = path(Path::new().circle(150.0, 150.0, 140.0)).color(move || c.get());
+        let first = show(col().child(e), 400.0, 400.0);
+        assert_eq!(first.ops.iter().filter(|o| matches!(o, Op::Texture(..))).count(), 1);
+        c.set(rgb(0x00FF00));
+        crate::reactive::flush();
+        let next = commit();
+        assert!(!next.ops.iter().any(|o| matches!(o, Op::Texture(..) | Op::DropTexture(..))), "recolor should reuse the texture");
+        let tint = next.ops.iter().find_map(|o| match o { Op::Content(_, c) => c.sprites.first().map(|s| s.tint), _ => None });
+        assert_eq!(tint, Some(rgb(0x00FF00).0));
     }
 }
