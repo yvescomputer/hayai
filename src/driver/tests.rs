@@ -258,6 +258,20 @@ fn any_commits_and_any_input_are_drawn_and_come_to_rest() {
     crate::clock::hold(None);
 }
 
+#[test]
+fn the_first_picture_does_not_wait_for_the_screen() {
+    let mut b = Bench::new();
+    b.d.set_period(WIN, Duration::from_millis(16));
+    b.d.pump().unwrap();
+    assert!(b.d.due(WIN).unwrap() <= now());
+    b.frame(8);
+    // From here on frames are made as late as they can be, to show the newest input.
+    b.d.vsync(WIN, now());
+    b.d.redraw(WIN);
+    assert!(b.d.due(WIN).unwrap() > now());
+    crate::clock::hold(None);
+}
+
 fn layer(id: u32, p: Props, kids: &[u32]) -> Vec<Op> {
     let mut content = Content::default();
     content.shape(Shape { rect: [0.0, 0.0, p.w, p.h], colors: [0xffff_ffff; 4], ..bytemuck::Zeroable::zeroed() });

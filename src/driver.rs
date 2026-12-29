@@ -345,14 +345,15 @@ impl Driver {
     }
 
     /// When this window next wants to be drawn: as late as the refresh allows, so it shows the newest
-    /// input. None means there is nothing to draw, or the desktop is not ready for more.
+    /// input. The first picture comes at once. None means there is nothing to draw, or the desktop is not ready for more.
     pub fn due(&self, id: WindowId) -> Option<Instant> {
         let w = self.windows.iter().find(|w| w.id == id)?;
         let ready = self.renderer.is_some() && w.attached && w.root.is_some() && w.laid_out > 0;
         if !ready || w.waiting {
             return None;
         }
-        let next = w.asked + Duration::from_secs_f32((w.period - w.cost - w.margin).max(0.0));
+        let early = if w.stats.frames == 0 { 0.0 } else { w.period - w.cost - w.margin };
+        let next = w.asked + Duration::from_secs_f32(early.max(0.0));
         if w.dirty || w.animating { Some(next) } else { w.later.map(|l| l.max(next)) }
     }
 
