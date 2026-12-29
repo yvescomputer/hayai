@@ -196,7 +196,8 @@ impl Shaped {
         };
         let ideograph = |i: usize| b[i] >= 0xE1 && unicode::char_at(text, i).map(unicode::props).is_some_and(|p| p.lb == ucd::Lb::ID && p.wide());
         // Further back there is little left to keep.
-        let last = self.cluster_at(n);
+        // Two different letters can share their first bytes but break differently before them.
+        let last = self.cluster_at(unicode::floor(text, n));
         let (at, c) = (last.saturating_sub(400).max(1)..last).rev().map(|c| (self.clusters[c].byte as usize, c))
             .find(|&(i, _)| i > 0 && if b[i] < 128 { b[i].is_ascii_alphanumeric() && b[i - 1] == b' ' } else { ideograph(i) } && !edge(i))?;
         let p = self.paras.partition_point(|p| p.end as usize <= c);

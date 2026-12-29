@@ -457,6 +457,24 @@ fn lines_through_text_end_with_its_words() {
     assert!(p.line_count() > 2 && ends == (0..p.line_count()).map(|i| p.line_rect(i).w.round()).collect::<Vec<_>>(), "{ends:?}");
 }
 
+#[test]
+fn a_changed_kana_can_allow_a_break_before_it() {
+    let (mut t, st) = sys();
+    t.shape("ぁあ", &st, &[], 1.0);
+    t.settle_fonts();
+    t.collect_fonts();
+    let prefix = "あ".repeat(30);
+    let old = t.shape(&format!("{prefix}ぁ"), &st, &[], 1.0);
+    let _ = old.breaks();
+    let text = format!("{prefix}あ");
+    let changed = t.shape(&text, &st, &[], 1.0);
+    t.words.recent.clear();
+    t.shaped = Default::default();
+    let fresh = t.shape(&text, &st, &[], 1.0);
+    assert_ne!(old.breaks(), fresh.breaks());
+    assert_eq!(changed.breaks(), fresh.breaks());
+}
+
 /// A text that shares its start with one that was just there is made from it, and must be what it would have been.
 #[test]
 fn texts_that_grow_or_change_are_made_as_if_new() {
