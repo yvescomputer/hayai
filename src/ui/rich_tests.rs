@@ -420,10 +420,9 @@ fn keys_select_by_what_is_seen() {
 /// Text that arrives bit by bit ends up the same as if it had been there from the start.
 #[test]
 fn markdown_that_grows_is_the_same() {
-    let parts = ["Some **bold** words ", "\n", "\n\n", "- one", "\n- two", "1. x", "```\nlet a = 1;\n", "```\n", "# Title\n", "> quote\n", "|a|b|\n", "|-|-|\n", "|1|2|\n", "    in", "---\n", "`c", "\u{e4}"];
-    let mut x = 3u32;
-    let mut rnd = |n: usize| { x = x.wrapping_mul(1664525).wrapping_add(1013904223); (x >> 9) as usize % n };
-    for _ in 0..12 {
+    let parts = ["Some **bold** words ", "\n", "\n\n", "- one", "\n- two", "1. x", "```\nlet a = 1;\n", "```\n", "# Title\n", "> quote\n", "|a|b|\n", "|-|-|\n", "|1|2|\n", "    in", "---\n", "`c", "\u{e4}", "[a *b*](c) ", "- [x] did\n", "| 3", "~~~\n", "> - in\n"];
+    let mut rnd = crate::testing::dice();
+    for _ in 0..crate::testing::rounds(12) {
         let said = signal(String::new());
         let build = move || col().w(300.0).child(markdown(said, &Markdown::default()));
         let mut grown = TestApp::new(320.0, 2000.0, build);
@@ -431,9 +430,54 @@ fn markdown_that_grows_is_the_same() {
             if rnd(15) == 0 { said.update(|s| s.truncate(s.floor_char_boundary(s.len() / 2))) } else { said.update(|s| s.push_str(parts[rnd(parts.len())])) }
             grown.update();
         }
-        let (tree, all) = (grown.tree(), said.peek());
+        grown.settle();
+        let (tree, picture, all) = (grown.tree(), grown.picture(), said.peek());
         drop(grown);
-        let whole = TestApp::new(320.0, 2000.0, move || col().w(300.0).child(markdown(&all, &Markdown::default())));
+        let mut whole = TestApp::new(320.0, 2000.0, move || col().w(300.0).child(markdown(&all, &Markdown::default())));
         assert_eq!(tree, whole.tree(), "{:?}", said.peek());
+        whole.settle();
+        assert!(picture.rgba == whole.picture().rgba, "another picture for {:?}", said.peek());
     }
+}
+
+#[test]
+fn a_markdown_link_under_the_pointer_becomes_plain_text() {
+    let said = signal("Read [here](x)".to_string());
+    let mut t = TestApp::new(400.0, 200.0, move || markdown(said, &Markdown::default()));
+    let el = t.get("Read here");
+    let cursor = |t: &TestApp| t.requests.iter().rev().find_map(|r| if let Request::Cursor(_, c) = r { Some(*c) } else { None });
+    let (x, y) = at(el, 6);
+    t.move_to(x, y);
+    assert_eq!(cursor(&t), Some(Cursor::Hand));
+    said.set("Read here".to_string());
+    t.update();
+    assert_eq!(t.get("Read here"), el);
+    assert_eq!(cursor(&t), Some(Cursor::Arrow));
+}
+
+/// Whatever is written on, what was there before it stays the same element.
+#[test]
+fn markdown_that_grows_keeps_its_elements() {
+    let said = signal(String::new());
+    let mut t = TestApp::new(400.0, 800.0, move || markdown(said, &Markdown::default()));
+    let mut kept: Vec<(&str, El)> = vec![];
+    // What is added, and a name for the text that is there from then on.
+    for (more, name) in [
+        ("A line", "A line"), (" goes on", ""), ("\n\n- one", "one"), (" more", ""), ("\n- two", "two"), ("\n  - deep", "deep"), ("er\n- three", "three"), ("\n\n> said", "said"), (" so\n> [here](x)", ""), (" and\n> [there](y)", "there"),
+        ("\n\n| a | b |\n|---|---|\n| c1 |", "c1"), (" d1 |\n| c2", "c2"), (" |", ""), ("\n\n```\nlet x", "let x"), (" = 1;\nlet y", ""), ("\n```\n\nThe end", "The end"), (".", ""),
+    ] {
+        said.update(|s| s.push_str(more));
+        t.update();
+        if !name.is_empty() {
+            kept.push((name, t.get(name)));
+        }
+        for (name, el) in &kept {
+            assert_eq!(t.get(name), *el, "{name} was made again by {more:?}");
+        }
+    }
+    // A link that came later works, and only once for each click.
+    assert_eq!(t.elements().iter().filter(|e| e.role == Role::Link).count(), 2, "{}", t.tree());
+    let there = t.get_role(Role::Link, "there");
+    t.click(there);
+    assert_eq!(t.requests.iter().filter(|r| matches!(r, Request::OpenUrl(_))).count(), 1);
 }
