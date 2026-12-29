@@ -436,6 +436,8 @@ pub(crate) struct Ui {
     pub text: TextSystem,
     /// Elements with text that waits for a font.
     waiting: FxHashSet<NodeId>,
+    /// Fonts have arrived: until the next layout is done, sizes change without anything being new.
+    refit: bool,
     pub picked: Option<Box<picking::Picked>>,
     pub selection_color: Color,
     pub windows: Vec<Win>,
@@ -505,7 +507,7 @@ thread_local!(static UI: RefCell<Ui> = RefCell::new(empty()));
 
 fn empty() -> Ui {
     Ui {
-        nodes: Default::default(), next_layer: 1, free_layers: vec![], next_id: 0, text: TextSystem::new(), waiting: Default::default(), windows: vec![], reserved: vec![],
+        nodes: Default::default(), next_layer: 1, free_layers: vec![], next_id: 0, text: TextSystem::new(), waiting: Default::default(), refit: false, windows: vec![], reserved: vec![],
         picked: None, selection_color: rgb(0x3B82F6).a(0.35),
         dirty_content: Default::default(), dirty_paint: vec![], relayout: vec![], epoch: 0, spill: 0.0, scratch: Content::default(), passed: vec![], batcher: Default::default(), dirty_props: Default::default(),
         lists: vec![], scroll_to: vec![], ready: vec![], layer_nodes: vec![], chunks: vec![], cutting: false, calm: false, zoom: 1.0, floats: vec![], active: None, drifting: None, moved: false, zooming: 0, ops: vec![], requests: vec![], resized: vec![], placed: vec![], items: vec![], has_baseline: false,

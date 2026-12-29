@@ -819,14 +819,14 @@ impl Ui {
     }
 
     pub fn set_scroll_size(&mut self, id: NodeId, size: (f32, f32)) {
-        let r = self.n(id).rect;
+        let (r, refit) = (self.n(id).rect, self.refit);
         let e = self.nodes[id as usize].ext();
         if e.scroll_size != size {
             let old = std::mem::replace(&mut e.scroll_size, size);
             if let Some(t) = e.stick.as_mut().filter(|t| t.heading.is_some() || t.ended.unwrap_or(e.exact[1] + r.h as f64 >= old.1 as f64 - 2.0)) {
                 let end = (size.1 - r.h).max(0.0) as f64;
                 // More came while it was still jumping: it goes on with that and does not start to glide.
-                let glides = t.heading.map_or(old.1 > r.h, |h| h.1);
+                let glides = t.heading.map_or(old.1 > r.h && !refit, |h| h.1);
                 t.heading = (end > 0.0).then_some((end, glides));
                 if !glides && e.list.is_some() {
                     // The rows to build are those at the end, not those where it was.
@@ -881,6 +881,7 @@ impl Ui {
             }
         }
         self.relayout = boxes;
+        self.refit = false;
     }
 }
 
