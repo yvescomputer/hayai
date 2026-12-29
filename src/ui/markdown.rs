@@ -99,8 +99,9 @@ fn bullet(l: &str) -> Option<(usize, &str, Option<u32>)> {
     (1..=9).contains(&digits).then(|| (indent(l) + digits + 2, rest, t[..digits].parse().ok()))
 }
 fn is_rule(l: &str) -> bool {
-    let t: Vec<u8> = l.bytes().filter(|b| *b != b' ').collect();
-    t.len() >= 3 && matches!(t[0], b'-' | b'*' | b'_') && t.iter().all(|b| *b == t[0])
+    let mut t = l.bytes().filter(|b| *b != b' ');
+    let Some(m @ (b'-' | b'*' | b'_')) = t.next() else { return false };
+    t.try_fold(1, |n, b| (b == m).then_some(n + 1)).is_some_and(|n| n >= 3)
 }
 fn heading(l: &str) -> Option<(usize, &str)> {
     let n = l.bytes().take_while(|b| *b == b'#').count();
@@ -233,20 +234,17 @@ fn starts_block(l: &str) -> bool {
 fn cells(l: &str) -> Vec<String> {
     let l = l.trim();
     let l = l.strip_prefix('|').unwrap_or(l);
-    let mut out = vec![String::new()];
-    let mut rest = l.chars().peekable();
-    while let Some(c) = rest.next() {
-        match c {
-            '\\' if rest.peek() == Some(&'|') => out.last_mut().unwrap().extend(rest.next()),
-            '|' => out.push(String::new()),
-            c => out.last_mut().unwrap().push(c),
-        }
+    let (mut out, mut from) = (vec![], 0);
+    let mut add = |c: &str| out.push(if c.contains("\\|") { c.replace("\\|", "|").trim().to_string() } else { c.trim().to_string() });
+    for (i, _) in l.match_indices('|').filter(|(i, _)| !l[..*i].ends_with('\\')) {
+        add(&l[from..i]);
+        from = i + 1;
     }
     // The line at the end closes the last cell.
-    if out.len() > 1 && out.last().unwrap().trim().is_empty() {
-        out.pop();
+    if from == 0 || !l[from..].trim().is_empty() {
+        add(&l[from..]);
     }
-    out.into_iter().map(|c| c.trim().to_string()).collect()
+    out
 }
 /// The titles of a table that starts here, and to which side its columns go. The second line makes it one.
 fn table_at(lines: &[&str]) -> Option<(Vec<String>, Vec<f32>)> {
@@ -307,22 +305,28 @@ impl Rich {
         let ends = Ends::of(s);
         // Kinds of emphasis that have no end after this point, so nobody looks for it again.
         let mut endless = [[false; 4]; 3];
-        let mut plain = String::new();
-        let mut i = 0;
-        while i < b.len() {
+        // Everything before `from` is in, and up to `i` it is only text.
+        let (mut from, mut i) = (0, 0);
+        loop {
+            i += b[i..].iter().take_while(|b| !matches!(b, b'\\' | b'`' | b'*' | b'_' | b'~' | b'[' | b'!' | b'<' | b'h')).count();
+            if i == b.len() {
+                return self.text(&s[from..]);
+            }
             let rest = &s[i..];
             let style = |r: Rich, st: SpanStyle, inner: &str| r.with(st, |r| r.marks(inner, depth + 1));
             // Text before a mark goes first.
             macro_rules! put { ($n:expr, $f:expr) => {{
-                self = self.text(&std::mem::take(&mut plain));
+                self = self.text(&s[from..i]);
                 #[allow(clippy::redundant_closure_call)]
                 { self = $f(self); }
                 i += $n;
+                from = i;
                 continue;
             }}; }
             match b[i] {
                 b'\\' if b.get(i + 1).is_some_and(u8::is_ascii_punctuation) => {
-                    plain.push(b[i + 1] as char);
+                    self = self.text(&s[from..i]);
+                    from = i + 1;
                     i += 2;
                     continue;
                 }
@@ -333,7 +337,6 @@ impl Rich {
                         let code = if code.len() > 2 && code.starts_with(' ') && code.ends_with(' ') { &code[1..code.len() - 1] } else { code };
                         put!(2 * n + e, |r: Rich| r.code(code));
                     }
-                    plain.push_str(&rest[..n]);
                     i += n;
                     continue;
                 }
@@ -356,7 +359,6 @@ impl Rich {
                             put!(2 * n + e, |r| style(r, st, &rest[n..n + e]));
                         }
                     }
-                    plain.push_str(&rest[..n]);
                     i += n;
                     continue;
                 }
@@ -387,11 +389,8 @@ impl Rich {
                 }
                 _ => {}
             }
-            let c = rest.chars().next().unwrap();
-            plain.push(c);
-            i += c.len_utf8();
+            i += 1;
         }
-        self.text(&plain)
     }
 }
 
@@ -448,7 +447,8 @@ impl Ends {
                 b'[' => square.push(i),
                 b'(' => round.push(i),
                 b']' => _ = square.pop().map(|o| out.of.insert(o, i)),
-                b')' => _ = round.pop().map(|o| out.of.insert(o, i)),
+                // Only what follows a label can be an address.
+                b')' => _ = round.pop().filter(|o| *o > 0 && b[o - 1] == b']').map(|o| out.of.insert(o, i)),
                 b'`' => {
                     let n = b[i..].iter().take_while(|b| **b == b'`').count();
                     if let Some(before) = ticks.insert(n, i) {
