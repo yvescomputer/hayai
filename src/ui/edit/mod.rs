@@ -302,7 +302,7 @@ fn field(buffer: TextBuffer, one_line: bool) -> El {
     let inner = new_node(|n| n.ext().edit = Some((a, Part::Inner))).scroll_axes(one_line, !one_line);
     let inner = if one_line { inner.scrollbars(Bars::Never).rubber(false) } else { inner };
     let el = new_node(|n| {
-        n.st.shrink = Some(1.0);
+        (n.st.has_shrink, n.st.shrink) = (true, 1.0);
         let e = n.ext();
         (e.edit, e.widget, e.focusable, e.cursor) = (Some((b.clone(), Part::Outer)), Some(Rc::new(RefCell::new(Outer(b))) as Rc<RefCell<dyn Widget>>), true, Some(Cursor::Text));
     });

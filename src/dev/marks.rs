@@ -57,7 +57,7 @@ pub fn parts_of(id: NodeId) -> Vec<Mark> {
             part(0.0, 0.0, r.w, t, green), part(0.0, r.h - b, r.w, b, green), part(0.0, t, l, ih, green), part(r.w - rr, t, rr, ih, green),
         ];
         if !n.children.is_empty() && n.st.gap != [0.0; 2] {
-            let flow: Vec<Rect> = n.children.iter().map(|c| u.n(*c)).filter(|c| c.st.abs.is_none() && !c.st.hidden).map(|c| c.rect).collect();
+            let flow: Vec<Rect> = n.children.iter().map(|c| u.n(*c)).filter(|c| !c.st.pinned && !c.st.hidden).map(|c| c.rect).collect();
             let at = n.ext.as_ref().map_or([0.0; 2], |e| e.scroll_at);
             for p in flow.windows(2) {
                 let (a, b) = (p[0], p[1]);
@@ -87,7 +87,7 @@ pub fn layers_of(root: NodeId, size: (f32, f32)) -> Vec<Mark> {
             let r = u.bounds(i);
             if r.x < size.0 && r.y < size.1 && r.x + r.w > 0.0 && r.y + r.h > 0.0 {
                 let c = if p.material.is_some() { PINK } else if n.ext.as_ref().is_some_and(|e| e.scrolls != [false; 2]) { AMBER } else { GREEN };
-                out.push(Mark { at: r, fill: c.a(0.02), line: c.a(0.8), radius: n.radii[0].min(r.w.min(r.h) / 2.0) });
+                out.push(Mark { at: r, fill: c.a(0.02), line: c.a(0.8), radius: n.radius.min(r.w.min(r.h) / 2.0) });
             }
         }
         out

@@ -471,3 +471,34 @@ fn any_change_lays_out_like_starting_over() {
         }
     }
 }
+
+#[test]
+fn compact_lengths_and_node_fields_round_trip() {
+    for l in [Len::Auto, Len::Px(0.0), Len::Px(-0.0), Len::Px(24.5), Len::Px(1e6), Len::Px(f32::NAN), Len::Part(0.0), Len::Part(-0.0), Len::Part(0.5), Len::Part(1e3)] {
+        assert_eq!(PLen::from_len(l).get(), l.sane(), "{l:?}");
+    }
+    assert_eq!(PLen::from_len(Len::Part(0.5)).of(30.0), Some(15.0));
+    assert_eq!(PLen::from_len(Len::Part(0.5)).of(f32::INFINITY), None);
+    assert_eq!(PLen::px(-0.0).of(10.0), Some(0.0));
+    let mut n = Node::default();
+    assert!(n.fill_invisible());
+    assert!(n.set_fill(rgb(0x112233).into()));
+    assert!(!n.set_fill(rgb(0x112233).into()));
+    assert!(n.ext.is_none());
+    let g = Fill::vertical(rgb(0x112233), rgb(0x445566));
+    assert!(n.set_fill(g));
+    assert_eq!(n.fill(), g);
+    assert!(!n.set_fill(g));
+    let other = Fill::vertical(rgb(0x112233), rgb(0xabcdef));
+    assert!(n.set_fill(other));
+    assert_eq!(n.fill(), other);
+    assert!(n.set_fill(Color::CLEAR.into()));
+    assert!(n.fill_invisible());
+
+    assert!(n.set_radii([8.0; 4]));
+    assert!(!n.has_radii && n.radii() == [8.0; 4]);
+    assert!(n.set_radii([1.0, 2.0, 3.0, 4.0]));
+    assert!(n.has_radii && n.radii() == [1.0, 2.0, 3.0, 4.0]);
+    assert!(n.set_radii([4.0; 4]));
+    assert!(!n.has_radii && n.radii() == [4.0; 4]);
+}

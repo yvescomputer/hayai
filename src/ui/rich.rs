@@ -162,7 +162,7 @@ pub(super) fn show(el: El, r: Rich) {
     let links = r.links.iter().map(|(range, _, f)| {
         let (f, name) = (f.clone(), r.text[range.clone()].to_string());
         let e = new_node(|n| {
-            n.st.abs = Some([None; 4]);
+            n.set_pin([None; 4]);
             n.st.ghost = true;
         });
         e.on_click(move || f()).role(Role::Link).label(name)

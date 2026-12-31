@@ -151,6 +151,61 @@ pub enum Justify {
     Evenly,
 }
 
+/// A length in four bytes. A sane length is nonnegative, so its sign bit can mark a fraction.
+/// Adding one leaves zero for Auto, distinct from both kinds of zero length.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct PLen(u32);
+impl PLen {
+    const PART: u32 = 1 << 31;
+    #[inline]
+    pub fn from_len(l: Len) -> PLen {
+        match l.sane() {
+            Len::Auto => PLen(0),
+            Len::Px(v) => PLen(v.abs().to_bits() + 1),
+            Len::Part(v) => PLen((v.abs().to_bits() + 1) | Self::PART),
+        }
+    }
+    #[inline]
+    pub fn px(v: f32) -> PLen {
+        Self::from_len(Len::Px(v))
+    }
+    #[inline]
+    pub fn get(self) -> Len {
+        if self.0 == 0 {
+            Len::Auto
+        } else if self.0 & Self::PART == 0 {
+            Len::Px(f32::from_bits(self.0 - 1))
+        } else {
+            Len::Part(f32::from_bits((self.0 & !Self::PART) - 1))
+        }
+    }
+    /// In pixels, if that can be said: a part of something unknown cannot.
+    #[inline]
+    pub fn of(self, whole: f32) -> Option<f32> {
+        if self.0 == 0 {
+            None
+        } else if self.0 & Self::PART == 0 {
+            Some(f32::from_bits(self.0 - 1))
+        } else if whole.is_finite() {
+            Some(whole * f32::from_bits((self.0 & !Self::PART) - 1))
+        } else {
+            None
+        }
+    }
+    #[inline]
+    pub fn is_auto(self) -> bool {
+        self.0 == 0
+    }
+    #[inline]
+    pub fn is_px(self) -> bool {
+        self.0 != 0 && self.0 & Self::PART == 0
+    }
+    #[inline]
+    pub fn is_part(self) -> bool {
+        self.0 & Self::PART != 0
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Default)]
 pub(crate) struct Style {
     pub row: bool,
@@ -166,6 +221,10 @@ pub(crate) struct Style {
     pub sticky: bool,
     /// The pointer goes through it.
     pub ghost: bool,
+    /// Out of flow and pinned via `Ext::abs`.
+    pub pinned: bool,
+    /// Explicit shrink factor was set.
+    pub has_shrink: bool,
     pub align: Align,
     pub align_self: Option<Align>,
     /// See `El::hug`.
@@ -176,22 +235,30 @@ pub(crate) struct Style {
     /// Between columns, between rows.
     pub gap: [f32; 2],
     pub pad: [f32; 4], // left, top, right, bottom
-    pub w: Len,
-    pub h: Len,
-    pub min: [Len; 2],
-    pub max: [Len; 2],
+    pub w: PLen,
+    pub h: PLen,
+    pub min: [PLen; 2],
+    pub max: [PLen; 2],
     pub grow: f32,
-    pub shrink: Option<f32>,
-    pub aspect: Option<f32>,
-    /// In a grid: column and row (from 1, 0 is automatic), columns and rows covered.
-    pub cell: [u16; 4],
-    pub abs: Option<[Option<f32>; 4]>,
+    pub shrink: f32,
+    /// 0.0 means none.
+    pub aspect: f32,
 }
+const _: () = assert!(size_of::<Style>() <= 76);
 
 impl Style {
     /// Not there for the user, even if it may still be on screen.
+    #[inline]
     pub fn away(&self) -> bool {
         self.hidden || self.leaving
+    }
+    #[inline]
+    pub fn shrink_opt(&self) -> Option<f32> {
+        self.has_shrink.then_some(self.shrink)
+    }
+    #[inline]
+    pub fn aspect_opt(&self) -> Option<f32> {
+        (self.aspect > 0.0).then_some(self.aspect)
     }
 }
 
@@ -243,8 +310,18 @@ pub(crate) struct Ext {
     pub semantics: Semantics,
     /// Colour of widgets that have just one, such as icons.
     pub color: Option<Color>,
-    /// More than the one in the node. The flag: it falls into the element.
+    /// Gradient fill when `Node::has_gradient` is true.
+    pub gradient: Option<Box<Fill>>,
+    /// Per-corner radii when `Node::has_radii` is true.
+    pub radii: Option<[f32; 4]>,
+    pub border: Option<(f32, Color, Color)>,
+    pub shadow: Option<Shadow>,
+    /// More than the first shadow. The flag: it falls into the element.
     pub shadows: Vec<(Falls, Shadow)>,
+    /// In a grid: column and row (from 1, 0 is automatic), columns and rows covered.
+    pub cell: [u16; 4],
+    /// Pinned edges when `Style::pinned` is true.
+    pub abs: Option<[Option<f32>; 4]>,
     pub keys: focus::Keys,
     pub zone: Option<Zone>,
     pub unselectable: bool,
@@ -331,9 +408,130 @@ pub(crate) enum Falls {
 
 impl Node {
     /// How smooth its corners are. A circle or a capsule is one, whatever its other corners would be like.
+    #[inline]
     pub fn curve(&self) -> f32 {
+        if self.smoothing == 0.0 {
+            return 0.0;
+        }
         let half = self.rect.w.min(self.rect.h) / 2.0;
-        if half > 0.0 && self.radii.iter().all(|r| *r >= half - 0.01) { 0.0 } else { self.smoothing }
+        if half > 0.0 && self.radii().iter().all(|r| *r >= half - 0.01) { 0.0 } else { self.smoothing }
+    }
+    #[inline]
+    pub fn fill(&self) -> Fill {
+        if !self.has_gradient {
+            self.color.into()
+        } else {
+            **self.ext.as_ref().unwrap().gradient.as_ref().unwrap()
+        }
+    }
+    #[inline]
+    pub fn fill_invisible(&self) -> bool {
+        if !self.has_gradient {
+            self.color.0 >> 24 == 0
+        } else {
+            self.fill().invisible()
+        }
+    }
+    #[inline]
+    pub fn set_fill(&mut self, v: Fill) -> bool {
+        if v.kind == 0 {
+            let c = Color(v.colors[0]);
+            if !self.has_gradient && self.color == c {
+                return false;
+            }
+            self.color = c;
+            if self.has_gradient {
+                self.has_gradient = false;
+                if let Some(e) = &mut self.ext {
+                    e.gradient = None;
+                }
+            }
+            true
+        } else {
+            let gradient = &mut self.ext().gradient;
+            if let Some(old) = gradient {
+                if **old == v {
+                    return false;
+                }
+                **old = v;
+            } else {
+                *gradient = Some(Box::new(v));
+            }
+            self.color = Color(v.colors[0]);
+            self.has_gradient = true;
+            true
+        }
+    }
+    #[inline]
+    pub fn radii(&self) -> [f32; 4] {
+        if !self.has_radii {
+            [self.radius; 4]
+        } else {
+            self.ext.as_ref().unwrap().radii.unwrap()
+        }
+    }
+    #[inline]
+    pub fn set_radii(&mut self, r: [f32; 4]) -> bool {
+        if r[0] == r[1] && r[1] == r[2] && r[2] == r[3] {
+            if !self.has_radii && self.radius == r[0] {
+                return false;
+            }
+            self.radius = r[0];
+            if self.has_radii {
+                self.has_radii = false;
+                if let Some(e) = &mut self.ext {
+                    e.radii = None;
+                }
+            }
+            true
+        } else {
+            if self.has_radii && self.ext.as_ref().and_then(|e| e.radii) == Some(r) {
+                return false;
+            }
+            self.radius = r[0];
+            self.has_radii = true;
+            self.ext().radii = Some(r);
+            true
+        }
+    }
+    #[inline]
+    pub fn border(&self) -> Option<(f32, Color, Color)> {
+        self.ext.as_ref().and_then(|e| e.border)
+    }
+    #[inline]
+    pub fn set_border(&mut self, b: Option<(f32, Color, Color)>) {
+        if b.is_some() || self.ext.is_some() {
+            self.ext().border = b;
+        }
+    }
+    #[inline]
+    pub fn shadow(&self) -> Option<Shadow> {
+        self.ext.as_ref().and_then(|e| e.shadow)
+    }
+    #[inline]
+    pub fn set_shadow(&mut self, s: Option<Shadow>) {
+        if s.is_some() || self.ext.is_some() {
+            self.ext().shadow = s;
+        }
+    }
+    #[inline]
+    pub fn abs(&self) -> Option<[Option<f32>; 4]> {
+        if self.st.pinned { self.ext.as_ref().and_then(|e| e.abs) } else { None }
+    }
+    #[inline]
+    pub fn set_pin(&mut self, abs: [Option<f32>; 4]) {
+        self.set_abs(Some(abs));
+    }
+    #[inline]
+    pub fn set_abs(&mut self, abs: Option<[Option<f32>; 4]>) {
+        self.st.pinned = abs.is_some();
+        if abs.is_some() || self.ext.is_some() {
+            self.ext().abs = abs;
+        }
+    }
+    #[inline]
+    pub fn cell(&self) -> [u16; 4] {
+        self.ext.as_ref().map_or([0; 4], |e| e.cell)
     }
 }
 
@@ -361,17 +559,17 @@ pub(crate) struct Node {
     pub cached: u8,
     /// The size can depend on the available width even when everything fits.
     pub fluid: bool,
+    pub has_gradient: bool,
+    pub has_radii: bool,
     pub parent: NodeId,
     pub children: nodes::Kids,
     pub rect: Rect,
     /// Sizes already worked out, by available width (see layout.rs).
     pub measured: [(u32, f32, f32); 3],
     pub st: Style,
-    pub fill: Fill,
-    pub radii: [f32; 4],
+    pub color: Color,
+    pub radius: f32,
     pub smoothing: f32,
-    pub border: Option<(f32, Color, Color)>,
-    pub shadow: Option<Shadow>,
     pub text: Option<std::num::NonZeroU32>,
     /// Lengths in here are logical pixels, unlike in the copy the render thread gets.
     pub layer: Option<(LayerId, Box<Props>)>,
@@ -379,6 +577,8 @@ pub(crate) struct Node {
     /// Where in the source it was made, in development builds.
     pub site: crate::dev::Site,
 }
+#[cfg(not(feature = "dev"))]
+const _: () = assert!(size_of::<Node>() <= 264);
 
 impl Node {
     pub fn ext(&mut self) -> &mut Ext {
@@ -783,8 +983,7 @@ impl El {
         v.bind(move |v| {
             ui(|u| {
                 let n = &mut u.nodes[self.0 as usize];
-                if n.fill != v {
-                    n.fill = v;
+                if n.set_fill(v) {
                     u.mark_paint(self.0);
                 }
             })
@@ -802,7 +1001,7 @@ impl El {
     }
     /// Rounds each corner by itself.
     pub fn radius_each(self, top_left: f32, top_right: f32, bottom_right: f32, bottom_left: f32) -> El {
-        self.paint(|n| n.radii = [top_left, top_right, bottom_right, bottom_left].map(|r| r.max(0.0)))
+        self.paint(|n| _ = n.set_radii([top_left, top_right, bottom_right, bottom_left].map(|r| r.max(0.0))))
     }
     /// 0 is a plain quarter circle, 1 a full squircle.
     pub fn smooth(self, s: f32) -> El {
@@ -815,11 +1014,11 @@ impl El {
     }
     /// A line around it that changes its colour from top to bottom.
     pub fn border_gradient(self, width: f32, top: Color, bottom: Color) -> El {
-        self.paint(|n| n.border = Some((sane(width, 1e4), top, bottom)))
+        self.paint(|n| n.set_border(Some((sane(width, 1e4), top, bottom))))
     }
     /// A shadow this far below, and this soft.
     pub fn shadow(self, color: Color, y: f32, blur: f32) -> El {
-        self.paint(|n| n.shadow = Some(Shadow { color, x: 0.0, y, blur, spread: 0.0 }.sane()))
+        self.paint(|n| n.set_shadow(Some(Shadow { color, x: 0.0, y, blur, spread: 0.0 }.sane())))
     }
     /// One more shadow, on top of those there are. Not shown behind glass, which has only the first.
     pub fn add_shadow(self, s: Shadow) -> El {
@@ -841,11 +1040,11 @@ impl El {
             ui(|u| {
                 let n = &mut u.nodes[self.0 as usize];
                 let same = |n: &Node| n.ext.as_ref().map_or(rest.is_empty(), |e| e.shadows.iter().filter(|s| s.0 == how).eq(&rest));
-                if (how != Falls::Out || n.shadow == first) && same(n) {
+                if (how != Falls::Out || n.shadow() == first) && same(n) {
                     return;
                 }
                 if how == Falls::Out {
-                    n.shadow = first;
+                    n.set_shadow(first);
                 }
                 if !rest.is_empty() || n.ext.is_some() {
                     let all = &mut n.ext().shadows;
@@ -1292,7 +1491,7 @@ impl Ui {
             let slot = self.n(old).parent;
             self.nodes[slot as usize].children = nodes::Kids::from([new].as_slice());
             self.nodes[new as usize].parent = slot;
-            self.nodes[new as usize].st.abs = Some([Some(0.0); 4]);
+            self.nodes[new as usize].set_pin([Some(0.0); 4]);
         } else {
             (w.root, w.is_new) = (new, true);
             self.ensure_layer(new);
@@ -1388,7 +1587,8 @@ impl Ui {
         self.mark(id, self.fixed(id))
     }
     fn fixed(&self, id: NodeId) -> bool {
-        matches!((self.n(id).st.w, self.n(id).st.h), (Len::Px(_), Len::Px(_))) && !self.leads(id)
+        let st = &self.n(id).st;
+        st.w.is_px() && st.h.is_px() && !self.leads(id)
     }
     /// Its first line of text is what something around it is aligned by.
     fn leads(&self, mut id: NodeId) -> bool {

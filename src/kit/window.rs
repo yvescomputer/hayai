@@ -86,7 +86,7 @@ pub fn app_window<M>(title: impl Prop<String, M>, side: impl Into<Option<El>>, t
     let place = fit(col().shrink(0.0), |t| Room { w: (t.size.side + t.size.float).into(), pad: [t.size.float, t.size.float, 0.0, t.size.float], ..Default::default() }).child(panel);
     effect(move || {
         let (t, over) = (theme(), narrow.get());
-        place.style(|s| s.abs = over.then_some([Some(0.0), Some(0.0), None, Some(0.0)]));
+        place.layout(|n| n.set_abs(over.then_some([Some(0.0), Some(0.0), None, Some(0.0)])));
         // It has nothing behind it otherwise, so that Mica can be seen.
         place.z(over as i16 * 6).bg(if over { t.back } else { Color::CLEAR }).shadow(if over { t.shadow } else { Color::CLEAR }, 8.0, 32.0);
     });

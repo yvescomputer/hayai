@@ -416,7 +416,7 @@ fn details(id: NodeId, s: State) -> El {
     let hues = |list: &[Hue]| -> Vec<El> { list.iter().filter_map(|p| edit::swatch(id, *p, s.changed)).collect() };
     let has_gap = !is_text && ui(|u| u.n(id).children.len() > 1);
     parts.extend(section("LAYOUT", fields(if has_gap { &[Width, Height, GapX, GapY, Grow] } else { &[Width, Height, Grow] })));
-    let boxed = ui(|u| { let n = u.n(id); !n.fill.invisible() || n.border.is_some() || n.shadow.is_some() || n.layer.as_ref().is_some_and(|l| l.1.material.is_some() || l.1.clip) });
+    let boxed = ui(|u| { let n = u.n(id); !n.fill_invisible() || n.border().is_some() || n.shadow().is_some() || n.layer.as_ref().is_some_and(|l| l.1.material.is_some() || l.1.clip) });
     let mut look = hues(&[Hue::Fill(0), Hue::Fill(1), Hue::Fill(2), Hue::Fill(3), Hue::BorderTop, Hue::BorderBottom, Hue::Shadow, Hue::Tint]);
     if boxed {
         look.extend(fields(&[Radius, Smooth, Border, ShadowY, ShadowBlur, GlassBlur, Refraction]));
@@ -574,7 +574,7 @@ fn flash() {
     let list = data(|d| std::mem::take(&mut d.flash));
     let marks: Vec<_> = ui(|u| {
         list.into_iter().filter(|(id, _)| u.nodes.get(*id as usize).is_some_and(|n| n.live && !n.site.tool)).take(400)
-            .map(|(id, c)| marks::Mark { at: u.bounds(id), fill: c.a(0.08), line: c.a(0.9), radius: u.n(id).radii[0] }).collect()
+            .map(|(id, c)| marks::Mark { at: u.bounds(id), fill: c.a(0.08), line: c.a(0.9), radius: u.n(id).radius }).collect()
     });
     let lit = signal(true);
     let p = kit::show_below(win, || {

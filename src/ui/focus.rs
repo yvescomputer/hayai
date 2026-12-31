@@ -851,7 +851,7 @@ impl Ui {
             }
         }
         let rect = Rect { x: r[0], y: r[1], w: r[2] - r[0], h: r[3] - r[1] };
-        let radii = n.radii.map(|v| ((v * scale).max(3.0 * scale) + out).min(rect.w.min(rect.h) / 2.0));
+        let radii = n.radii().map(|v| ((v * scale).max(3.0 * scale) + out).min(rect.w.min(rect.h) / 2.0));
         let now = (id, rect, radii, n.curve(), style);
         if self.ring.drawn == Some(now) {
             return;

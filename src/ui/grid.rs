@@ -116,11 +116,17 @@ impl El {
     }
     /// How many columns and rows of its grid this element covers.
     pub fn span(self, columns: u16, rows: u16) -> El {
-        self.style(|s| (s.cell[2], s.cell[3]) = (columns, rows))
+        self.layout(|n| {
+            let e = n.ext();
+            (e.cell[2], e.cell[3]) = (columns, rows);
+        })
     }
     /// Puts the element into a fixed column and row of its grid, counted from 0.
     pub fn cell(self, column: u16, row: u16) -> El {
-        self.style(|s| (s.cell[0], s.cell[1]) = (column.saturating_add(1), row.saturating_add(1)))
+        self.layout(|n| {
+            let e = n.ext();
+            (e.cell[0], e.cell[1]) = (column.saturating_add(1), row.saturating_add(1));
+        })
     }
 }
 
@@ -302,8 +308,8 @@ impl Ui {
                 let mut n = if w.is_finite() { ((w + st.gap[0]) / (min + st.gap[0]).max(1.0) + 0.001).floor().max(1.0) as usize } else { kids.iter().filter(|&&c| self.nodes.at(c).st.in_flow()).count().max(1) };
                 if matches!(grid.cols, Columns::Fit(_)) {
                     let count: usize = kids.iter().filter_map(|&c| {
-                        let s = &self.nodes.at(c).st;
-                        s.in_flow().then_some(s.cell[2].max(1) as usize)
+                        let n = self.nodes.at(c);
+                        n.st.in_flow().then(|| n.cell()[2].max(1) as usize)
                     }).sum();
                     n = n.min(count.max(1));
                 }
@@ -313,8 +319,8 @@ impl Ui {
         };
         let tracks = if tracks_buf.is_empty() { tracks } else { &tracks_buf };
         let (items, rows, row_span) = place(kids.iter().filter_map(|&c| {
-            let s = &self.nodes.at(c).st;
-            s.in_flow().then_some((c, s.cell))
+            let n = self.nodes.at(c);
+            n.st.in_flow().then(|| (c, n.cell()))
         }), tracks.len(), kids.len());
         let mut want = vec![0.0f32; tracks.len()];
         for Placed(id, [x, _, n, _]) in &items {
@@ -363,7 +369,7 @@ impl Ui {
 
     /// Size of a child in a cell this wide.
     fn in_cell(&mut self, id: NodeId, cell: f32, scale: f32) -> (f32, f32) {
-        let auto = self.n(id).st.w == Len::Auto;
+        let auto = self.n(id).st.w.is_auto();
         self.size_in(id, cell, auto, scale)
     }
 
@@ -387,9 +393,9 @@ impl Ui {
             let s = self.n(c).st;
             let (w, h) = self.in_cell(c, cw, scale);
             let align = s.align_self.unwrap_or(st.align);
-            let h = match s.h {
+            let h = match s.h.get() {
                 Len::Part(p) => ch * p,
-                Len::Auto if align == Align::Stretch && s.aspect.is_none() => ch,
+                Len::Auto if align == Align::Stretch && s.aspect == 0.0 => ch,
                 _ => h,
             };
             let off = |a: Align, free: f32| match a {

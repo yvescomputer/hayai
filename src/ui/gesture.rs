@@ -191,8 +191,8 @@ impl El {
                     el
                 });
                 el.no_pointer().spring(Spring::SMOOTH).z(1);
-                ui(|u| if u.n(el.0).st.w == Len::Auto {
-                    u.nodes[el.0 as usize].st.w = Len::Px(b.w);
+                ui(|u| if u.n(el.0).st.w.is_auto() {
+                    u.nodes[el.0 as usize].st.w = PLen::px(b.w);
                 });
                 host.child(el);
                 follow(el, Axis::Both, d.from);
@@ -554,13 +554,13 @@ pub(crate) fn panes(outer: El, first: El, second: El, size: Signal<f32>, least: 
         let (v, least) = (size.get(), least.get());
         first.style(|s| {
             let (own, min) = if across { (&mut s.w, &mut s.min[0]) } else { (&mut s.h, &mut s.min[1]) };
-            (*own, *min, s.shrink) = (Len::Px(v), Len::Px(least.0), Some(1.0));
+            (*own, *min, s.has_shrink, s.shrink) = (PLen::px(v), PLen::px(least.0), true, 1.0);
         });
     });
     second.grow();
     effect(move || {
         let v = least.get().1;
-        second.style(|s| s.min[!across as usize] = Len::Px(v));
+        second.style(|s| s.min[!across as usize] = PLen::px(v));
     });
     outer.children([first, border, second])
 }

@@ -217,12 +217,13 @@ impl Shared {
             let l = u.lists[ix].as_mut().unwrap();
             l.across = all;
             let mut rows: Vec<NodeId> = l.tile_nodes().collect::<Vec<_>>().into_iter().flat_map(|t| u.n(t).children.clone()).collect();
-            u.nodes[head.0 as usize].st.w = Len::Px(all.max(u.n(list.0).rect.w));
+            u.nodes[head.0 as usize].st.w = PLen::px(all.max(u.n(list.0).rect.w));
             rows.push(head.0);
             for r in rows {
                 for (c, w) in self.cells(u, r).into_iter().zip(widths.iter()) {
-                    if u.n(c).st.w != Len::Px(*w) {
-                        u.nodes[c as usize].st.w = Len::Px(*w);
+                    let pw = PLen::px(*w);
+                    if u.n(c).st.w != pw {
+                        u.nodes[c as usize].st.w = pw;
                         u.mark_layout(c);
                     }
                 }

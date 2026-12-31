@@ -50,8 +50,8 @@ impl El {
     pub(crate) fn own_size(self, w: f32, h: f32) {
         self.layout(|n| {
             for (len, v) in [(&mut n.st.w, w), (&mut n.st.h, h)] {
-                if *len == Len::Auto && v > 0.0 {
-                    *len = Len::Px(v);
+                if len.is_auto() && v > 0.0 {
+                    *len = PLen::px(v);
                 }
             }
         });

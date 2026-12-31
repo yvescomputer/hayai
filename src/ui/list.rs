@@ -513,7 +513,7 @@ pub fn tiles<M>(count: impl Prop<usize, M>, min_width: f32, gap: f32, height: im
             (l.row, l.side) = (row, cols);
             let rows: Vec<NodeId> = l.tiles.values().flat_map(|t| u.nodes[t.node as usize].children.clone()).collect();
             for r in rows {
-                u.nodes[r as usize].st.h = Len::Px(row);
+                u.nodes[r as usize].st.h = PLen::px(row);
                 u.mark_layout(r);
             }
             u.mark_inside(el.0);
@@ -574,7 +574,7 @@ impl El {
             l.shift += (at.max(0.0) / old as f64) * (l.row - old) as f64;
             let (row, tiles): (f32, Vec<NodeId>) = (l.row, l.tile_nodes().collect());
             for r in tiles.into_iter().flat_map(|t| u.n(t).children.clone()).collect::<Vec<_>>() {
-                El(r).style_in(u, |s| s.h = Len::Px(row));
+                El(r).style_in(u, |s| s.h = PLen::px(row));
             }
             u.mark_inside(self.0);
         });
@@ -1018,7 +1018,7 @@ pub(crate) fn update_lists(prefetch: bool) -> bool {
                 u.nodes[el.0 as usize].parent = node;
                 let l = u.lists[ix].as_mut().unwrap();
                 if l.fixed {
-                    let (rows, size) = (u.nodes[el.0 as usize].children.clone(), Len::Px(l.row));
+                    let (rows, size) = (u.nodes[el.0 as usize].children.clone(), PLen::px(l.row));
                     for r in rows {
                         let st = &mut u.nodes[r as usize].st;
                         if axis == 1 { st.h = size } else { st.w = size }
