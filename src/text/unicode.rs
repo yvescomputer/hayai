@@ -584,6 +584,13 @@ mod tests {
     }
 
     #[test]
+    fn a_joiner_prevents_a_break_between_ideographs() {
+        let mut out = vec![];
+        line_breaks("漢字\u{200D}中文", |i, b| out.push((i, b)));
+        assert_eq!(out, [(3, Break::Allowed), (12, Break::Allowed)]);
+    }
+
+    #[test]
     fn plain_words_take_a_shorter_way_to_the_same_lines() {
         let pieces = [
             "a", "Z", "7", "word", "x1", " ", "  ", ",", ".", ":", ";", "!", "?", "-", "/", "%", "$", "(", ")", "[", "}", "\"", "'", "\t", "\n", "\r", "\u{B}", "\u{85}", "\u{A0}", "\u{AD}", "\u{200B}",
