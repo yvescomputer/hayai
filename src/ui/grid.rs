@@ -116,17 +116,24 @@ impl El {
     }
     /// How many columns and rows of its grid this element covers.
     pub fn span(self, columns: u16, rows: u16) -> El {
-        self.layout(|n| {
-            let e = n.ext();
-            (e.cell[2], e.cell[3]) = (columns, rows);
-        })
+        self.set_cell(2, [columns, rows])
     }
     /// Puts the element into a fixed column and row of its grid, counted from 0.
     pub fn cell(self, column: u16, row: u16) -> El {
-        self.layout(|n| {
-            let e = n.ext();
-            (e.cell[0], e.cell[1]) = (column.saturating_add(1), row.saturating_add(1));
-        })
+        self.set_cell(0, [column.saturating_add(1), row.saturating_add(1)])
+    }
+    fn set_cell(self, start: usize, pair: [u16; 2]) -> El {
+        ui(|u| {
+            let n = &mut u.nodes[self.0 as usize];
+            if n.cell()[start..start + 2] == pair {
+                return;
+            }
+            n.extra().cell[start..start + 2].copy_from_slice(&pair);
+            if !n.fresh() {
+                u.mark_layout(self.0);
+            }
+        });
+        self
     }
 }
 

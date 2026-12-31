@@ -246,7 +246,7 @@ fn speed_of_layout() {
         println!("{name:42} {n:6} elements  median {:8.1} us  best {:8.1} us", t[100], t[0]);
     };
     let live = || ui(|u| u.nodes.iter().count());
-    println!("node {} bytes, style {} bytes", size_of::<Node>(), size_of::<Style>());
+    println!("node {} bytes, style {} bytes, optional styles {} bytes, ext {} bytes", size_of::<Node>(), size_of::<Style>(), size_of::<StyleExtra>(), size_of::<Ext>());
     let width = |i: usize| 900.0 + (i % 7) as f32 * 3.0;
     let window = |w: usize, i: usize| ui(|u| {
         let id = u.windows[w].id;
@@ -269,6 +269,19 @@ fn speed_of_layout() {
     let chips: Vec<El> = (0..2000).map(|i| row().pad(8.0, 4.0).child(col().size(20.0 + (i * 7 % 50) as f32, 14.0))).collect();
     show(row().wrap().gap(6.0).children(chips), 900.0, 800.0);
     time("wrapping row of chips, new width", live() - n, Box::new(move |i| window(2, i)));
+
+    // Count just the nodes and their optional fields, excluding allocator overhead.
+    let children: Vec<_> = (0..10_000).map(|_| col()).collect();
+    let parent = col().children(children.iter().copied());
+    let bytes = || ui(|u| u.n(parent.0).children.iter().map(|id| {
+        let n = u.n(*id);
+        size_of::<Node>() + usize::from(n.extra.is_some()) * size_of::<StyleExtra>() + usize::from(n.ext.is_some()) * size_of::<Ext>()
+    }).sum::<usize>());
+    println!("10k plain children {} bytes", bytes());
+    for child in children {
+        child.border(1.0, rgb(0));
+    }
+    println!("10k bordered children {} bytes", bytes());
 }
 
 /// Layers inside an element without one follow it.
@@ -484,7 +497,7 @@ fn compact_lengths_and_node_fields_round_trip() {
     assert!(n.fill_invisible());
     assert!(n.set_fill(rgb(0x112233).into()));
     assert!(!n.set_fill(rgb(0x112233).into()));
-    assert!(n.ext.is_none());
+    assert!(n.extra.is_none() && n.ext.is_none());
     let g = Fill::vertical(rgb(0x112233), rgb(0x445566));
     assert!(n.set_fill(g));
     assert_eq!(n.fill(), g);
@@ -501,4 +514,45 @@ fn compact_lengths_and_node_fields_round_trip() {
     assert!(n.has_radii && n.radii() == [1.0, 2.0, 3.0, 4.0]);
     assert!(n.set_radii([4.0; 4]));
     assert!(!n.has_radii && n.radii() == [4.0; 4]);
+    assert!(n.ext.is_none());
+}
+
+#[test]
+fn optional_styles_can_be_cleared_and_pinned_children_return_to_the_flow() {
+    let mut n = Node::default();
+    n.set_border(None);
+    n.set_shadow(None);
+    n.set_abs(None);
+    assert!(n.extra.is_none());
+
+    let border = (2.0, rgb(0x112233), rgb(0x334455));
+    let shadow = Shadow { color: rgb(0), x: 1.0, y: 2.0, blur: 3.0, spread: 4.0 };
+    let pin = [Some(3.0), None, Some(5.0), None];
+    n.set_border(Some(border));
+    n.set_shadow(Some(shadow));
+    n.set_pin(pin);
+    assert_eq!(n.border(), Some(border));
+    assert_eq!(n.shadow(), Some(shadow));
+    assert_eq!(n.abs(), Some(pin));
+    assert!(!n.st.in_flow());
+    assert!(n.ext.is_none());
+
+    n.set_border(None);
+    n.set_shadow(None);
+    n.set_abs(None);
+    assert!(n.border().is_none() && n.shadow().is_none() && n.abs().is_none());
+    assert!(n.st.in_flow());
+}
+
+#[test]
+fn repeating_a_grid_position_does_not_require_layout() {
+    let cell = col().h(20.0).cell(0, 0).span(2, 1);
+    let g = grid(3).child(cell);
+    show(g, 300.0, 100.0);
+    assert_eq!(rect(cell).w, 200.0);
+    cell.span(2, 1).cell(0, 0);
+    assert!(!ui(|u| u.n(g.0).dirty || u.n(cell.0).dirty));
+    cell.span(1, 1).cell(2, 0);
+    commit();
+    assert_eq!((rect(cell).x, rect(cell).w), (200.0, 100.0));
 }

@@ -85,9 +85,9 @@ impl Num {
                 el.paint(|n| match self {
                     Radius => _ = n.set_radii([v; 4]),
                     Smooth => n.smoothing = v,
-                    Border => if let Some(b) = n.ext.as_mut().and_then(|e| e.border.as_mut()) { b.0 = v },
-                    ShadowY => if let Some(s) = n.ext.as_mut().and_then(|e| e.shadow.as_mut()) { s.y = v },
-                    _ => if let Some(s) = n.ext.as_mut().and_then(|e| e.shadow.as_mut()) { s.blur = v },
+                    Border => if let Some(b) = n.extra.as_mut().and_then(|e| e.border.as_mut()) { b.0 = v },
+                    ShadowY => if let Some(s) = n.extra.as_mut().and_then(|e| e.shadow.as_mut()) { s.y = v },
+                    _ => if let Some(s) = n.extra.as_mut().and_then(|e| e.shadow.as_mut()) { s.blur = v },
                 });
                 if has_layer {
                     el.props(|_| ());
@@ -146,9 +146,9 @@ impl Hue {
                     }
                     n.set_fill(f);
                 }
-                Hue::BorderTop => if let Some(b) = n.ext.as_mut().and_then(|e| e.border.as_mut()) { if b.1 == b.2 { b.2 = c } b.1 = c },
-                Hue::BorderBottom => if let Some(b) = n.ext.as_mut().and_then(|e| e.border.as_mut()) { b.2 = c },
-                _ => if let Some(s) = n.ext.as_mut().and_then(|e| e.shadow.as_mut()) { s.color = c },
+                Hue::BorderTop => if let Some(b) = n.extra.as_mut().and_then(|e| e.border.as_mut()) { if b.1 == b.2 { b.2 = c } b.1 = c },
+                Hue::BorderBottom => if let Some(b) = n.extra.as_mut().and_then(|e| e.border.as_mut()) { b.2 = c },
+                _ => if let Some(s) = n.extra.as_mut().and_then(|e| e.shadow.as_mut()) { s.color = c },
             });
         }
         if has_layer {

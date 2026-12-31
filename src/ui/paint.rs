@@ -20,27 +20,24 @@ impl Ui {
         let (x1, y1) = (((r.x + r.w) * s).round(), ((r.y + r.h) * s).round());
         let had = out.shapes.len();
         let (ext, hovered) = (n.ext.as_deref(), n.hovered);
-        let (hover, border, shadow);
-        if let Some(e) = ext {
-            hover = e.hover_fill;
-            border = e.border;
-            let glass = n.layer.as_ref().is_some_and(|l| l.1.material.is_some());
-            shadow = e.shadow.filter(|_| !glass);
-            if !glass && e.shadows.iter().any(|h| h.0 == Falls::Out) {
-                let max = (x1 - x0).min(y1 - y0) / 2.0;
-                let radii = n.radii().map(|r| (r * s).min(max));
-                let smoothing = n.curve();
-                for (_, h) in e.shadows.iter().filter(|h| h.0 == Falls::Out) {
-                    out.shape(Shape {
-                        rect: [x0, y0, x1 - x0, y1 - y0], radii, smoothing, shadow_color: h.color.0,
-                        shadow: [h.x * s, h.y * s, h.blur * s, h.spread * s], ..Default::default()
-                    });
-                }
+        // Even when the pointer is elsewhere, leave space to patch in the hover fill.
+        let hover = ext.and_then(|e| e.hover_fill);
+        let active = hover.filter(|_| hovered);
+        let border = n.border();
+        let glass = n.layer.as_ref().is_some_and(|l| l.1.material.is_some());
+        let shadow = n.shadow().filter(|_| !glass);
+        if let Some(e) = ext.filter(|e| !glass && e.shadows.iter().any(|h| h.0 == Falls::Out)) {
+            let max = (x1 - x0).min(y1 - y0) / 2.0;
+            let radii = n.radii().map(|r| (r * s).min(max));
+            let smoothing = n.curve();
+            for (_, h) in e.shadows.iter().filter(|h| h.0 == Falls::Out) {
+                out.shape(Shape {
+                    rect: [x0, y0, x1 - x0, y1 - y0], radii, smoothing, shadow_color: h.color.0,
+                    shadow: [h.x * s, h.y * s, h.blur * s, h.spread * s], ..Default::default()
+                });
             }
-        } else {
-            (hover, border, shadow) = (None, None, None);
         }
-        if !n.has_gradient && hover.filter(|_| hovered).is_none() && border.is_none() && shadow.is_none() {
+        if !n.has_gradient && active.is_none() && border.is_none() && shadow.is_none() {
             if n.color.0 >> 24 != 0 {
                 let max = (x1 - x0).min(y1 - y0) / 2.0;
                 let radii = if !n.has_radii { [(n.radius * s).min(max); 4] } else { n.radii().map(|r| (r * s).min(max)) };
@@ -53,7 +50,7 @@ impl Ui {
                 });
             }
         } else {
-            let fill = hover.filter(|_| hovered).unwrap_or_else(|| n.fill());
+            let fill = active.unwrap_or_else(|| n.fill());
             if !fill.invisible() || border.is_some() || shadow.is_some() {
                 let (bw, b0, b1) = border.unwrap_or((0.0, Color::CLEAR, Color::CLEAR));
                 let sh = shadow.unwrap_or(Shadow { color: Color::CLEAR, x: 0.0, y: 0.0, blur: 0.0, spread: 0.0 });
@@ -183,7 +180,8 @@ impl Ui {
     fn passes_under(&self, id: NodeId, r: Rect) -> bool {
         let n = self.nodes.at(id);
         let paints = !n.fill_invisible() || n.text.is_some()
-            || n.ext.as_ref().is_some_and(|e| e.border.is_some() || e.shadow.is_some() || e.hover_fill.is_some() || !e.shadows.is_empty() || e.widget.is_some());
+            || n.border().is_some() || n.shadow().is_some()
+            || n.ext.as_ref().is_some_and(|e| e.hover_fill.is_some() || !e.shadows.is_empty() || e.widget.is_some());
         paints && self.passed.iter().any(|a| touch(a, &r))
     }
     fn paint_node(&mut self, id: NodeId, parent: Rect, out: &mut Content, layers: &mut Vec<(i16, LayerId)>, top: bool, s: f32) {

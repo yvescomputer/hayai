@@ -292,7 +292,7 @@ impl Nodes {
     /// What was done to elements that are gone.
     pub fn sweep(&mut self) -> Option<Node> {
         let g = &self.gone;
-        let touched = g.ext.is_some() || g.layer.is_some() || g.text.is_some() || !g.children.is_empty() || g.parent != NONE;
+        let touched = g.extra.is_some() || g.ext.is_some() || g.layer.is_some() || g.text.is_some() || !g.children.is_empty() || g.parent != NONE;
         touched.then(|| std::mem::replace(&mut self.gone, Node { id: NONE, parent: NONE, ..Default::default() }))
     }
     /// It was there once.

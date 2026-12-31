@@ -285,6 +285,19 @@ pub(crate) struct Stick {
     pub ended: Option<bool>,
 }
 
+/// A border, pin or other optional style need not allocate the much larger Ext.
+#[derive(Default)]
+pub(crate) struct StyleExtra {
+    pub gradient: Fill,
+    pub radii: [f32; 4],
+    pub border: Option<(f32, Color, Color)>,
+    pub shadow: Option<Shadow>,
+    /// In a grid: column and row (from 1, 0 is automatic), columns and rows covered.
+    pub cell: [u16; 4],
+    /// Pinned edges when Style::pinned is true.
+    pub abs: [Option<f32>; 4],
+}
+
 /// What most elements do not have, kept out of the node so that stays small.
 #[derive(Default)]
 pub(crate) struct Ext {
@@ -310,18 +323,8 @@ pub(crate) struct Ext {
     pub semantics: Semantics,
     /// Colour of widgets that have just one, such as icons.
     pub color: Option<Color>,
-    /// Gradient fill when `Node::has_gradient` is true.
-    pub gradient: Option<Box<Fill>>,
-    /// Per-corner radii when `Node::has_radii` is true.
-    pub radii: Option<[f32; 4]>,
-    pub border: Option<(f32, Color, Color)>,
-    pub shadow: Option<Shadow>,
     /// More than the first shadow. The flag: it falls into the element.
     pub shadows: Vec<(Falls, Shadow)>,
-    /// In a grid: column and row (from 1, 0 is automatic), columns and rows covered.
-    pub cell: [u16; 4],
-    /// Pinned edges when `Style::pinned` is true.
-    pub abs: Option<[Option<f32>; 4]>,
     pub keys: focus::Keys,
     pub zone: Option<Zone>,
     pub unselectable: bool,
@@ -421,7 +424,7 @@ impl Node {
         if !self.has_gradient {
             self.color.into()
         } else {
-            **self.ext.as_ref().unwrap().gradient.as_ref().unwrap()
+            self.extra.as_ref().unwrap().gradient
         }
     }
     #[inline]
@@ -434,89 +437,64 @@ impl Node {
     }
     #[inline]
     pub fn set_fill(&mut self, v: Fill) -> bool {
+        let color = Color(v.colors[0]);
         if v.kind == 0 {
-            let c = Color(v.colors[0]);
-            if !self.has_gradient && self.color == c {
+            if !self.has_gradient && self.color == color {
                 return false;
             }
-            self.color = c;
-            if self.has_gradient {
-                self.has_gradient = false;
-                if let Some(e) = &mut self.ext {
-                    e.gradient = None;
-                }
-            }
-            true
         } else {
-            let gradient = &mut self.ext().gradient;
-            if let Some(old) = gradient {
-                if **old == v {
-                    return false;
-                }
-                **old = v;
-            } else {
-                *gradient = Some(Box::new(v));
+            if self.has_gradient && self.fill() == v {
+                return false;
             }
-            self.color = Color(v.colors[0]);
-            self.has_gradient = true;
-            true
+            self.extra().gradient = v;
         }
+        self.color = color;
+        self.has_gradient = v.kind != 0;
+        true
     }
     #[inline]
     pub fn radii(&self) -> [f32; 4] {
         if !self.has_radii {
             [self.radius; 4]
         } else {
-            self.ext.as_ref().unwrap().radii.unwrap()
+            self.extra.as_ref().unwrap().radii
         }
     }
     #[inline]
     pub fn set_radii(&mut self, r: [f32; 4]) -> bool {
-        if r[0] == r[1] && r[1] == r[2] && r[2] == r[3] {
-            if !self.has_radii && self.radius == r[0] {
-                return false;
-            }
-            self.radius = r[0];
-            if self.has_radii {
-                self.has_radii = false;
-                if let Some(e) = &mut self.ext {
-                    e.radii = None;
-                }
-            }
-            true
-        } else {
-            if self.has_radii && self.ext.as_ref().and_then(|e| e.radii) == Some(r) {
-                return false;
-            }
-            self.radius = r[0];
-            self.has_radii = true;
-            self.ext().radii = Some(r);
-            true
+        if self.radii() == r {
+            return false;
         }
+        self.radius = r[0];
+        self.has_radii = r != [self.radius; 4];
+        if self.has_radii {
+            self.extra().radii = r;
+        }
+        true
     }
     #[inline]
     pub fn border(&self) -> Option<(f32, Color, Color)> {
-        self.ext.as_ref().and_then(|e| e.border)
+        self.extra.as_ref().and_then(|e| e.border)
     }
     #[inline]
     pub fn set_border(&mut self, b: Option<(f32, Color, Color)>) {
-        if b.is_some() || self.ext.is_some() {
-            self.ext().border = b;
+        if b.is_some() || self.extra.is_some() {
+            self.extra().border = b;
         }
     }
     #[inline]
     pub fn shadow(&self) -> Option<Shadow> {
-        self.ext.as_ref().and_then(|e| e.shadow)
+        self.extra.as_ref().and_then(|e| e.shadow)
     }
     #[inline]
     pub fn set_shadow(&mut self, s: Option<Shadow>) {
-        if s.is_some() || self.ext.is_some() {
-            self.ext().shadow = s;
+        if s.is_some() || self.extra.is_some() {
+            self.extra().shadow = s;
         }
     }
     #[inline]
     pub fn abs(&self) -> Option<[Option<f32>; 4]> {
-        if self.st.pinned { self.ext.as_ref().and_then(|e| e.abs) } else { None }
+        self.st.pinned.then(|| self.extra.as_ref().unwrap().abs)
     }
     #[inline]
     pub fn set_pin(&mut self, abs: [Option<f32>; 4]) {
@@ -525,13 +503,13 @@ impl Node {
     #[inline]
     pub fn set_abs(&mut self, abs: Option<[Option<f32>; 4]>) {
         self.st.pinned = abs.is_some();
-        if abs.is_some() || self.ext.is_some() {
-            self.ext().abs = abs;
+        if let Some(abs) = abs {
+            self.extra().abs = abs;
         }
     }
     #[inline]
     pub fn cell(&self) -> [u16; 4] {
-        self.ext.as_ref().map_or([0; 4], |e| e.cell)
+        self.extra.as_ref().map_or([0; 4], |e| e.cell)
     }
 }
 
@@ -573,14 +551,21 @@ pub(crate) struct Node {
     pub text: Option<std::num::NonZeroU32>,
     /// Lengths in here are logical pixels, unlike in the copy the render thread gets.
     pub layer: Option<(LayerId, Box<Props>)>,
+    pub extra: Option<Box<StyleExtra>>,
     pub ext: Option<Box<Ext>>,
     /// Where in the source it was made, in development builds.
     pub site: crate::dev::Site,
 }
 #[cfg(not(feature = "dev"))]
-const _: () = assert!(size_of::<Node>() <= 264);
+const _: () = {
+    assert!(size_of::<Node>() <= 272);
+    assert!(size_of::<Node>() + size_of::<StyleExtra>() <= 416);
+};
 
 impl Node {
+    fn extra(&mut self) -> &mut StyleExtra {
+        self.extra.get_or_insert_default()
+    }
     pub fn ext(&mut self) -> &mut Ext {
         self.ext.get_or_insert_default()
     }
@@ -1719,6 +1704,7 @@ impl Ui {
             n.children.drain_into(&mut todo);
             let text = n.text.take();
             let layer = n.layer.take();
+            n.extra = None;
             let ext = n.ext.take();
             if let Some(t) = text {
                 self.nodes.free_text(t);
