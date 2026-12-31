@@ -100,11 +100,11 @@ impl Field {
             return self.st.borrow_mut().place(self, u, id, r, scale);
         }
         let (n, inner) = (u.n(id), self.inner.get());
-        let (mut p, radii, color) = (n.st.pad, n.radii, n.ext.as_ref().and_then(|e| e.color));
+        let (mut p, radii, color) = (n.st.pad, n.radii(), n.ext.as_ref().and_then(|e| e.color));
         if n.st.mirror {
             p.swap(0, 2);
         }
-        let fill = n.fill;
+        let fill = n.fill();
         let into = {
             let mut st = self.st.borrow_mut();
             st.style.color = color.unwrap_or(rgb(0xFFFFFF));
@@ -118,7 +118,8 @@ impl Field {
             }
         };
         let n = &mut u.nodes[inner as usize];
-        (n.radii, n.dirty) = (if into.w < r.w { [0.0; 4] } else { radii }, true);
+        n.set_radii(if into.w < r.w { [0.0; 4] } else { radii });
+        n.dirty = true;
         self.area.set(into);
         u.arrange(inner, into, scale);
         u.loosen(id);
@@ -306,7 +307,7 @@ impl State {
             u.ops.push(Op::ScrollShift(layer, [0.0, at[1] - before]));
         }
         if let Some((want, glide)) = to {
-            u.scroll_to.push((id, [Some(want[0] / k), Some(want[1] / k)], glide));
+            u.scroll_to.push((id, [Some(want[0] / k), Some(want[1] / k)], glide.then_some(ScrollAim::Position)));
         }
         let e = u.nodes[id as usize].ext();
         e.exact = self.at;
@@ -869,8 +870,7 @@ impl State {
             let Some(r) = (if i == 0 { first_want } else { extra_want.get(i - 1).copied() }) else { continue };
             let n = &mut u.nodes[c.node as usize];
             let radius = [r[2] / 2.0 / self.scale; 4];
-            if n.fill != color.into() || n.radii != radius {
-                (n.fill, n.radii) = (color.into(), radius);
+            if n.set_fill(color.into()) | n.set_radii(radius) {
                 u.mark_paint(c.node);
             }
             if c.rect != r {

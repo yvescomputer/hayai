@@ -112,7 +112,7 @@ pub fn tour(stops: impl IntoIterator<Item = Stop>, done: impl Fn() + 'static) {
         let stops = stops.clone();
         move || {
             let el = stops[at.peek()].el;
-            let r = ui(|u| u.n(el.0).radii[0]);
+            let r = ui(|u| u.n(el.0).radius);
             let b = el.bounds();
             let new = (Rect { x: b.x - 5.0, y: b.y - 5.0, w: b.w + 10.0, h: b.h + 10.0 }, if r > 0.0 { r + 5.0 } else { 4.0 });
             if hole.peek() != new {
@@ -127,7 +127,7 @@ pub fn tour(stops: impl IntoIterator<Item = Stop>, done: impl Fn() + 'static) {
             light.pin(Some(r.x), Some(r.y), None, None).size(r.w, r.h).radius(radius);
         });
         // Its shadow is everything around it.
-        ui(|u| u.nodes[light.0 as usize].shadow = Some(Shadow { color: shade, x: 0.0, y: 0.0, blur: 0.0, spread: 6000.0 }));
+        ui(|u| u.nodes[light.0 as usize].set_shadow(Some(Shadow { color: shade, x: 0.0, y: 0.0, blur: 0.0, spread: 6000.0 })));
         col().clip().child(light)
     });
     let bubble: Rc<RefCell<Option<Overlay>>> = Rc::default();

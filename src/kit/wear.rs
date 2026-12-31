@@ -91,11 +91,27 @@ pub(super) fn wear(el: El, face: impl Fn(&Tokens) -> Face + 'static) -> El {
         let line = (f.line.0 > 0.0 && (f.line.1, f.line.2) != (Color::CLEAR, Color::CLEAR)).then_some(f.line);
         ui(|u| {
             let n = &mut u.nodes[el.0 as usize];
-            let mut put = keep(&mut n.fill, &mut fill, f.fill);
-            put |= keep(&mut n.radii, &mut radii, [f.radius; 4]);
+            let mut f_now = n.fill();
+            let mut put = keep(&mut f_now, &mut fill, f.fill);
+            if put {
+                n.set_fill(f_now);
+            }
+            let mut r_now = n.radii();
+            if keep(&mut r_now, &mut radii, [f.radius; 4]) {
+                n.set_radii(r_now);
+                put = true;
+            }
             put |= keep(&mut n.smoothing, &mut smooth, t.smooth);
-            put |= keep(&mut n.border, &mut border, line);
-            put |= keep(&mut n.shadow, &mut shadow, f.shadow);
+            let mut b_now = n.border();
+            if keep(&mut b_now, &mut border, line) {
+                n.set_border(b_now);
+                put = true;
+            }
+            let mut s_now = n.shadow();
+            if keep(&mut s_now, &mut shadow, f.shadow) {
+                n.set_shadow(s_now);
+                put = true;
+            }
             if more.is_some() || f.far.is_some() || f.inner.is_some() || f.foot.is_some() {
                 let list = &mut n.ext().shadows;
                 let kinds = [Falls::Out, Falls::In, Falls::Edge];
@@ -135,7 +151,7 @@ pub(super) fn wear(el: El, face: impl Fn(&Tokens) -> Face + 'static) -> El {
         }));
         if let Some(w) = w {
             if on {
-                let (r, smooth) = ui(|u| (u.n(el.0).radii, u.n(el.0).smoothing));
+                let (r, smooth) = ui(|u| (u.n(el.0).radii(), u.n(el.0).smoothing));
                 w.bg(f.wash).radius_each(r[0], r[1], r[2], r[3]).smooth(smooth);
             }
             w.opacity(if on { 1.0 } else { 0.0 });
@@ -159,8 +175,8 @@ pub(super) fn fit(el: El, f: impl Fn(&Tokens) -> Room + 'static) -> El {
         let f = f(&t);
         ui(|u| el.style_in(u, |s| {
             s.mirror = t.rtl;
-            keep(&mut s.w, &mut w, f.w);
-            keep(&mut s.h, &mut h, f.h);
+            keep(&mut s.w, &mut w, crate::ui::PLen::from_len(f.w));
+            keep(&mut s.h, &mut h, crate::ui::PLen::from_len(f.h));
             keep(&mut s.pad, &mut pad, f.pad);
             keep(&mut s.gap, &mut gap, [f.gap; 2]);
         }));

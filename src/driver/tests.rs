@@ -154,7 +154,12 @@ fn change(t: &mut Tree, shapes: &mut FxHashMap<LayerId, usize>, roll: &mut impl 
                 c.ops.push(Op::Patch(at, p.into()));
             }
             14 => c.ops.push(Op::ScrollTo { layer: at, x: None, y: [None, Some(50.0), Some(-1e12), Some(1e15)][roll(4)], animate: roll(2) == 0 }),
-            15 => c.ops.push(Op::ScrollShift(at, [0.0, roll(100) as f64 - 50.0])),
+            15 => {
+                if roll(2) == 0 {
+                    c.relative_scroll.push(c.ops.len());
+                }
+                c.ops.push(Op::ScrollShift(at, [0.0, roll(100) as f64 - 50.0]));
+            }
             16 => c.ops.push(Op::Drift(at, [0.0, [0.0, 300.0, -1e6][roll(3)]])),
             17 => c.ops.push(Op::Grab(at)),
             18 => c.ops.push(Op::Appear(at)),

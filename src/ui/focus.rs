@@ -662,7 +662,7 @@ impl Ui {
                     if e.scrolls[1] { fit(now[1], y, h, n.rect.h, pad[1], pad[3], size.1) } else { now[1] },
                 ];
                 if to != now {
-                    self.scroll_to.push((p, [e.scrolls[0].then_some(to[0] as f64), e.scrolls[1].then_some(to[1] as f64)], true));
+                    self.scroll_to.push((p, [e.scrolls[0].then_some(to[0] as f64), e.scrolls[1].then_some(to[1] as f64)], Some(ScrollAim::Position)));
                     self.nodes[p as usize].ext().keys.goal = Some((to, clock::now()));
                 }
                 (x, y) = (x - to[0], y - to[1]);
@@ -851,7 +851,7 @@ impl Ui {
             }
         }
         let rect = Rect { x: r[0], y: r[1], w: r[2] - r[0], h: r[3] - r[1] };
-        let radii = n.radii.map(|v| ((v * scale).max(3.0 * scale) + out).min(rect.w.min(rect.h) / 2.0));
+        let radii = n.radii().map(|v| ((v * scale).max(3.0 * scale) + out).min(rect.w.min(rect.h) / 2.0));
         let now = (id, rect, radii, n.curve(), style);
         if self.ring.drawn == Some(now) {
             return;

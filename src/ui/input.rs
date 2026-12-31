@@ -609,7 +609,7 @@ fn key(win: WindowId, k: KeyEvent) {
             // Scrolls the innermost area that goes sideways.
             let Some(id) = path.iter().rev().copied().find(|n| u.scrolls(*n)[0]) else { return };
             let x = u.n(id).ext.as_ref().unwrap().exact[0];
-            u.scroll_to.push((id, [Some(x + if k.key == Key::Left { -80.0 } else { 80.0 }), None], true));
+            u.scroll_to.push((id, [Some(x + if k.key == Key::Left { -80.0 } else { 80.0 }), None], Some(ScrollAim::Position)));
         }),
         Key::PageUp | Key::PageDown | Key::Home | Key::End | Key::Up | Key::Down | Key::Space if plain || k.key == Key::Space && k.mods == (Mods { shift: true, ..Mods::default() }) => {
             // Scrolls what has focus, or else what the pointer is over, or else the biggest area.
@@ -644,7 +644,8 @@ fn key(win: WindowId, k: KeyEvent) {
                     Key::Home => 0.0,
                     _ => u.scroll_size(id).1,
                 };
-                u.scroll_to.push((id, [None, Some(to)], true));
+                let step = e.stick.is_some() && !matches!(k.key, Key::Home | Key::End);
+                u.scroll_to.push((id, [None, Some(to)], Some(if step { ScrollAim::Step } else { ScrollAim::Position })));
             });
         }
         _ => {}

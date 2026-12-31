@@ -263,6 +263,25 @@ impl Screen {
     }
 }
 
+#[test]
+fn moving_the_pointer_patches_the_hover_background() {
+    let mut app = crate::headless::Headless::new(200.0, 200.0, 1.0, || {
+        col().bg(rgb(0xffffff)).children((0..10).map(|_| row().h(20.0).hover_bg(rgb(0x112233))))
+    });
+    let mut whole = 0;
+    for i in 0..10 {
+        app.update();
+        app.apply();
+        app.frame();
+        if i == 2 {
+            whole = app.counts.uploads.get();
+        }
+        app.input(Input::Pointer(Some((50.0, i as f32 * 20.0 + 10.0))));
+    }
+    assert_eq!(app.counts.uploads.get(), whole);
+    assert!(app.counts.patches.get() >= 7);
+}
+
 /// Three digits do not quite fit in these cells.
 #[test]
 fn numbers_a_little_too_wide_are_still_patched() {

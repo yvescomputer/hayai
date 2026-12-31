@@ -579,10 +579,21 @@ impl Request {
     }
 }
 
+/// An animated scroll aims at a position (Home or an app request) or takes a keyboard
+/// step from the rows that were there when the key was pressed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScrollAim {
+    Position,
+    Step,
+}
+
 /// Applied as a whole between two frames, so a half-updated screen is never shown.
 #[derive(Default)]
 pub struct Commit {
     pub ops: Vec<Op>,
+    /// Indices of scroll operations relative to existing rows. A ScrollShift adds older rows
+    /// and a ScrollTo is a keyboard step. A layer can have several of either in one commit.
+    pub(crate) relative_scroll: Vec<usize>,
     pub uploads: Vec<AtlasUpload>,
     /// Windows that were laid out for a new size: its number and pixels per unit.
     pub sizes: Vec<(WindowId, u32, f32)>,

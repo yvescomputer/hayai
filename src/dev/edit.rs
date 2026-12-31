@@ -53,14 +53,14 @@ impl Num {
     pub fn get(self, u: &crate::ui::Ui, id: NodeId) -> Option<f32> {
         use Num::*;
         let n = u.n(id);
-        let px = |l: Len| if let Len::Px(v) = l { Some(v) } else { None };
+        let px = |l: PLen| if let Len::Px(v) = l.get() { Some(v) } else { None };
         let text = u.nodes.text_of(n.text).map(|t| &t.1);
         let props = n.layer.as_ref().map(|l| &l.1);
         Some(match self {
             PadL => n.st.pad[0], PadT => n.st.pad[1], PadR => n.st.pad[2], PadB => n.st.pad[3],
             GapX => n.st.gap[0], GapY => n.st.gap[1],
             Width => px(n.st.w)?, Height => px(n.st.h)?, Grow => Some(n.st.grow).filter(|g| *g > 0.0)?,
-            Radius => n.radii[0], Smooth => n.smoothing, Border => n.border?.0, ShadowY => n.shadow?.y, ShadowBlur => n.shadow?.blur,
+            Radius => n.radius, Smooth => n.smoothing, Border => n.border()?.0, ShadowY => n.shadow()?.y, ShadowBlur => n.shadow()?.blur,
             Size => text?.size, Weight => text?.weight, Line => text?.line_height, Tracking => text?.tracking,
             Opacity => props?.opacity, Scale => props?.scale, Rotate => props?.rotate.to_degrees(),
             GlassBlur => props?.material?.blur, Refraction => props?.material?.refraction,
@@ -73,7 +73,7 @@ impl Num {
         match self {
             PadL | PadT | PadR | PadB | GapX | GapY | Width | Height | Grow => _ = el.layout(|n| match self {
                 PadL => n.st.pad[0] = v, PadT => n.st.pad[1] = v, PadR => n.st.pad[2] = v, PadB => n.st.pad[3] = v,
-                GapX => n.st.gap[0] = v, GapY => n.st.gap[1] = v, Width => n.st.w = Len::Px(v), Height => n.st.h = Len::Px(v), _ => n.st.grow = v,
+                GapX => n.st.gap[0] = v, GapY => n.st.gap[1] = v, Width => n.st.w = PLen::px(v), Height => n.st.h = PLen::px(v), _ => n.st.grow = v,
             }),
             Size | Weight | Line | Tracking => ui(|u| {
                 if let Some(t) = u.nodes.text_mut(id) {
@@ -83,11 +83,11 @@ impl Num {
             }),
             Radius | Smooth | Border | ShadowY | ShadowBlur => {
                 el.paint(|n| match self {
-                    Radius => n.radii = [v; 4],
+                    Radius => _ = n.set_radii([v; 4]),
                     Smooth => n.smoothing = v,
-                    Border => if let Some(b) = &mut n.border { b.0 = v },
-                    ShadowY => if let Some(s) = &mut n.shadow { s.y = v },
-                    _ => if let Some(s) = &mut n.shadow { s.blur = v },
+                    Border => if let Some(b) = n.extra.as_mut().and_then(|e| e.border.as_mut()) { b.0 = v },
+                    ShadowY => if let Some(s) = n.extra.as_mut().and_then(|e| e.shadow.as_mut()) { s.y = v },
+                    _ => if let Some(s) = n.extra.as_mut().and_then(|e| e.shadow.as_mut()) { s.blur = v },
                 });
                 if has_layer {
                     el.props(|_| ());
@@ -112,11 +112,14 @@ impl Hue {
     pub fn get(self, u: &crate::ui::Ui, id: NodeId) -> Option<Color> {
         let n = u.n(id);
         match self {
-            Hue::Fill(i) => Some(Color(n.fill.colors[i as usize])).filter(|_| !n.fill.invisible() && (i as usize) < stops(&n.fill)),
+            Hue::Fill(i) => {
+                let f = n.fill();
+                Some(Color(f.colors[i as usize])).filter(|_| !f.invisible() && (i as usize) < stops(&f))
+            }
             Hue::Text => Some(u.nodes.text_of(n.text)?.1.color),
-            Hue::BorderTop => Some(n.border?.1),
-            Hue::BorderBottom => Some(n.border?).filter(|b| b.1 != b.2).map(|b| b.2),
-            Hue::Shadow => Some(n.shadow?.color),
+            Hue::BorderTop => Some(n.border()?.1),
+            Hue::BorderBottom => Some(n.border()?).filter(|b| b.1 != b.2).map(|b| b.2),
+            Hue::Shadow => Some(n.shadow()?.color),
             Hue::Tint => Some(n.layer.as_ref()?.1.material?.tint),
         }
     }
@@ -136,14 +139,16 @@ impl Hue {
         } else {
             El(id).paint(|n| match self {
                 Hue::Fill(i) => {
-                    let count = stops(&n.fill);
+                    let mut f = n.fill();
+                    let count = stops(&f);
                     for k in (0..4).filter(|k| *k == i as usize || i as usize + 1 == count && *k > i as usize) {
-                        n.fill.colors[k] = c.0;
+                        f.colors[k] = c.0;
                     }
+                    n.set_fill(f);
                 }
-                Hue::BorderTop => if let Some(b) = &mut n.border { if b.1 == b.2 { b.2 = c } b.1 = c },
-                Hue::BorderBottom => if let Some(b) = &mut n.border { b.2 = c },
-                _ => if let Some(s) = &mut n.shadow { s.color = c },
+                Hue::BorderTop => if let Some(b) = n.extra.as_mut().and_then(|e| e.border.as_mut()) { if b.1 == b.2 { b.2 = c } b.1 = c },
+                Hue::BorderBottom => if let Some(b) = n.extra.as_mut().and_then(|e| e.border.as_mut()) { b.2 = c },
+                _ => if let Some(s) = n.extra.as_mut().and_then(|e| e.shadow.as_mut()) { s.color = c },
             });
         }
         if has_layer {
@@ -237,7 +242,8 @@ pub fn code(id: NodeId) -> String {
         simple(Radius, "radius");
         simple(Smooth, "smooth");
         if hue(&[Hue::Fill(0), Hue::Fill(1), Hue::Fill(2), Hue::Fill(3)]) {
-            let f = &n.fill;
+            let f = n.fill();
+            let f = &f;
             let c = |i: usize| color(Color(f.colors[i]));
             let list: Vec<String> = (0..stops(f)).map(|i| format!("({}, {})", num((((f.stops >> (i * 8)) & 0xFF) as f32 / 255.0 * 100.0).round() / 100.0), c(i))).collect();
             let [a, b, x, y] = f.geo.map(num);
@@ -249,10 +255,10 @@ pub fn code(id: NodeId) -> String {
                 _ => format!(".bg(Fill::conic(({a}, {b}), {x}, &[{}]))", list.join(", ")),
             });
         }
-        if let Some((w, a, b)) = n.border.filter(|_| has(&[Border]) || hue(&[Hue::BorderTop, Hue::BorderBottom])) {
+        if let Some((w, a, b)) = n.border().filter(|_| has(&[Border]) || hue(&[Hue::BorderTop, Hue::BorderBottom])) {
             out.push(if a == b { format!(".border({}, {})", num(w), color(a)) } else { format!(".border_gradient({}, {}, {})", num(w), color(a), color(b)) });
         }
-        if let Some(s) = n.shadow.filter(|_| has(&[ShadowY, ShadowBlur]) || hue(&[Hue::Shadow])) {
+        if let Some(s) = n.shadow().filter(|_| has(&[ShadowY, ShadowBlur]) || hue(&[Hue::Shadow])) {
             out.push(format!(".shadow({}, {}, {})", color(s.color), num(s.y), num(s.blur)));
         }
         if let Some(t) = u.nodes.text_of(n.text) {

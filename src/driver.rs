@@ -707,7 +707,8 @@ impl Driver {
             }
         }
         let mut appeared = vec![];
-        for op in c.ops {
+        let mut relative = c.relative_scroll.into_iter().peekable();
+        for (i, op) in c.ops.into_iter().enumerate() {
             if self.outdated && !matches!(op, Op::Remove(_)) {
                 self.forget_removed();
             }
@@ -783,10 +784,12 @@ impl Driver {
                 Op::ScrollTo { layer, x, y, animate } => {
                     self.make(layer);
                     let animate = animate && !self.calm;
-                    self.scroll(layer, |s, p| s.go(p, [x, y], animate));
+                    let aim = if relative.next_if_eq(&i).is_some() { ScrollAim::Step } else { ScrollAim::Position };
+                    self.scroll(layer, |s, p| s.go(p, [x, y], animate.then_some(aim)));
                 }
                 Op::ScrollShift(id, by) => {
-                    self.make(id).scroll.shift(by);
+                    let prepended = relative.next_if_eq(&i).is_some();
+                    self.make(id).scroll.shift(by, prepended);
                     self.changed(id);
                 }
                 Op::Drift(id, v) => {
@@ -888,7 +891,7 @@ impl Driver {
     fn window_of(&self, op: &Op) -> Option<WindowId> {
         match op {
             Op::Props(_, p) => Some(p.window),
-            Op::Content(id, _) | Op::Patch(id, _) | Op::Children(id, _) | Op::Remove(id) | Op::ScrollShift(id, _) | Op::Drift(id, _) | Op::Grab(id) | Op::Appear(id) | Op::Play(id, _) => {
+            Op::Content(id, _) | Op::Patch(id, _) | Op::Children(id, _) | Op::Remove(id) | Op::ScrollShift(id, ..) | Op::Drift(id, _) | Op::Grab(id) | Op::Appear(id) | Op::Play(id, _) => {
                 self.layer(*id).map(|l| l.props.window)
             }
             Op::ScrollTo { layer, .. } => self.layer(*layer).map(|l| l.props.window),

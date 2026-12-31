@@ -578,9 +578,9 @@ impl Shown {
     fn shape(&mut self, el: El, s: (u32, u32)) {
         ui(|u| {
             let st = &mut u.nodes[el.0 as usize].st;
-            if self.shapes || st.aspect.is_none() {
+            if self.shapes || st.aspect == 0.0 {
                 self.shapes = true;
-                st.aspect = Some(s.0 as f32 / s.1 as f32);
+                st.aspect = s.0 as f32 / s.1 as f32;
             }
         });
     }

@@ -32,17 +32,6 @@ struct RowScan {
     has_skipped: bool,
 }
 
-impl Len {
-    /// In pixels, if that can be said: a part of something unknown cannot.
-    fn of(self, whole: f32) -> Option<f32> {
-        match self {
-            Len::Px(v) => Some(v),
-            Len::Part(p) if whole.is_finite() => Some(whole * p),
-            _ => None,
-        }
-    }
-}
-
 impl Style {
     fn limits(&self, axis: usize, whole: f32) -> (f32, f32) {
         (self.min[axis].of(whole).unwrap_or(0.0), self.max[axis].of(whole).unwrap_or(INF))
@@ -61,10 +50,11 @@ impl Style {
     }
     /// Its size follows from the width there is, even if it needs less.
     fn leans(&self) -> bool {
-        self.aspect.is_some() || [self.w, self.min[0], self.max[0]].iter().any(|l| matches!(l, Len::Part(_)))
+        self.aspect > 0.0 || self.w.is_part() || self.min[0].is_part() || self.max[0].is_part()
     }
+    #[inline]
     pub fn in_flow(&self) -> bool {
-        !self.hidden && !self.leaving && !self.floating && self.abs.is_none()
+        !self.hidden && !self.leaving && !self.floating && !self.pinned
     }
     fn inner(&self, w: f32) -> f32 {
         (w - self.pad[0] - self.pad[2]).max(0.0)
@@ -159,7 +149,7 @@ impl Ui {
         let st = n.st;
         let mut w = if exact { Some(aw) } else { st.w.of(aw).map(|w| st.limit(w, 0, aw)) };
         let mut h = st.h.of(INF);
-        if let Some(a) = st.aspect {
+        if let Some(a) = st.aspect_opt() {
             match (w, h) {
                 (Some(w), None) => h = Some(w / a),
                 (None, Some(h)) => w = Some(st.limit(h * a, 0, aw)),
@@ -173,9 +163,9 @@ impl Ui {
             let (px, py) = (st.pad[0] + st.pad[2], st.pad[1] + st.pad[3]);
             let inner = st.inner(w.unwrap_or_else(|| st.limit(aw, 0, aw)));
             let (cw, ch, f) = self.content_size(id, &st, inner, w.is_some(), scale);
-            fluid |= f && !matches!(st.w, Len::Px(_));
+            fluid |= f && !st.w.is_px();
             let w = w.unwrap_or_else(|| st.limit(cw + px, 0, aw));
-            (w, h.unwrap_or_else(|| st.aspect.map_or(ch + py, |a| w / a)))
+            (w, h.unwrap_or_else(|| st.aspect_opt().map_or(ch + py, |a| w / a)))
         };
         let size = (size.0, st.limit(size.1, 1, INF));
         let n = self.nodes.at_mut(id);
@@ -278,7 +268,7 @@ impl Ui {
 
     /// Width a column gives a child, and the height it then wants.
     fn col_child(&mut self, c: NodeId, cs: &Style, st: &Style, inner: f32, exact: bool, scale: f32) -> (f32, f32) {
-        let stretch = cs.across(st) == Align::Stretch && cs.w == Len::Auto && (cs.aspect.is_none() || cs.h == Len::Auto);
+        let stretch = cs.across(st) == Align::Stretch && cs.w.is_auto() && (cs.aspect == 0.0 || cs.h.is_auto());
         if exact && stretch {
             self.size_in(c, cs.limit(inner, 0, inner), true, scale)
         } else {
@@ -289,7 +279,7 @@ impl Ui {
     #[inline]
     fn col_child_in(&mut self, c: NodeId, st: &Style, inner: f32, exact: bool, scale: f32) -> (f32, f32) {
         let cs = &self.nodes.at(c).st;
-        let stretch = exact && cs.across(st) == Align::Stretch && cs.w == Len::Auto && (cs.aspect.is_none() || cs.h == Len::Auto);
+        let stretch = exact && cs.across(st) == Align::Stretch && cs.w.is_auto() && (cs.aspect == 0.0 || cs.h.is_auto());
         if stretch {
             let lim = cs.limit(inner, 0, inner);
             self.size_in(c, lim, true, scale)
@@ -302,7 +292,7 @@ impl Ui {
     fn item(&mut self, c: NodeId, st: &Style, inner: f32, natural: bool, scale: f32) -> Item {
         let cs = &self.nodes.at(c).st;
         let ((min, max), own, grow, align) = (cs.limits(0, inner), cs.w.of(inner), cs.grow, cs.across(st));
-        let shrink = cs.shrink.unwrap_or(if own.is_none() && grow == 0.0 { 1.0 } else { 0.0 });
+        let shrink = cs.shrink_opt().unwrap_or(if own.is_none() && grow == 0.0 { 1.0 } else { 0.0 });
         let (main, cross) = match own {
             Some(w) => (w.min(max).max(min), -1.0),
             None if grow > 0.0 && !natural => (min, -1.0),
@@ -324,7 +314,7 @@ impl Ui {
         let mut scan = RowScan { sum: 0.0, can_grow: false, can_shrink: false, grows_tight: false, has_baseline: false, has_special: false, has_skipped: false };
         for &c in kids {
             let cs = &self.nodes.at(c).st;
-            scan.has_special |= cs.sticky || cs.abs.is_some();
+            scan.has_special |= cs.sticky || cs.pinned;
             if !cs.in_flow() {
                 scan.has_skipped = true;
                 continue;
@@ -389,7 +379,7 @@ impl Ui {
     fn keep_words(&mut self, a: usize, b: usize, scale: f32) {
         for k in a..b {
             let i = self.items[k];
-            if i.shrink > 0.0 && i.main > i.min && self.nodes.at(i.id).st.shrink.is_none() {
+            if i.shrink > 0.0 && i.main > i.min && !self.nodes.at(i.id).st.has_shrink {
                 self.items[k].min = i.min.max(self.least(i.id, scale, &mut 64));
             }
         }
@@ -400,7 +390,7 @@ impl Ui {
         let mut wants = vec![];
         for k in a..b {
             let (i, cs) = (self.items[k], &self.nodes.at(self.items[k].id).st);
-            if cs.grow > 0.0 && cs.shrink.is_none() && cs.w == Len::Auto && i.main < i.max {
+            if cs.grow > 0.0 && !cs.has_shrink && cs.w.is_auto() && i.main < i.max {
                 let least = self.least(i.id, scale, &mut 64).min(i.max);
                 if least > i.main + 0.01 {
                     wants.push((k, least));
@@ -427,13 +417,13 @@ impl Ui {
     /// The narrowest an element can be without breaking its words. After `left` elements it is good enough.
     fn least(&mut self, id: NodeId, scale: f32, left: &mut u32) -> f32 {
         let n = self.nodes.at(id);
-        let (st, min) = (n.st, if let Len::Px(m) = n.st.min[0] { m } else { 0.0 });
-        if let Len::Px(w) = st.w {
+        let (st, min) = (n.st, if let Len::Px(m) = n.st.min[0].get() { m } else { 0.0 });
+        if let Len::Px(w) = st.w.get() {
             return st.limit(w, 0, INF);
         }
         *left = left.saturating_sub(1);
         let cut = n.layer.as_ref().is_some_and(|l| l.1.clip) || n.ext.as_ref().is_some_and(|e| e.widget.is_some() || e.grid.is_some());
-        if *left == 0 || cut || matches!(st.w, Len::Part(_)) || st.aspect.is_some() {
+        if *left == 0 || cut || st.w.is_part() || st.aspect > 0.0 {
             return min;
         }
         let inside = if let Some(t) = self.nodes.text_of(n.text) {
@@ -446,7 +436,7 @@ impl Ui {
                 if !cs.in_flow() {
                     continue;
                 }
-                let own = if cs.shrink.is_some_and(|s| s > 0.0) { if let Len::Px(m) = cs.min[0] { m } else { 0.0 } } else { self.least(c, scale, left) };
+                let own = if cs.has_shrink && cs.shrink > 0.0 { if let Len::Px(m) = cs.min[0].get() { m } else { 0.0 } } else { self.least(c, scale, left) };
                 all = if st.row && !st.wrap { all + own } else { all.max(own) };
                 n += 1;
             }
@@ -557,8 +547,9 @@ impl Ui {
                 if part == edit::Part::Outer {
                     // Icons and buttons the app put into the field.
                     for c in self.n(id).children.clone() {
-                        let cs = self.n(c).st;
-                        if let Some(pin) = cs.abs.filter(|_| !cs.away() && !cs.floating) {
+                        let k = self.n(c);
+                        let cs = k.st;
+                        if let Some(pin) = k.abs().filter(|_| !cs.away() && !cs.floating) {
                             let pin = if self.n(id).st.mirror { [pin[2], pin[1], pin[0], pin[3]] } else { pin };
                             self.arrange_pinned(c, &cs, pin, r, scale);
                         }
@@ -592,8 +583,8 @@ impl Ui {
         if has_special {
             let start = if text { self.inside_count(id) } else { 0 };
             for &c in &kids[start..] {
-                let cs = &self.nodes.at(c).st;
-                let (sticky, abs) = (cs.sticky, cs.abs.filter(|_| !cs.hidden && !cs.leaving && !cs.floating));
+                let k = self.nodes.at(c);
+                let (sticky, abs) = (k.st.sticky, k.abs().filter(|_| !k.st.away() && !k.st.floating));
                 if sticky {
                     // How far it may be pushed depends on its parent.
                     self.mark_props(c);
@@ -665,7 +656,7 @@ impl Ui {
                     let Item { id, main, cross, align, .. } = self.items[i];
                     let cs = &self.nodes.at(id).st;
                     let (min, max) = cs.limits(1, line);
-                    let h = match (cs.h.of(line), cs.aspect) {
+                    let h = match (cs.h.of(line), cs.aspect_opt()) {
                         (Some(h), _) => h,
                         (None, Some(a)) => main / a,
                         (None, None) if align == Align::Stretch => line,
@@ -693,7 +684,7 @@ impl Ui {
                     let Item { id, main, cross, align, .. } = self.items[i];
                     let cs = &self.nodes.at(id).st;
                     let (min, max) = cs.limits(1, line);
-                    let h = match (cs.h.of(line), cs.aspect) {
+                    let h = match (cs.h.of(line), cs.aspect_opt()) {
                         (Some(h), _) => h,
                         (None, Some(a)) => main / a,
                         (None, None) if align == Align::Stretch => line,
@@ -737,7 +728,7 @@ impl Ui {
         let (mut sum, mut can_grow, mut can_shrink, mut has_special, mut has_skipped) = (0.0f32, false, false, false, false);
         for &c in kids {
             let cs = &self.nodes.at(c).st;
-            has_special |= cs.sticky || cs.abs.is_some();
+            has_special |= cs.sticky || cs.pinned;
             if !cs.in_flow() {
                 has_skipped = true;
                 continue;
@@ -746,14 +737,14 @@ impl Ui {
             let own = cs.h.of(inner.h);
             let grows = cs.grow > 0.0 && !scrolls[1];
             let grow = if grows { cs.grow } else { 0.0 };
-            let shrink = cs.shrink.unwrap_or(0.0);
+            let shrink = cs.shrink_opt().unwrap_or(0.0);
             let align = cs.across(st);
             // The height is only worked out when it matters.
             let (w, main) = match own {
                 None if !grows => self.col_child_in(c, st, wide, true, scale),
                 _ => {
                     let stretch = align == Align::Stretch;
-                    let (cw, aspect) = (cs.w.of(wide), cs.aspect);
+                    let (cw, aspect) = (cs.w.of(wide), cs.aspect_opt());
                     let (wmin, wmax) = cs.limits(0, wide);
                     let w = match (cw, aspect, own) {
                         (Some(w), ..) => w,
@@ -804,7 +795,7 @@ impl Ui {
     fn arrange_pinned(&mut self, c: NodeId, cs: &Style, [l, t, rr, b]: [Option<f32>; 4], r: Rect, scale: f32) {
         let mut w = cs.w.of(r.w).or_else(|| Some(r.w - l? - rr?));
         let mut h = cs.h.of(r.h).or_else(|| Some(r.h - t? - b?));
-        if let Some(a) = cs.aspect {
+        if let Some(a) = cs.aspect_opt() {
             match (w, h) {
                 (Some(w), None) => h = Some(w / a),
                 (None, Some(h)) => w = Some(h * a),
@@ -834,7 +825,7 @@ impl Ui {
                     e.scroll_at[1] = end as f32;
                     self.tell_scrolled(id);
                 }
-                self.scroll_to.push((id, [None, Some(size.1 as f64)], glides));
+                self.scroll_to.push((id, [None, Some(size.1 as f64)], glides.then_some(ScrollAim::Position)));
             }
             let e = self.nodes[id as usize].ext();
             if let Some(s) = e.content {
@@ -890,37 +881,37 @@ impl Ui {
 impl El {
     /// Width.
     pub fn w<M>(self, v: impl Prop<Len, M>) -> El {
-        v.bind(move |v| self.set_style(|s| s.w = v.sane()));
+        v.bind(move |v| self.set_style(|s| s.w = PLen::from_len(v)));
         self
     }
     /// Height.
     pub fn h<M>(self, v: impl Prop<Len, M>) -> El {
-        v.bind(move |v| self.set_style(|s| s.h = v.sane()));
+        v.bind(move |v| self.set_style(|s| s.h = PLen::from_len(v)));
         self
     }
     /// Width and height in logical pixels.
     pub fn size(self, w: f32, h: f32) -> El {
-        self.style(|s| (s.w, s.h) = (Len::Px(w).sane(), Len::Px(h).sane()))
+        self.style(|s| (s.w, s.h) = (PLen::px(w), PLen::px(h)))
     }
     /// Never wider than this.
     pub fn max_w(self, v: impl Into<Len>) -> El {
-        self.style(|s| s.max[0] = v.into().sane())
+        self.style(|s| s.max[0] = PLen::from_len(v.into()))
     }
     /// Never higher than this.
     pub fn max_h(self, v: impl Into<Len>) -> El {
-        self.style(|s| s.max[1] = v.into().sane())
+        self.style(|s| s.max[1] = PLen::from_len(v.into()))
     }
     /// Never narrower than this.
     pub fn min_w(self, v: impl Into<Len>) -> El {
-        self.style(|s| s.min[0] = v.into().sane())
+        self.style(|s| s.min[0] = PLen::from_len(v.into()))
     }
     /// Never lower than this.
     pub fn min_h(self, v: impl Into<Len>) -> El {
-        self.style(|s| s.min[1] = v.into().sane())
+        self.style(|s| s.min[1] = PLen::from_len(v.into()))
     }
     /// Width divided by height. One side follows from the other.
     pub fn aspect(self, ratio: f32) -> El {
-        self.style(|s| s.aspect = (ratio > 0.0).then(|| ratio.clamp(1e-4, 1e4)))
+        self.style(|s| s.aspect = if ratio > 0.0 { ratio.clamp(1e-4, 1e4) } else { 0.0 })
     }
     /// Takes a share of the free space.
     pub fn grow(self) -> El {
@@ -933,7 +924,10 @@ impl El {
     /// How much the element gives way when space is short. 0: never. By default elements in a row
     /// that have no width of their own give way in proportion to their size, and nothing in a column does.
     pub fn shrink(self, share: f32) -> El {
-        self.style(|s| s.shrink = Some(sane(share, 1e6).max(0.0)))
+        self.style(|s| {
+            s.has_shrink = true;
+            s.shrink = sane(share, 1e6).max(0.0);
+        })
     }
     /// Room between children.
     pub fn gap(self, v: f32) -> El {
@@ -984,7 +978,18 @@ impl El {
     }
     /// Takes the element out of the flow and pins it to the given edges of its parent.
     pub fn pin(self, left: Option<f32>, top: Option<f32>, right: Option<f32>, bottom: Option<f32>) -> El {
-        self.style(|s| s.abs = Some([left, top, right, bottom].map(|v| v.map(|v| sane(v, 1e6)))))
+        let abs = [left, top, right, bottom].map(|v| v.map(|v| sane(v, 1e6)));
+        ui(|u| {
+            let n = &mut u.nodes[self.0 as usize];
+            if n.abs() == Some(abs) {
+                return;
+            }
+            n.set_pin(abs);
+            if !n.fresh() {
+                u.mark_layout(self.0);
+            }
+        });
+        self
     }
     /// Covers its parent.
     pub fn fill(self) -> El {

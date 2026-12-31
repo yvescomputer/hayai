@@ -253,7 +253,7 @@ impl Ui {
 
     /// Glass, filled boxes and whatever was opened above the rest stop the pointer; bare containers let it through to what is behind.
     fn solid(&self, n: &Node) -> bool {
-        !n.fill.invisible()
+        !n.fill_invisible()
             || n.layer.as_ref().is_some_and(|l| l.1.material.is_some() || l.1.shield)
             || n.ext.as_ref().is_some_and(|e| {
                 e.on_click.is_some() || e.gestures.is_some() || !e.on_hover.is_empty() || e.hover_fill.is_some() || e.list.is_some() || e.scrolls != [false; 2]

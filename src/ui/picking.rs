@@ -73,7 +73,7 @@ impl El {
                             ui(|u| {
                                 if let Some((area, dy)) = u.beyond(self.0, x, y) {
                                     let at = u.n(area).ext.as_ref().unwrap().exact[1];
-                                    u.scroll_to.push((area, [None, Some(at + dy as f64 * 0.2)], false));
+                                    u.scroll_to.push((area, [None, Some(at + dy as f64 * 0.2)], None));
                                     u.pick_to(self.0, x, y);
                                 }
                             });

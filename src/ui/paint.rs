@@ -18,41 +18,63 @@ impl Ui {
         // Edges land on whole pixels, so they stay crisp at any scale.
         let (x0, y0) = ((r.x * s).round(), (r.y * s).round());
         let (x1, y1) = (((r.x + r.w) * s).round(), ((r.y + r.h) * s).round());
-        let hover = n.ext.as_ref().and_then(|e| e.hover_fill);
-        let (fill, hovered) = (hover.filter(|_| n.hovered).unwrap_or(n.fill), n.hovered);
         let had = out.shapes.len();
-        // A layer with a material draws its own shadow, because glass must not show it through.
-        let shadow = n.shadow.filter(|_| n.layer.as_ref().is_none_or(|l| l.1.material.is_none()));
+        let (ext, hovered) = (n.ext.as_deref(), n.hovered);
+        // Even when the pointer is elsewhere, leave space to patch in the hover fill.
+        let hover = ext.and_then(|e| e.hover_fill);
+        let active = hover.filter(|_| hovered);
+        let border = n.border();
         let glass = n.layer.as_ref().is_some_and(|l| l.1.material.is_some());
-        if !glass && n.ext.as_ref().is_some_and(|e| e.shadows.iter().any(|h| h.0 == Falls::Out)) {
+        let shadow = n.shadow().filter(|_| !glass);
+        if let Some(e) = ext.filter(|e| !glass && e.shadows.iter().any(|h| h.0 == Falls::Out)) {
             let max = (x1 - x0).min(y1 - y0) / 2.0;
-            for (_, h) in n.ext.iter().flat_map(|e| &e.shadows).filter(|h| h.0 == Falls::Out) {
+            let radii = n.radii().map(|r| (r * s).min(max));
+            let smoothing = n.curve();
+            for (_, h) in e.shadows.iter().filter(|h| h.0 == Falls::Out) {
                 out.shape(Shape {
-                    rect: [x0, y0, x1 - x0, y1 - y0], radii: n.radii.map(|r| (r * s).min(max)), smoothing: n.curve(), shadow_color: h.color.0,
+                    rect: [x0, y0, x1 - x0, y1 - y0], radii, smoothing, shadow_color: h.color.0,
                     shadow: [h.x * s, h.y * s, h.blur * s, h.spread * s], ..Default::default()
                 });
             }
         }
-        if !fill.invisible() || n.border.is_some() || shadow.is_some() {
-            let (bw, b0, b1) = n.border.unwrap_or((0.0, Color::CLEAR, Color::CLEAR));
-            let sh = shadow.unwrap_or(Shadow { color: Color::CLEAR, x: 0.0, y: 0.0, blur: 0.0, spread: 0.0 });
-            let max = (x1 - x0).min(y1 - y0) / 2.0;
-            out.shape(Shape {
-                rect: [x0, y0, x1 - x0, y1 - y0],
-                radii: n.radii.map(|r| (r * s).min(max)),
-                colors: fill.colors,
-                stops: fill.stops,
-                fill_kind: fill.kind,
-                geo: fill.geo,
-                border: [b0.0, b1.0],
-                border_width: if bw > 0.0 { (bw * s).round().max(1.0) } else { 0.0 },
-                smoothing: n.curve(),
-                shadow_color: sh.color.0,
-                shadow: [sh.x * s, sh.y * s, sh.blur * s, sh.spread * s],
-            });
+        if !n.has_gradient && active.is_none() && border.is_none() && shadow.is_none() {
+            if n.color.0 >> 24 != 0 {
+                let max = (x1 - x0).min(y1 - y0) / 2.0;
+                let radii = if !n.has_radii { [(n.radius * s).min(max); 4] } else { n.radii().map(|r| (r * s).min(max)) };
+                out.shape(Shape {
+                    rect: [x0, y0, x1 - x0, y1 - y0],
+                    radii,
+                    colors: [n.color.0; 4],
+                    smoothing: n.curve(),
+                    ..Default::default()
+                });
+            }
+        } else {
+            let fill = active.unwrap_or_else(|| n.fill());
+            if !fill.invisible() || border.is_some() || shadow.is_some() {
+                let (bw, b0, b1) = border.unwrap_or((0.0, Color::CLEAR, Color::CLEAR));
+                let sh = shadow.unwrap_or(Shadow { color: Color::CLEAR, x: 0.0, y: 0.0, blur: 0.0, spread: 0.0 });
+                let max = (x1 - x0).min(y1 - y0) / 2.0;
+                let radii = if !n.has_radii { [(n.radius * s).min(max); 4] } else { n.radii().map(|r| (r * s).min(max)) };
+                out.shape(Shape {
+                    rect: [x0, y0, x1 - x0, y1 - y0],
+                    radii,
+                    colors: fill.colors,
+                    stops: fill.stops,
+                    fill_kind: fill.kind,
+                    geo: fill.geo,
+                    border: [b0.0, b1.0],
+                    border_width: if bw > 0.0 { (bw * s).round().max(1.0) } else { 0.0 },
+                    smoothing: n.curve(),
+                    shadow_color: sh.color.0,
+                    shadow: [sh.x * s, sh.y * s, sh.blur * s, sh.spread * s],
+                });
+            }
         }
-        if let Some(e) = n.ext.as_ref().filter(|e| !e.shadows.is_empty()) {
-            let line = n.border.map_or(0.0, |b| (b.0 * s).round());
+        if let Some(e) = ext.filter(|e| !e.shadows.is_empty()) {
+            let line = border.map_or(0.0, |b| (b.0 * s).round());
+            let radii = n.radii();
+            let smoothing = n.curve();
             for (falls, i) in e.shadows.iter().filter(|i| i.0 != Falls::Out) {
                 let b = if *falls == Falls::In { line } else { 0.0 };
                 let (w, h) = (x1 - x0 - 2.0 * b, y1 - y0 - 2.0 * b);
@@ -60,7 +82,7 @@ impl Ui {
                     continue;
                 }
                 out.shape(Shape {
-                    rect: [x0 + b, y0 + b, w, h], radii: n.radii.map(|r| (r * s - b).clamp(0.0, w.min(h) / 2.0)), smoothing: n.curve(),
+                    rect: [x0 + b, y0 + b, w, h], radii: radii.map(|r| (r * s - b).clamp(0.0, w.min(h) / 2.0)), smoothing,
                     fill_kind: 4, colors: [i.color.0; 4], geo: [i.x * s, i.y * s, i.blur * s, i.spread * s], ..Default::default()
                 });
             }
@@ -93,8 +115,8 @@ impl Ui {
             let rect = Rect { x: x0, y: y0, w: ((r.x + r.w - p[2]) * s).round() - x0, h: ((r.y + r.h - p[3]) * s).round() - y0 };
             let n = self.nodes.at(id);
             let max = rect.w.min(rect.h).max(0.0) / 2.0;
-            let radii = n.radii.map(|r| ((r - p[0].max(p[1]).max(p[2]).max(p[3])) * s).clamp(0.0, max));
-            let border = n.border.filter(|b| b.0 > 0.0 && p == [0.0; 4]).map(|b| ((b.0 * s).round().max(1.0), b.1, b.2));
+            let radii = n.radii().map(|r| ((r - p[0].max(p[1]).max(p[2]).max(p[3])) * s).clamp(0.0, max));
+            let border = n.border().filter(|b| b.0 > 0.0 && p == [0.0; 4]).map(|b| ((b.0 * s).round().max(1.0), b.1, b.2));
             let (smoothing, color) = (n.curve(), n.ext.as_ref().and_then(|e| e.color).unwrap_or(rgb(0xFFFFFF)));
             let focused = self.windows.iter().any(|w| w.focus == id);
             let had = out.glyphs.len();
@@ -157,7 +179,8 @@ impl Ui {
     /// Whether the element paints something where a layer before it is.
     fn passes_under(&self, id: NodeId, r: Rect) -> bool {
         let n = self.nodes.at(id);
-        let paints = !n.fill.invisible() || n.border.is_some() || n.shadow.is_some() || n.text.is_some()
+        let paints = !n.fill_invisible() || n.text.is_some()
+            || n.border().is_some() || n.shadow().is_some()
             || n.ext.as_ref().is_some_and(|e| e.hover_fill.is_some() || !e.shadows.is_empty() || e.widget.is_some());
         paints && self.passed.iter().any(|a| touch(a, &r))
     }
@@ -434,13 +457,13 @@ impl Ui {
         (q.dx, q.dy, q.blur) = (sane(q.dx * s, 1e6), sane(q.dy * s, 1e6), sane(q.blur * s, 1e4).max(0.0));
         (q.scale, q.rotate) = (sane(q.scale, 1e4), sane(q.rotate, 1e6));
         q.fade = q.fade.map(|v| sane(v * s, 1e6).max(0.0));
-        q.radius = (n.radii[0] * s).min(q.w.min(q.h) / 2.0);
+        q.radius = (n.radius * s).min(q.w.min(q.h) / 2.0);
         q.smoothing = n.curve();
         q.picture = n.ext.as_ref().and_then(|e| e.widget.as_ref()).is_some_and(|w| w.borrow().scales());
         if let Some(m) = &mut q.material {
             m.blur *= s;
             m.refraction *= s;
-            q.shadow = n.shadow.map(|h| Shadow { x: h.x * s, y: h.y * s, blur: h.blur * s, spread: h.spread * s, ..h });
+            q.shadow = n.shadow().map(|h| Shadow { x: h.x * s, y: h.y * s, blur: h.blur * s, spread: h.spread * s, ..h });
         }
         if let Some(e) = n.ext.as_ref().filter(|e| e.scrolls != [false; 2]) {
             let (w, h) = self.scroll_size(id);
@@ -492,6 +515,8 @@ impl Ui {
     /// Puts everything that changed since the last time into `commit`.
     pub fn paint(&mut self, commit: &mut Commit) {
         // Numbers of removed layers are used again, so what happened since the last time comes first, in its order.
+        let offset = commit.ops.len();
+        commit.relative_scroll.extend(self.prepends.drain(..).map(|i| offset + i));
         commit.ops.append(&mut self.ops);
         commit.requests.append(&mut self.requests);
         for w in self.windows.iter_mut().filter(|w| w.size.0 > 0.0) {
@@ -582,11 +607,14 @@ impl Ui {
         if self.zoom != 1.0 {
             commit.requests.iter_mut().for_each(|r| r.zoom(self.zoom));
         }
-        for (id, to, animate) in std::mem::take(&mut self.scroll_to) {
+        for (id, to, how) in std::mem::take(&mut self.scroll_to) {
             let Some(s) = self.window_of(id).map(|w| w.scale) else { continue };
             if let Some((layer, _)) = &self.n(id).layer {
                 let [x, y] = to.map(|v| v.map(|v| (v * s as f64).round()));
-                commit.ops.push(Op::ScrollTo { layer: *layer, x, y, animate });
+                if how == Some(ScrollAim::Step) {
+                    commit.relative_scroll.push(commit.ops.len());
+                }
+                commit.ops.push(Op::ScrollTo { layer: *layer, x, y, animate: how.is_some() });
             }
         }
         for (id, a, b) in std::mem::take(&mut self.ready) {
