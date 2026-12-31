@@ -304,10 +304,10 @@ impl State {
 
         let layer = u.n(id).layer.as_ref().unwrap().0;
         if !jumped && (at[1] - before).abs() > 0.01 {
-            u.ops.push(Op::ScrollShift(layer, [0.0, at[1] - before], false));
+            u.ops.push(Op::ScrollShift(layer, [0.0, at[1] - before]));
         }
         if let Some((want, glide)) = to {
-            u.scroll_to.push((id, [Some(want[0] / k), Some(want[1] / k)], glide));
+            u.scroll_to.push((id, [Some(want[0] / k), Some(want[1] / k)], glide.then_some(ScrollAim::Position)));
         }
         let e = u.nodes[id as usize].ext();
         e.exact = self.at;

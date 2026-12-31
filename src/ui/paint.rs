@@ -517,6 +517,8 @@ impl Ui {
     /// Puts everything that changed since the last time into `commit`.
     pub fn paint(&mut self, commit: &mut Commit) {
         // Numbers of removed layers are used again, so what happened since the last time comes first, in its order.
+        let offset = commit.ops.len();
+        commit.relative_scroll.extend(self.prepends.drain(..).map(|i| offset + i));
         commit.ops.append(&mut self.ops);
         commit.requests.append(&mut self.requests);
         for w in self.windows.iter_mut().filter(|w| w.size.0 > 0.0) {
@@ -607,11 +609,14 @@ impl Ui {
         if self.zoom != 1.0 {
             commit.requests.iter_mut().for_each(|r| r.zoom(self.zoom));
         }
-        for (id, to, animate) in std::mem::take(&mut self.scroll_to) {
+        for (id, to, how) in std::mem::take(&mut self.scroll_to) {
             let Some(s) = self.window_of(id).map(|w| w.scale) else { continue };
             if let Some((layer, _)) = &self.n(id).layer {
                 let [x, y] = to.map(|v| v.map(|v| (v * s as f64).round()));
-                commit.ops.push(Op::ScrollTo { layer: *layer, x, y, animate });
+                if how == Some(ScrollAim::Step) {
+                    commit.relative_scroll.push(commit.ops.len());
+                }
+                commit.ops.push(Op::ScrollTo { layer: *layer, x, y, animate: how.is_some() });
             }
         }
         for (id, a, b) in std::mem::take(&mut self.ready) {

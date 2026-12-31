@@ -415,9 +415,8 @@ pub enum Op {
     /// Child layers are not removed with it; the app removes each one.
     Remove(LayerId),
     ScrollTo { layer: LayerId, x: Option<f64>, y: Option<f64>, animate: bool },
-    /// Content above the view grew by this much: what is visible stays in place. With `true` it is new content, and a
-    /// wheel on its way to the start only goes as far as that was.
-    ScrollShift(LayerId, [f64; 2], bool),
+    /// Content above the view grew by this much: what is visible stays in place.
+    ScrollShift(LayerId, [f64; 2]),
     /// Scrolls by itself at this speed in physical pixels per second, until told otherwise.
     Drift(LayerId, [f32; 2]),
     /// The pressed pointer moves the content of this layer until it is released.
@@ -580,10 +579,21 @@ impl Request {
     }
 }
 
+/// An animated scroll aims at a position (Home or an app request) or takes a keyboard
+/// step from the rows that were there when the key was pressed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScrollAim {
+    Position,
+    Step,
+}
+
 /// Applied as a whole between two frames, so a half-updated screen is never shown.
 #[derive(Default)]
 pub struct Commit {
     pub ops: Vec<Op>,
+    /// Indices of scroll operations relative to existing rows. A ScrollShift adds older rows
+    /// and a ScrollTo is a keyboard step. A layer can have several of either in one commit.
+    pub(crate) relative_scroll: Vec<usize>,
     pub uploads: Vec<AtlasUpload>,
     /// Windows that were laid out for a new size: its number and pixels per unit.
     pub sizes: Vec<(WindowId, u32, f32)>,

@@ -122,6 +122,8 @@ pub(crate) struct List {
     awake: (usize, usize),
     /// To scroll by with the next layout, so that what is in view stays there.
     shift: f64,
+    /// Part of this shift comes from older rows inserted before the held message.
+    prepended: bool,
     build: Rc<dyn Fn(usize) -> El>,
     /// How deep rows are inside of other scopes.
     depth: u32,
@@ -231,7 +233,7 @@ fn make<M>(count: impl Prop<usize, M>, size: RowSize, headers: Option<Headers>, 
     };
     let ix = ui(|u| {
         let l = List {
-            node: el.0, axis: 1, count: 0, row, fixed, side: 1, shift: 0.0, per: if fixed { 8 } else { ((480.0 / row).ceil() as usize).clamp(1, 8) }, build: Rc::new(build), depth: depth() + 1,
+            node: el.0, axis: 1, count: 0, row, fixed, side: 1, shift: 0.0, prepended: false, per: if fixed { 8 } else { ((480.0 / row).ceil() as usize).clamp(1, 8) }, build: Rc::new(build), depth: depth() + 1,
             tiles: BTreeMap::new(), near: 0, awake: (1, 0), extra: Extra::default(), headers, across: 0.0, goal: None, told: UNTOLD, moving: None, coming: false,
         };
         let ix = u.lists.iter().position(Option::is_none).unwrap_or_else(|| {
@@ -280,7 +282,8 @@ fn resize(el: El, ix: usize, count: usize) {
 /// the viewport exist, so there may be thousands. `size` is the height of an item's row: a number, or `about(..)`
 /// for a row that measures itself. See [`El::moving`] for how changes look.
 ///
-/// What is in view stays there when something above it changes, unless the list is at its start.
+/// What is in view stays there when something above it changes. At the start, new rows are shown
+/// first unless the list uses [`El::stick_to_end`].
 #[cfg_attr(feature = "dev", track_caller)]
 pub fn list_of<T: Clone + PartialEq + 'static, K: Hash + Eq + 'static, S: Into<RowSize>, M>(
     items: impl Prop<Vec<T>, M>, key: impl Fn(&T) -> K + 'static, size: impl Fn(&T) -> S + 'static, build: impl Fn(Signal<T>) -> El + 'static,
@@ -361,8 +364,7 @@ fn rearrange(el: El, ix: usize, to: &[Option<usize>], sizes: &[RowSize]) {
             }
         }
         // What stays in place: the row in view that moved least among those that are still there.
-        // At the start, news may push everything down, as in an inbox. Not in a list read from its end: there what comes
-        // before is older, and going along would load ever more of it.
+        // At the start an inbox shows new mail. A chat keeps its place when older messages arrive.
         let hold = if (at > 0.5 || sticks) && !to.is_empty() {
             let mut rank = vec![0i64; sizes.len()];
             to.iter().flatten().for_each(|n| rank[*n] = 1);
@@ -370,9 +372,18 @@ fn rearrange(el: El, ix: usize, to: &[Option<usize>], sizes: &[RowSize]) {
             for r in &mut rank {
                 sum += std::mem::replace(r, sum);
             }
-            let (a, b) = (l.tile_at(at), l.tile_at(at + view));
+            let (a, mut b) = (l.tile_at(at), l.tile_at(at + view));
+            if b > a && l.start(b) >= at + view {
+                b -= 1;
+            }
             let before = to[..a].iter().flatten().count() as i64;
-            to[a..=b].iter().enumerate().filter_map(|(i, n)| Some((a + i, (*n)?))).zip(before..).min_by_key(|((_, n), r)| (rank[*n] - r).abs()).map(|((i, n), _)| (n, l.start(i)))
+            let visible = to[a..=b].iter().enumerate().filter_map(|(i, n)| Some((a + i, (*n)?)));
+            visible.zip(before..).min_by_key(|((_, n), r)| {
+                // Ties at the top of a chat favour the first message after the inserted rows.
+                // A loading row that kept its key above them would otherwise hold the view at zero.
+                let above = sticks && a == 0 && rank[*n] == *n as i64;
+                ((rank[*n] - r).abs(), above)
+            }).map(|((i, n), _)| (n, l.start(i), sticks && rank[n] < n as i64))
         } else {
             None
         };
@@ -382,7 +393,10 @@ fn rearrange(el: El, ix: usize, to: &[Option<usize>], sizes: &[RowSize]) {
         l.count = sizes.len();
         l.goal = l.goal.and_then(|(row, place, glides)| Some(((*to.get(row)?)?, place, glides)));
         l.coming = grew;
-        let shift = hold.map_or(0.0, |(n, start)| l.start(n) - start);
+        let shift = hold.map_or(0.0, |(n, start, prepended)| {
+            l.prepended |= prepended;
+            l.start(n) - start
+        });
         l.shift += shift;
         // Which ones follow changes is found out again.
         l.awake = (1, 0);
@@ -551,7 +565,7 @@ impl El {
                 (t.heading, t.told) = (Some((end, animate)), e.exact[1]);
                 if animate {
                     u.lists[ix].as_mut().unwrap().goal = None;
-                    u.scroll_to.push((self.0, [None, Some(end)], true));
+                    u.scroll_to.push((self.0, [None, Some(end)], Some(ScrollAim::Position)));
                 }
             }
             u.mark_inside(self.0);
@@ -613,8 +627,8 @@ impl El {
             Some(())
         });
     }
-    /// As long as the end is in view, it stays in view when content is added. In a [`list_of`], rows added above the view
-    /// never move it, also not at the very start: older messages load above the one being read.
+    /// Keeps the end in view while it is visible. Otherwise a [`list_of`] holds a visible row in place
+    /// when older rows load above it, even at the start or below a loading row.
     pub fn stick_to_end(self) -> El {
         self.ext(|e| e.stick = Some(Box::default()))
     }
@@ -746,6 +760,7 @@ impl Ui {
         let mut ended = from + view as f64 >= e.scroll_size.1 as f64 - 2.0;
         // What waited for this may be from before the list was scrolled elsewhere, or hidden: never past the ends.
         let waited = l.shift != 0.0;
+        let prepended = std::mem::take(&mut l.prepended);
         let inside = |l: &List, shift: f64| (from + shift).clamp(0.0, (l.total() + (pad + st.pad[ax + 2] - view) as f64).max(0.0)) - from;
         let mut shift = std::mem::take(&mut l.shift);
         if waited {
@@ -780,9 +795,20 @@ impl Ui {
             let layer = self.n(id).layer.as_ref().unwrap().0;
             let mut by = [0.0; 2];
             by[ax] = shift * scale as f64;
-            self.ops.push(Op::ScrollShift(layer, by, waited && self.n(id).ext.as_ref().unwrap().stick.is_some()));
-            // A jump to a row that was not sent yet comes after that.
-            self.scroll_to.iter_mut().filter(|s| s.0 == id && s.1[ax] == Some(from)).for_each(|s| s.1[ax] = Some(from + shift));
+            if prepended {
+                self.prepends.push(self.ops.len());
+            }
+            self.ops.push(Op::ScrollShift(layer, by));
+            // A pending step or a jump to this row moves with the row.
+            for (_, to, how) in self.scroll_to.iter_mut().filter(|s| s.0 == id) {
+                if let Some(y) = &mut to[ax] {
+                    if prepended && *how == Some(ScrollAim::Step) {
+                        *y = y.max(0.0) + shift;
+                    } else if *y == from {
+                        *y += shift;
+                    }
+                }
+            }
             let e = self.nodes[id as usize].ext();
             e.exact[ax] += shift;
             if let Some(t) = e.stick.as_mut().filter(|_| ax == 1) {
@@ -804,7 +830,7 @@ impl Ui {
             if l.fixed || l.tiles.get(&(row / l.per)).is_some_and(|t| !t.starts.is_empty()) {
                 l.goal = None;
             }
-            self.scroll_to.push((id, go, animate));
+            self.scroll_to.push((id, go, animate.then_some(ScrollAim::Position)));
             if !animate {
                 let e = self.nodes[id as usize].ext();
                 e.exact[ax] = go[ax].unwrap();
@@ -1128,11 +1154,11 @@ mod tests {
     /// A chat scrolled to its start while older messages load, above it and below a row that says so.
     #[test]
     fn older_rows_leave_the_one_being_read_in_place() {
-        for pad in [0.0, 30.0] {
+        for (pad, fixed_header) in [(0.0, false), (30.0, false), (0.0, true), (30.0, true)] {
             let rows = signal((100..150).collect::<Vec<usize>>());
             let mut app = TestApp::new(200.0, 200.0, move || {
-                // The key of the first row changes with the page, or it would be the one that stays.
-                let all = crate::memo(move || rows.with(|r| [vec![1000 + r[0]], r.clone()].concat()));
+                // The loading row can keep its key or change with the page.
+                let all = crate::memo(move || rows.with(|r| [vec![if fixed_header { 999 } else { 1000 + r[0] }], r.clone()].concat()));
                 list_of(move || all.get(), |i| *i, |_| about(20.0), |i| col().h(50.0).label(format!("r{}", i.peek()))).stick_to_end().pad(0.0, pad).label("list")
             });
             let l = app.get("list");
@@ -1145,8 +1171,12 @@ mod tests {
             assert_eq!(app.on_screen(app.get("r100")).y, pad + 50.0, "{pad}");
             app.settle();
             assert_eq!(app.on_screen(app.get("r100")).y, pad + 50.0, "{pad}");
-            assert!(app.find("r1050").is_none());
+            assert!(app.find(if fixed_header { "r999" } else { "r1050" }).is_none());
         }
+    }
+
+    #[test]
+    fn older_rows_during_a_scroll() {
         // Still on the way there: a wheel ends where the start was, and a jump to the start at the new one.
         for jump in [false, true] {
             let rows = signal((100..200).collect::<Vec<usize>>());
@@ -1160,6 +1190,39 @@ mod tests {
             app.settle();
             assert_eq!(app.on_screen(app.get(if jump { "r0" } else { "r100" })).y, 0.0, "{jump}");
         }
+    }
+
+    #[test]
+    fn older_rows_during_keyboard_scrolling() {
+        for key in [Key::Home, Key::PageUp, Key::Up, Key::Space] {
+            let rows = signal((100..200).collect::<Vec<usize>>());
+            let mut app = TestApp::new(200.0, 200.0, move || list_of(rows, |i| *i, |_| 50.0, |i| col().label(format!("r{}", i.peek()))).stick_to_end().label("list"));
+            let l = app.get("list");
+            app.settle();
+            l.scroll_to(None, Some(60.0), false);
+            app.settle();
+            app.move_to(100.0, 100.0);
+            app.key_with(key, Mods { shift: key == Key::Space, ..Default::default() });
+            app.advance_ms(48);
+            let y = l.scroll_position().1;
+            assert!(y > 0.0 && y < 60.0, "{key:?} at {y}");
+            rows.set((0..200).collect());
+            app.settle();
+            assert_eq!(l.scroll_position().1, if key == Key::Home { 0.0 } else { 5000.0 }, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn older_rows_in_a_chat_shorter_than_its_view() {
+        let rows = signal(vec![10usize, 11]);
+        let mut app = TestApp::new(200.0, 200.0, move || list_of(rows, |i| *i, |_| 50.0, |i| col().label(format!("r{}", i.peek()))).stick_to_end().label("list"));
+        app.settle();
+        rows.set((9..12).collect());
+        app.settle();
+        assert_eq!(app.get("list").scroll_position().1, 0.0);
+        rows.set((0..12).collect());
+        app.settle();
+        assert_eq!(app.get("list").scroll_position().1, 400.0);
     }
 
     #[test]

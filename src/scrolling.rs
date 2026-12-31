@@ -4,7 +4,7 @@
 use crate::{
     base::{Color, Spring, rgb},
     motion::Anim,
-    scene::{Bars, Props, Shape},
+    scene::{Bars, Props, ScrollAim, Shape},
 };
 use std::time::{Duration, Instant};
 
@@ -35,8 +35,8 @@ pub(crate) struct Scroll {
     fling: [f32; 2],
     /// Coming back from beyond an end.
     back: [Option<Anim>; 2],
-    /// The app sent it to where it is going, nobody's hand.
-    sent: [bool; 2],
+    /// A wheel can interrupt either kind of animated scroll.
+    aim: [Option<ScrollAim>; 2],
     touched: bool,
     pub zoom: f32,
     zoom_to: f32,
@@ -57,7 +57,7 @@ pub(crate) struct Scroll {
 impl Default for Scroll {
     fn default() -> Self {
         Scroll {
-            at: [0.0; 2], target: [0.0; 2], end: [0.0; 2], fling: [0.0; 2], back: [None; 2], sent: [false; 2], touched: false, zoom: 1.0, zoom_to: 1.0, pivot: [0.0; 2],
+            at: [0.0; 2], target: [0.0; 2], end: [0.0; 2], fling: [0.0; 2], back: [None; 2], aim: [None; 2], touched: false, zoom: 1.0, zoom_to: 1.0, pivot: [0.0; 2],
             ready: None, told: None, drift: [0.0; 2], bars: [Bar::default(); 2], seen: None, grabbed: None,
         }
     }
@@ -105,7 +105,7 @@ impl Scroll {
         for i in 0..2 {
             (self.fling[i], self.back[i]) = (0.0, None);
             // Against where the app is taking it: from here, or it would go on to just before that place.
-            if d[i] != 0.0 && std::mem::take(&mut self.sent[i]) && (self.target[i] - self.at[i]) * (d[i] as f64) < 0.0 {
+            if d[i] != 0.0 && self.aim[i].take().is_some() && (self.target[i] - self.at[i]) * (d[i] as f64) < 0.0 {
                 self.target[i] = self.at[i];
             }
             self.target[i] = (self.target[i] + d[i] as f64).clamp(0.0, self.max(p, i));
@@ -116,7 +116,7 @@ impl Scroll {
         self.touched = true;
         for i in 0..2 {
             let end = self.max(p, i);
-            (self.back[i], self.sent[i]) = (None, false);
+            (self.back[i], self.aim[i]) = (None, None);
             self.fling[i] = (self.fling[i] * 0.7 + d[i] / dt * 0.3).clamp(-top, top);
             let mut d = d[i] as f64;
             if p.rubber && (end > 0.0 || p.zoom.is_some()) {
@@ -149,22 +149,25 @@ impl Scroll {
         }
     }
     /// `None` leaves an axis alone.
-    pub fn go(&mut self, p: &Props, to: [Option<f64>; 2], animate: bool) {
+    pub fn go(&mut self, p: &Props, to: [Option<f64>; 2], aim: Option<ScrollAim>) {
         for (i, to) in to.into_iter().enumerate() {
             if let Some(v) = to {
                 self.target[i] = v.clamp(0.0, self.max(p, i));
-                (self.fling[i], self.back[i], self.sent[i]) = (0.0, None, animate);
-                if !animate {
+                (self.fling[i], self.back[i], self.aim[i]) = (0.0, None, aim);
+                if aim.is_none() {
                     self.at[i] = self.target[i];
                 }
             }
         }
     }
-    /// The content above grew or shrank: what is visible stays where it is. Or there is `new` content above.
-    pub fn shift(&mut self, by: [f64; 2], new: bool) {
+    /// Keep the visible rows in place as content above changes.
+    pub fn shift(&mut self, by: [f64; 2], prepended: bool) {
         for i in 0..2 {
-            // Whoever wants to the very start still does. A wheel only wanted to what was the start until now.
-            if self.target[i] > 0.0 || self.at[i] <= 0.0 || new && !self.sent[i] {
+            // Home and explicit jumps still reach the new start. A wheel, flick or key step
+            // aimed at the old start stops there, even if a flick would have bounced past it.
+            if prepended && self.aim[i] != Some(ScrollAim::Position) && by[i] > 0.0 {
+                self.target[i] = self.target[i].max(0.0) + by[i];
+            } else if self.target[i] > 0.0 || self.at[i] <= 0.0 {
                 self.target[i] += by[i];
             }
             self.at[i] += by[i];
@@ -386,6 +389,33 @@ mod tests {
         run(&mut s, &p, 3.0);
         assert_eq!(s.at[1], s.target[1]);
         assert!(s.at[1] > at + 250.0);
+    }
+
+    #[test]
+    fn a_wheel_can_reverse_a_keyboard_step() {
+        let (p, mut s) = (area(), Scroll::default());
+        s.go(&p, [None, Some(100.0)], None);
+        s.go(&p, [None, Some(0.0)], Some(ScrollAim::Step));
+        s.advance(&p, 0.01);
+        let at = s.at[1];
+        s.wheel(&p, [0.0, 10.0]);
+        assert_eq!(s.target[1], at + 10.0);
+    }
+
+    #[test]
+    fn a_flick_stops_at_the_old_start_when_older_rows_arrive() {
+        for rubber in [false, true] {
+            let mut p = Props { rubber, ..area() };
+            let mut s = Scroll::default();
+            s.go(&p, [None, Some(100.0)], None);
+            s.finger(&p, [0.0, -20.0], 0.01, 9000.0);
+            s.lift(&p, false);
+            assert!(s.at[1] > 0.0 && s.target[1] <= 0.0);
+            p.scroll = Some((0.0, 1500.0));
+            s.shift([0.0, 500.0], true);
+            run(&mut s, &p, 3.0);
+            assert_eq!(s.at[1], 500.0);
+        }
     }
 
     #[test]

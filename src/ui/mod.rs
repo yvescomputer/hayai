@@ -657,7 +657,9 @@ pub(crate) struct Ui {
     pub batcher: batch::Batcher,
     pub dirty_props: Vec<NodeId>,
     pub lists: Vec<Option<list::List>>,
-    pub scroll_to: Vec<(NodeId, [Option<f64>; 2], bool)>,
+    scroll_to: Vec<(NodeId, [Option<f64>; 2], Option<ScrollAim>)>,
+    /// Positions in `ops` where older rows were inserted above the view.
+    prepends: Vec<usize>,
     /// How much of a scrolling area has content, in physical pixels: news for the render thread.
     pub ready: Vec<(NodeId, f64, f64)>,
     /// The element of each layer.
@@ -710,7 +712,7 @@ fn empty() -> Ui {
         nodes: Default::default(), next_layer: 1, free_layers: vec![], next_id: 0, text: TextSystem::new(), waiting: Default::default(), refit: false, windows: vec![], reserved: vec![],
         picked: None, selection_color: rgb(0x3B82F6).a(0.35),
         dirty_content: Default::default(), dirty_paint: vec![], relayout: vec![], epoch: 0, spill: 0.0, scratch: Content::default(), passed: vec![], batcher: Default::default(), dirty_props: Default::default(),
-        lists: vec![], scroll_to: vec![], ready: vec![], layer_nodes: vec![], chunks: vec![], cutting: false, calm: false, zoom: 1.0, floats: vec![], active: None, drifting: None, moved: false, zooming: 0, ops: vec![], requests: vec![], resized: vec![], placed: vec![], items: vec![], has_baseline: false,
+        lists: vec![], scroll_to: vec![], prepends: vec![], ready: vec![], layer_nodes: vec![], chunks: vec![], cutting: false, calm: false, zoom: 1.0, floats: vec![], active: None, drifting: None, moved: false, zooming: 0, ops: vec![], requests: vec![], resized: vec![], placed: vec![], items: vec![], has_baseline: false,
         a11y: None, a11y_next: 0, ring: Default::default(), hands_on_links: false, scopes: vec![], autofocus: vec![], shortcuts: vec![], want_row: None,
         zones: Default::default(),
     }
@@ -1233,7 +1235,7 @@ impl El {
     }
     /// Scrolls to a position in logical pixels. None leaves that direction alone.
     pub fn scroll_to(self, x: Option<f32>, y: Option<f32>, animate: bool) {
-        ui(|u| u.scroll_to.push((self.0, [x, y].map(|v| v.map(f64::from)), animate)));
+        ui(|u| u.scroll_to.push((self.0, [x, y].map(|v| v.map(f64::from)), animate.then_some(ScrollAim::Position))));
     }
     /// Scrolls by itself until told otherwise, so many logical pixels a second and no further than there is something:
     /// while something is dragged beyond the edge. `drift(0.0, 0.0)` ends it.

@@ -825,7 +825,7 @@ impl Ui {
                     e.scroll_at[1] = end as f32;
                     self.tell_scrolled(id);
                 }
-                self.scroll_to.push((id, [None, Some(size.1 as f64)], glides));
+                self.scroll_to.push((id, [None, Some(size.1 as f64)], glides.then_some(ScrollAim::Position)));
             }
             let e = self.nodes[id as usize].ext();
             if let Some(s) = e.content {
