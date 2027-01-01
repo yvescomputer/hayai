@@ -35,28 +35,28 @@ impl Font {
     pub const SANS: Font = Font(3);
 
     /// The same font with its letters placed in their lines by `rule`, which is called for every size and scale and should only
-    /// work something out. It takes the place of a rule the font already has.
-    pub fn placed(self, rule: fn(FontLine) -> FontLine) -> Font {
-        let base = self.resolve().0;
-        let mut r = registry();
+    /// work something out. It takes the place of a rule the font already has. Best made once and kept.
+    pub fn placed(self, rule: Rule) -> Font {
+        let (f, mut r) = (self.named(), registry());
+        let base = if f.0 & PLACED == 0 { f } else { r.placed[(f.0 & !PLACED) as usize].0 };
         let i = r.placed.iter().position(|p| p.0 == base && std::ptr::fn_addr_eq(p.1, rule)).unwrap_or_else(|| {
             r.placed.push((base, rule));
             r.placed.len() - 1
         });
-        Font(PLACED | i as u16)
+        Font(PLACED | number(i))
     }
-    /// The family itself, and the rule that places it.
-    pub(super) fn resolve(self) -> (Font, Option<fn(FontLine) -> FontLine>) {
-        let f = if self == Font::UI { Font(UI_IS.load(Ordering::Relaxed)) } else { self };
-        if f.0 & PLACED == 0 {
-            return (f, None);
-        }
-        let (base, rule) = registry().placed[(f.0 & !PLACED) as usize];
-        (base, Some(rule))
+    /// What `Font::UI` stands for, and every other font itself.
+    fn named(self) -> Font {
+        if self == Font::UI { Font(UI_IS.load(Ordering::Relaxed)) } else { self }
     }
 }
+type Rule = fn(FontLine) -> FontLine;
 /// Set in the numbers of fonts with a rule of their own. As such a font is another `Font`, no cache takes one for the other.
 const PLACED: u16 = 1 << 15;
+fn number(i: usize) -> u16 {
+    assert!(i < PLACED as usize, "an app can name {PLACED} fonts");
+    i as u16
+}
 
 /// Where letters stand in their line, in physical pixels. What a rule for `Font::placed` gets and returns.
 ///
@@ -104,7 +104,7 @@ pub fn font(name: &str) -> Font {
         r.names.push(name.trim().into());
         r.names.len() - 1
     });
-    Font(i as u16)
+    Font(number(i))
 }
 
 /// The family of everything that does not name one, in place of the bundled Inter: what `Font::UI` means from now on.
@@ -141,7 +141,7 @@ struct Registry {
     names: Vec<String>,
     loaded: Vec<(Font, FaceData)>,
     settings: HashSet<&'static [Setting]>,
-    placed: Vec<(Font, fn(FontLine) -> FontLine)>,
+    placed: Vec<(Font, Rule)>,
 }
 static REGISTRY: Mutex<Option<Registry>> = Mutex::new(None);
 
@@ -430,6 +430,8 @@ pub(super) struct Fonts {
     /// Faces found so far, by script and style: tried before asking again.
     helpers: FxHashMap<(u8, Lang, u16, bool, bool), Vec<u16>>,
     loaded: usize,
+    /// Those of the registry, which only ever gets more.
+    placed: Vec<(Font, Rule)>,
     asked: FxHashSet<Want>,
     ask: Option<mpsc::Sender<Want>>,
     reply: (mpsc::Sender<Reply>, mpsc::Receiver<Reply>),
@@ -443,7 +445,7 @@ impl Fonts {
     pub fn new() -> Fonts {
         let mut f = Fonts {
             faces: vec![], insts: vec![], by_key: Default::default(), named: Default::default(), emoji: None, fallback: Default::default(),
-            helpers: Default::default(), loaded: 0, asked: Default::default(), ask: None, reply: mpsc::channel(), waiting: 0, news: false, look: None,
+            helpers: Default::default(), loaded: 0, placed: vec![], asked: Default::default(), ask: None, reply: mpsc::channel(), waiting: 0, news: false, look: None,
         };
         // Known values, so launching does not read the whole font.
         f.faces.push(FaceData {
@@ -513,6 +515,19 @@ impl Fonts {
             }
             Want::Look => {}
         }
+    }
+
+    /// The family a font belongs to, and the rule that places it.
+    pub fn resolve(&mut self, f: Font) -> (Font, Option<Rule>) {
+        let f = f.named();
+        if f.0 & PLACED == 0 {
+            return (f, None);
+        }
+        let i = (f.0 & !PLACED) as usize;
+        if i >= self.placed.len() {
+            self.placed.clone_from(&registry().placed);
+        }
+        (self.placed[i].0, Some(self.placed[i].1))
     }
 
     /// The face for a family. The second value: it is only standing in.

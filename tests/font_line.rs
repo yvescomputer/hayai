@@ -17,17 +17,22 @@ fn browser(size: f32, scale: f32, ascent: f32, descent: f32) -> f32 {
     let (a, d) = ((ascent * size * scale).round(), (descent * size * scale).round());
     (((size * 1.5 * scale).round() - a - d) / 2.0).floor() + a
 }
+/// Without a rule: only the baseline is rounded.
+fn exact(size: f32, scale: f32) -> f32 {
+    let px = size * scale;
+    (((size * 1.5 * scale).round() - (ASCENT + DESCENT) * px) / 2.0 + ASCENT * px).round()
+}
 fn cases() -> impl Iterator<Item = (f32, f32)> {
     [1.0, 1.25, 1.5, 2.0].into_iter().flat_map(|scale| (10..25).map(move |size| (size as f32, scale)))
 }
 
 #[test]
 fn letters_stand_where_the_rule_says() {
-    let as_before = cases().filter(|&(s, k)| foot(Font::UI, s, k) != browser(s, k, ASCENT, DESCENT)).count();
-    assert!(as_before > 0, "nothing to tell the two apart");
+    assert!(cases().any(|(s, k)| exact(s, k) != browser(s, k, ASCENT, DESCENT)), "nothing to tell the two apart");
     let (browsers, higher) = (Font::UI.placed(|l| l.whole()), Font::UI.placed(|l| l.with(0.8, 0.4).whole()));
     for (s, k) in cases() {
-        assert_eq!(foot(Font::UI, s, k), foot(Font::UI.placed(|l| l), s, k), "{s} at {k}");
+        assert_eq!(foot(Font::UI, s, k), exact(s, k), "{s} at {k}");
+        assert_eq!(foot(Font::UI.placed(|l| l), s, k), exact(s, k), "{s} at {k}");
         assert_eq!(foot(browsers, s, k), browser(s, k, ASCENT, DESCENT), "{s} at {k}");
         assert_eq!(foot(higher, s, k), browser(s, k, 0.8, 0.4), "{s} at {k}");
     }
@@ -50,9 +55,7 @@ fn a_rule_can_go_by_the_scale() {
 /// Text laid out first with one and then with the other: no cache may take one for the other.
 #[test]
 fn the_same_rule_is_the_same_font() {
-    fn low(l: FontLine) -> FontLine {
-        l.with(1.2, 0.0)
-    }
+    let low: fn(FontLine) -> FontLine = |l| l.with(1.2, 0.0);
     let f = Font::UI.placed(low);
     assert_eq!((f, f), (Font::UI.placed(low), Font::UI.placed(|l| l.whole()).placed(low)));
     assert!(f != Font::UI && f != Font::MONO.placed(low));

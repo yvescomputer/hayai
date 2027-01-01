@@ -317,7 +317,7 @@ impl TextSystem {
             Some(s) => st.settings.with(s.0.iter().copied()),
             None => st.settings,
         };
-        let (font, rule) = sp.font.unwrap_or(st.font).resolve();
+        let (font, rule) = self.fonts.resolve(sp.font.unwrap_or(st.font));
         let key = FontKey {
             font,
             weight: sp.weight.unwrap_or(st.weight).clamp(1.0, 1000.0).round() as u16,

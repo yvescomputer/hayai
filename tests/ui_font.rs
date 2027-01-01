@@ -20,9 +20,7 @@ fn text_without_a_font_uses_the_apps_own() {
     set_ui_font(Font::UI.placed(|l| l.with(1.2, 0.0)));
     assert_eq!(wide(&mut TestApp::new(300.0, 60.0, view)), mono);
     let base = |font| with_text(|t| t.paragraph("i", &TextStyle { font, ..Default::default() }, 1.0, f32::INFINITY).line_baseline(0));
-    fn same(l: FontLine) -> FontLine {
-        l
-    }
+    let same: fn(FontLine) -> FontLine = |l| l;
     assert_eq!(Font::UI.placed(same), Font::MONO.placed(same));
     assert!(base(Font::UI) > base(Font::MONO), "{} {}", base(Font::UI), base(Font::MONO));
 }
