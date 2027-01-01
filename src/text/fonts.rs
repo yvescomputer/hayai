@@ -33,6 +33,67 @@ impl Font {
     pub const SERIF: Font = Font(2);
     /// The system's font without serifs.
     pub const SANS: Font = Font(3);
+
+    /// The same font with its letters placed in their lines by `rule`, which is called for every size and scale and should only
+    /// work something out. It takes the place of a rule the font already has.
+    pub fn placed(self, rule: fn(FontLine) -> FontLine) -> Font {
+        let base = self.resolve().0;
+        let mut r = registry();
+        let i = r.placed.iter().position(|p| p.0 == base && std::ptr::fn_addr_eq(p.1, rule)).unwrap_or_else(|| {
+            r.placed.push((base, rule));
+            r.placed.len() - 1
+        });
+        Font(PLACED | i as u16)
+    }
+    /// The family itself, and the rule that places it.
+    pub(super) fn resolve(self) -> (Font, Option<fn(FontLine) -> FontLine>) {
+        let f = if self == Font::UI { Font(UI_IS.load(Ordering::Relaxed)) } else { self };
+        if f.0 & PLACED == 0 {
+            return (f, None);
+        }
+        let (base, rule) = registry().placed[(f.0 & !PLACED) as usize];
+        (base, Some(rule))
+    }
+}
+/// Set in the numbers of fonts with a rule of their own. As such a font is another `Font`, no cache takes one for the other.
+const PLACED: u16 = 1 << 15;
+
+/// Where letters stand in their line, in physical pixels. What a rule for `Font::placed` gets and returns.
+///
+/// ```
+/// # use hayai::*;
+/// let as_in_browsers = Font::UI.placed(|l| l.whole());
+/// let higher = Font::MONO.placed(|l| l.with(0.9, 0.3).whole());
+/// ```
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct FontLine {
+    /// Of the font.
+    pub size: f32,
+    /// Physical pixels per logical pixel.
+    pub scale: f32,
+    /// Of the line.
+    pub height: f32,
+    /// How far the font reaches up from the baseline. Backgrounds of spans do too.
+    pub ascent: f32,
+    /// How far it reaches down.
+    pub descent: f32,
+    /// From the top of the line to what letters stand on. Rounded to a whole pixel in the end.
+    pub baseline: f32,
+}
+
+impl FontLine {
+    /// With another ascent and descent, as fractions of the size: `ascent-override` and `descent-override` in CSS.
+    pub fn with(self, ascent: f32, descent: f32) -> FontLine {
+        let (ascent_px, descent_px) = (ascent * self.size, descent * self.size);
+        // The sum comes first, as rounding may hang on the last bit.
+        let baseline = (self.height - (ascent + descent) * self.size) / 2.0 + ascent_px;
+        FontLine { ascent: ascent_px, descent: descent_px, baseline, ..self }
+    }
+    /// As browsers do it: ascent and descent become whole pixels before they are centred, and half a pixel left over goes below.
+    pub fn whole(self) -> FontLine {
+        let (ascent, descent) = (self.ascent.round(), self.descent.round());
+        FontLine { ascent, descent, baseline: ((self.height - ascent - descent) / 2.0).floor() + ascent, ..self }
+    }
 }
 
 /// A family by name, or several separated by commas: the first one that exists is used.
@@ -80,6 +141,7 @@ struct Registry {
     names: Vec<String>,
     loaded: Vec<(Font, FaceData)>,
     settings: HashSet<&'static [Setting]>,
+    placed: Vec<(Font, fn(FontLine) -> FontLine)>,
 }
 static REGISTRY: Mutex<Option<Registry>> = Mutex::new(None);
 
@@ -101,6 +163,7 @@ fn registry() -> Guard {
         names: ["Inter Variable", "monospace", "serif", "sans-serif"].map(String::from).into(),
         loaded: vec![],
         settings: HashSet::new(),
+        placed: vec![],
     });
     Guard(g)
 }
@@ -454,10 +517,6 @@ impl Fonts {
 
     /// The face for a family. The second value: it is only standing in.
     fn family(&mut self, k: &FontKey) -> (u16, bool) {
-        let mut k = *k;
-        if k.font == Font::UI {
-            k.font = Font(UI_IS.load(Ordering::Relaxed));
-        }
         if k.font == Font::UI {
             return (0, false);
         }

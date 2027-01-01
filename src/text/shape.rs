@@ -3,7 +3,7 @@
 
 use super::{
     Aging, Weigh, Dir, Lang, SpanRun, SpanStyle, TextStyle, TextSystem, bidi,
-    fonts::{self, FontKey},
+    fonts::{self, FontKey, FontLine},
     layout::Lines,
     ucd, unicode,
 };
@@ -317,8 +317,9 @@ impl TextSystem {
             Some(s) => st.settings.with(s.0.iter().copied()),
             None => st.settings,
         };
+        let (font, rule) = sp.font.unwrap_or(st.font).resolve();
         let key = FontKey {
-            font: sp.font.unwrap_or(st.font),
+            font,
             weight: sp.weight.unwrap_or(st.weight).clamp(1.0, 1000.0).round() as u16,
             italic: sp.italic.unwrap_or(st.italic),
             optical: (size * 2.0).round().clamp(2.0, 400.0) as u16,
@@ -330,7 +331,9 @@ impl TextSystem {
         let m = self.fonts.insts[primary as usize].metrics;
         // Text is centred in its line by the font's own ascent and descent, and stands on a whole pixel.
         let line = (size * st.line_height * scale).round();
-        let above = ((line - (m.ascent + m.descent) * px) / 2.0 + m.ascent * px).round();
+        let place = FontLine { size: px, scale, height: line, ascent: 0.0, descent: 0.0, baseline: 0.0 }.with(m.ascent, m.descent);
+        let place = rule.map_or(place, |r| r(place));
+        let above = place.baseline.round();
         let rise = (sp.rise * px).round();
         let tracking = sp.tracking.unwrap_or(st.tracking) * px;
         let word = (key, primary, st.tabular, tracking != 0.0, lang);
@@ -348,7 +351,7 @@ impl TextSystem {
         }
         let space = self.fonts.insts[primary as usize].space * px;
         let rs = RunStyle {
-            px, above, below, ascent: m.ascent * px, descent: m.descent * px, 
+            px, above, below, ascent: place.ascent, descent: place.descent,
             underline: (m.underline.0 * px, m.underline.1 * px), strike: (m.strike.0 * px, m.strike.1 * px),
             rise, tracking, word_spacing: st.word_spacing * px, space, primary, word_style, pad: sp.pad * scale, object,
         };
