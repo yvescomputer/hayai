@@ -336,6 +336,8 @@ text("..").family(font("Iosevka, monospace")).font(15.0, 600.0).italic().trackin
 text("..").max_lines(3).ellipsis(Ellipsis::Middle).justified().tab_width(4.0).lang("ja").text_dir(Dir::Rtl)
 let f = load_font(bytes).unwrap();                       // Vec<u8> or &'static [u8]; None: not a font
 set_ui_font(f);                                         // text without a font uses it; what it lacks comes from Inter
+let g = f.placed(|l| l.whole());                         // the same font, its letters placed in their lines as in browsers
+let h = f.placed(|l| l.with(0.9, 0.25).whole());         // also with another ascent and descent, as fractions of the size
 set_fallback_fonts([symbols]);                          // loaded fonts to ask for what a font lacks, before Inter and the system's
 rich(Rich::new().text("Read ").link("the guide", url).text(" or press ").code("Ctrl+K").element(chip("New")))
 rich(Rich::new().element_for(formula, "x^2", Some(above))) // stands on the letters' line, and is copied and read as those words

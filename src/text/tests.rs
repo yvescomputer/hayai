@@ -611,7 +611,7 @@ fn what_a_font_lacks_comes_from_the_apps_own() {
     early.collect_fonts();
     early.paragraph("\u{F00A0}", &st, 1.0, f32::INFINITY);
     // For the whole process: no other text has this character.
-    set_fallback_fonts([signs]);
+    set_fallback_fonts([signs.placed(|l| l.whole())]);
     early.collect_fonts();
     assert_eq!(early.paragraph("\u{F00A0}", &st, 1.0, f32::INFINITY).width, 2.0 * st.size, "also when it was looked for before");
     let view = || row().align(Align::Start).children([text("\u{F00A0}").label("sign"), text("\u{F00A0}").family(Font::MONO).label("mono"), text("a").label("a")].map(|e| e.font(20.0, 400.0)));

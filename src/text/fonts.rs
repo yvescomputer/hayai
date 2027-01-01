@@ -10,7 +10,7 @@ use std::{
     collections::HashSet,
     sync::{
         Mutex,
-        atomic::{AtomicU16, Ordering},
+        atomic::{AtomicU32, Ordering},
         mpsc,
     },
 };
@@ -22,7 +22,7 @@ static INTER: &[u8] = include_bytes!("../../assets/InterVariable.ttf");
 
 /// A font family. Copy it freely.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct Font(u16);
+pub struct Font(u32);
 
 impl Font {
     /// The bundled Inter: there from the first frame.
@@ -33,6 +33,63 @@ impl Font {
     pub const SERIF: Font = Font(2);
     /// The system's font without serifs.
     pub const SANS: Font = Font(3);
+
+    /// The same font with its letters placed in their lines by `rule`, which is called for every size and scale and should only
+    /// work something out. It takes the place of a rule the font already has. Best made once and kept.
+    pub fn placed(self, rule: Rule) -> Font {
+        let (f, mut r) = (self.named(), registry());
+        let base = r.family(f);
+        let i = r.placed.iter().position(|p| p.0 == base && std::ptr::fn_addr_eq(p.1, rule)).unwrap_or_else(|| {
+            r.placed.push((base, rule));
+            r.placed.len() - 1
+        });
+        Font(PLACED | i as u32)
+    }
+    /// What `Font::UI` stands for, and every other font itself.
+    fn named(self) -> Font {
+        if self == Font::UI { Font(UI_IS.load(Ordering::Relaxed)) } else { self }
+    }
+}
+type Rule = fn(FontLine) -> FontLine;
+/// Set in the numbers of fonts with a rule of their own. As such a font is another `Font`, no cache takes one for the other.
+const PLACED: u32 = 1 << 31;
+
+/// Where letters stand in their line, in physical pixels. What a rule for `Font::placed` gets and returns.
+///
+/// ```
+/// # use hayai::*;
+/// let as_in_browsers = Font::UI.placed(|l| l.whole());
+/// let higher = Font::MONO.placed(|l| l.with(0.9, 0.3).whole());
+/// ```
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct FontLine {
+    /// Of the font.
+    pub size: f32,
+    /// Physical pixels per logical pixel.
+    pub scale: f32,
+    /// Of the line.
+    pub height: f32,
+    /// How far the font reaches up from the baseline. Backgrounds of spans do too.
+    pub ascent: f32,
+    /// How far it reaches down.
+    pub descent: f32,
+    /// From the top of the line to what letters stand on. Rounded to a whole pixel in the end.
+    pub baseline: f32,
+}
+
+impl FontLine {
+    /// With another ascent and descent, as fractions of the size: `ascent-override` and `descent-override` in CSS.
+    pub fn with(self, ascent: f32, descent: f32) -> FontLine {
+        let (ascent_px, descent_px) = (ascent * self.size, descent * self.size);
+        // The sum comes first, as rounding may hang on the last bit.
+        let baseline = (self.height - (ascent + descent) * self.size) / 2.0 + ascent_px;
+        FontLine { ascent: ascent_px, descent: descent_px, baseline, ..self }
+    }
+    /// As browsers do it: ascent and descent become whole pixels before they are centred, and half a pixel left over goes below.
+    pub fn whole(self) -> FontLine {
+        let (ascent, descent) = (self.ascent.round(), self.descent.round());
+        FontLine { ascent, descent, baseline: ((self.height - ascent - descent) / 2.0).floor() + ascent, ..self }
+    }
 }
 
 /// A family by name, or several separated by commas: the first one that exists is used.
@@ -43,7 +100,7 @@ pub fn font(name: &str) -> Font {
         r.names.push(name.trim().into());
         r.names.len() - 1
     });
-    Font(i as u16)
+    Font(i as u32)
 }
 
 /// The family of everything that does not name one, in place of the bundled Inter: what `Font::UI` means from now on.
@@ -51,13 +108,16 @@ pub fn font(name: &str) -> Font {
 pub fn set_ui_font(f: Font) {
     UI_IS.store(f.0, Ordering::Relaxed);
 }
-static UI_IS: AtomicU16 = AtomicU16::new(0);
+static UI_IS: AtomicU32 = AtomicU32::new(0);
 
 /// Fonts to ask, in this order, for characters that the font of a text lacks: before Inter and the system's, whatever the language.
 /// Emoji come from a colour font as long as there is one. Call it before the first window opens, with fonts from `load_font`.
 pub fn set_fallback_fonts(fonts: impl IntoIterator<Item = impl Into<Font>>) {
     let fonts: Vec<Font> = fonts.into_iter().map(Into::into).collect();
-    registry().fallback = fonts.leak();
+    let mut r = registry();
+    // A letter that stands in goes by the line of the text it is in, so only the family counts.
+    r.fallback = fonts.into_iter().map(|f| r.family(f)).collect::<Vec<_>>().leak();
+    drop(r);
     crate::app::post(crate::ui::fonts_changed);
 }
 
@@ -89,6 +149,13 @@ struct Registry {
     loaded: Vec<(Font, FaceData)>,
     fallback: &'static [Font],
     settings: HashSet<&'static [Setting]>,
+    placed: Vec<(Font, Rule)>,
+}
+impl Registry {
+    /// A font without the rule that places it.
+    fn family(&self, f: Font) -> Font {
+        if f.0 & PLACED == 0 { f } else { self.placed[(f.0 & !PLACED) as usize].0 }
+    }
 }
 static REGISTRY: Mutex<Option<Registry>> = Mutex::new(None);
 
@@ -111,6 +178,7 @@ fn registry() -> Guard {
         loaded: vec![],
         fallback: &[],
         settings: HashSet::new(),
+        placed: vec![],
     });
     Guard(g)
 }
@@ -388,6 +456,8 @@ pub(super) struct Fonts {
     /// Faces found so far, by script and style: tried before asking again.
     helpers: FxHashMap<(u8, Lang, u16, bool, bool), Vec<u16>>,
     loaded: usize,
+    /// Those of the registry, which only ever gets more.
+    placed: Vec<(Font, Rule)>,
     asked: FxHashSet<Want>,
     ask: Option<mpsc::Sender<Want>>,
     reply: (mpsc::Sender<Reply>, mpsc::Receiver<Reply>),
@@ -401,7 +471,7 @@ impl Fonts {
     pub fn new() -> Fonts {
         let mut f = Fonts {
             faces: vec![], insts: vec![], by_key: Default::default(), named: Default::default(), emoji: None, listed: None, fallback: Default::default(),
-            helpers: Default::default(), loaded: 0, asked: Default::default(), ask: None, reply: mpsc::channel(), waiting: 0, news: false, look: None,
+            helpers: Default::default(), loaded: 0, placed: vec![], asked: Default::default(), ask: None, reply: mpsc::channel(), waiting: 0, news: false, look: None,
         };
         // Known values, so launching does not read the whole font.
         f.faces.push(FaceData {
@@ -473,12 +543,21 @@ impl Fonts {
         }
     }
 
+    /// The family a font belongs to, and the rule that places it.
+    pub fn resolve(&mut self, f: Font) -> (Font, Option<Rule>) {
+        let f = f.named();
+        if f.0 & PLACED == 0 {
+            return (f, None);
+        }
+        let i = (f.0 & !PLACED) as usize;
+        if i >= self.placed.len() {
+            self.placed.extend_from_slice(&registry().placed[self.placed.len()..]);
+        }
+        (self.placed[i].0, Some(self.placed[i].1))
+    }
+
     /// The face for a family. The second value: it is only standing in.
     fn family(&mut self, k: &FontKey) -> (u16, bool) {
-        let mut k = *k;
-        if k.font == Font::UI {
-            k.font = Font(UI_IS.load(Ordering::Relaxed));
-        }
         if k.font == Font::UI {
             return (0, false);
         }
