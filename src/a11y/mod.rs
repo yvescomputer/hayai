@@ -701,6 +701,7 @@ pub fn accessibility_problems(win: WindowId) -> Vec<String> {
         }
         match i.is.role {
             Checkbox | Radio | Switch | Toggle | MenuItemCheckbox | MenuItemRadio if i.is.checked.is_none() && !i.is.mixed => bad("does not say whether it is on: use .checked(..)"),
+            ListBoxOption if i.is.selected.is_none() => bad("does not say whether it is chosen: use .selected(..)"),
             Slider | SpinButton if i.is.number.is_none() => bad("does not say its value: use .number(..)"),
             Button | Toggle | Link | Checkbox | Radio | Switch | Tab | MenuItem | MenuItemCheckbox | MenuItemRadio | Slider | SpinButton | TextInput
             | ComboBox if !i.can.focus && !i.is.disabled => {

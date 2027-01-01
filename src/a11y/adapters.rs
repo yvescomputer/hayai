@@ -67,9 +67,11 @@ fn ask() {
 
 impl Shared {
     fn apply(&mut self, mut u: Update) {
+        let was = self.lit.and_then(|l| self.items.get(l)).map(|l| (l.id, l.name.clone()));
         self.items.apply(&u);
         // A list in a window of its own is in another tree, where the field cannot point at its rows.
-        if let (Some(a), Some(l)) = (u.active, u.lit.filter(|l| Some(*l) != self.lit).and_then(|l| self.items.get(l))) && self.items.get(a.0).is_some_and(|w| w.window != l.window) {
+        if let (Some(a), Some(l)) = (u.active, u.lit.and_then(|l| self.items.get(l))) && self.items.get(a.0).is_some_and(|w| w.window != l.window)
+            && was.is_none_or(|w| w != (l.id, l.name.clone())) {
             u.say.push((l.name.clone(), Say::Now));
         }
         for g in &u.gone {
@@ -139,8 +141,8 @@ impl Shared {
             }
         }
         let focus = self.active.filter(|a| a.0 == root).and_then(|a| items.get(a.1)).filter(|i| i.window == win && items.linked(i));
-        let lit = self.lit.and_then(|l| items.get(l)).filter(|i| i.window == win && items.linked(i));
-        if let (Some(f), Some(l)) = (focus, lit) && let Some(n) = nodes.iter_mut().find(|n| n.0 == Id(f.id as u64)) {
+        if let (Some(f), Some(l)) = (focus, self.lit.and_then(|l| items.get(l))) && let Some(n) = nodes.iter_mut().find(|n| n.0 == Id(f.id as u64))
+            && l.window == win && items.linked(l) {
             n.1.set_active_descendant(Id(l.id as u64));
         }
         let mut tree = accesskit::Tree::new(Id(root as u64));
@@ -640,13 +642,19 @@ mod tests {
         let mut s = Shared::default();
         let (mut list, mut row) = (item(3, None, &[4], Role::Window, "popup"), item(4, Some(3), &[], Role::ListBoxOption, "one"));
         (list.window, row.window) = (WindowId(1), WindowId(1));
-        let items = vec![item(1, None, &[2], Role::Window, "win"), item(2, Some(1), &[], Role::ComboBox, "field"), list, row];
-        s.apply(Update { items, active: Some((1, 2)), lit: Some(4), ..Default::default() });
-        let t = Tree::new(s.update(WindowId(0), 1.0, true).unwrap(), true);
-        assert!(t.state().focus().unwrap().label().unwrap() == "field" && find(t.state().root(), "one").is_some());
-        let said = s.said[0].0;
-        s.apply(Update { active: Some((1, 2)), lit: Some(4), ..Default::default() });
-        assert_eq!((s.said.len(), s.said[0].0), (1, said), "once only");
+        let at = |items: Vec<Item>, lit| Update { items, active: Some((1, 2)), lit, ..Default::default() };
+        s.apply(at(vec![item(1, None, &[2], Role::Window, "win"), item(2, Some(1), &[], Role::ComboBox, "field")], None));
+        let mut t = Tree::new(s.update(WindowId(0), 1.0, true).unwrap(), true);
+        // It opens, and then typing puts something else into the same row.
+        for (name, items) in [("one", vec![list, row.clone()]), ("two", vec![Item { name: "two".into(), ..row }])] {
+            s.apply(at(items, Some(4)));
+            t.update_and_process_changes(s.update(WindowId(0), 1.0, false).unwrap(), &mut Quiet);
+            assert_eq!(t.state().focus().unwrap().label().unwrap(), "field");
+            assert_eq!(find(t.state().root(), name).unwrap().live(), Live::Assertive);
+            let said = s.said[0].0;
+            s.apply(at(vec![], Some(4)));
+            assert_eq!((s.said.len(), s.said[0].0), (1, said), "once only");
+        }
     }
 
     #[test]

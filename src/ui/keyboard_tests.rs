@@ -371,8 +371,9 @@ fn problems_are_found() {
         text("x").role(Role::Button),
         col().role(Role::Region),
         button("tick").role(Role::MenuItemCheckbox),
+        button("one").role(Role::ListBoxOption),
     ]));
-    assert_eq!(accessibility_problems(W).len(), 6, "{:?}", accessibility_problems(W));
+    assert_eq!(accessibility_problems(W).len(), 7, "{:?}", accessibility_problems(W));
 }
 
 /// Collects updates the way an adapter does.
