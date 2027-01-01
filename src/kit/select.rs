@@ -92,6 +92,10 @@ impl<T: PartialEq + Clone> Options<T> {
             let bar = wear(col().w(3.0).h(16.0), |t| Face::new(t.accent.fill, t.accent.on, ROUND)).pin(Some(0.0), None, None, None).opacity(marked).visible(|| theme().ways.tick == Tick::Bar);
             let (before, behind) = (mark(Tick::Start, |t, s| t.face(Part::Row, s).ink), mark(Tick::End, |t, _| t.accent.ink));
             el.selected(on).on_click(move || {
+                // Without a pointer on it, as a screen reader clicks.
+                if let Some((lit, _)) = lit {
+                    lit.set(i);
+                }
                 if let Some(o) = self.at(i) {
                     self.pick(o);
                 }

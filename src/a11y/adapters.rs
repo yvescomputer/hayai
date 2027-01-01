@@ -67,11 +67,10 @@ fn ask() {
 
 impl Shared {
     fn apply(&mut self, mut u: Update) {
-        let was = self.lit.and_then(|l| self.items.get(l)).map(|l| (l.id, l.name.clone()));
+        let same = u.lit == self.lit && !u.items.iter().any(|i| Some(i.id) == u.lit && self.items.get(i.id).is_none_or(|o| o.name != i.name));
         self.items.apply(&u);
         // A list in a window of its own is in another tree, where the field cannot point at its rows.
-        if let (Some(a), Some(l)) = (u.active, u.lit.and_then(|l| self.items.get(l))) && self.items.get(a.0).is_some_and(|w| w.window != l.window)
-            && was.is_none_or(|w| w != (l.id, l.name.clone())) {
+        if let (false, Some(a), Some(l)) = (same, u.active, u.lit.and_then(|l| self.items.get(l))) && self.items.get(a.0).is_some_and(|w| w.window != l.window) {
             u.say.push((l.name.clone(), Say::Now));
         }
         for g in &u.gone {

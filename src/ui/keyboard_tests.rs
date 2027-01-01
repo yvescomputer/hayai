@@ -535,6 +535,16 @@ fn assistive_technology_can_act() {
 }
 
 #[test]
+fn a_screen_reader_chooses_the_option_it_clicks() {
+    let v = signal(0);
+    let mut app = crate::testing::TestApp::new(300.0, 300.0, move || col().child(crate::kit::combobox(v, [(0, "Kyoto"), (1, "Osaka"), (2, "Nagano")]).label("Town")));
+    app.click(app.get_role(Role::ComboBox, "Town"));
+    app.settle();
+    assert!(assist(app.get_role(Role::ListBoxOption, "Nagano"), Assist::Click));
+    assert_eq!(v.peek(), 2);
+}
+
+#[test]
 fn what_appears_under_the_pointer_can_also_appear_for_the_keyboard() {
     let seen: Rc<Cell<Option<Signal<bool>>>> = Rc::default();
     let s = seen.clone();

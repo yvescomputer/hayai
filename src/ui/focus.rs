@@ -392,8 +392,7 @@ impl Ui {
     fn entry(&self, group: NodeId, members: &[NodeId]) -> Option<NodeId> {
         let last = self.n(group).ext.as_ref().and_then(|e| e.keys.last).filter(|l| members.contains(l));
         let chosen = || members.iter().copied().find(|m| {
-            // Menus begin at the top, whatever has a tick.
-            self.n(*m).ext.as_ref().map(|e| &e.semantics).is_some_and(|s| (s.checked == Some(true) || s.selected == Some(true)) && !matches!(s.role, Role::MenuItemCheckbox | Role::MenuItemRadio))
+            self.n(*m).ext.as_ref().is_some_and(|e| e.semantics.checked == Some(true) || e.semantics.selected == Some(true))
         });
         // In a list, the first row that can be seen.
         let seen = || {

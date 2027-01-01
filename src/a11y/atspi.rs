@@ -883,7 +883,8 @@ impl App {
                 }
             }
         }
-        if let Some((_, f)) = self.active.filter(|_| (before, lit) != (self.active, self.lit)) {
+        let renamed = self.lit.is_some_and(|l| old.get(&l).zip(self.items.get(l)).is_some_and(|(o, n)| o.name != n.name));
+        if let Some((_, f)) = self.active.filter(|_| renamed || (before, lit) != (self.active, self.lit)) {
             match self.lit {
                 Some(l) => out.push(Self::event(Some(f), "Object", "ActiveDescendantChanged", "", self.index(self.items.get(l)), 0, self.at(Some(l)))),
                 // Back to the field itself, which never lost the focus.
@@ -1044,6 +1045,8 @@ mod tests {
         assert_eq!(tell(Some(4), 2, tree).last(), Some(&row(0, 4)), "also to those who come later");
         assert_eq!(tell(Some(5), 2, vec![]), [row(1, 5)]);
         assert_eq!(tell(Some(5), 2, vec![]), []);
+        let other = Item { name: "typed".into(), ..item(5, Some(3), &[], Role::ListBoxOption) };
+        assert_eq!(tell(Some(5), 2, vec![other]), [row(1, 5)], "something else in the same row");
         assert_eq!(tell(None, 2, vec![]), [("StateChanged".into(), "focused".into(), format!("{:?}", V::I32(1)), V::I32(0))], "back to the field");
     }
 

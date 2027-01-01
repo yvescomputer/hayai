@@ -299,8 +299,8 @@ fn a_combobox_forgets_a_row_that_is_scrolled_away() {
     app.hover(first);
     app.wheel(0.0, 9000.0);
     app.settle();
-    let now = app.semantics(field).active_item;
-    assert!(app.find_role(Role::ListBoxOption, "No 0").is_none() && now.is_none_or(|e| app.elements().iter().any(|f| f.el == e)), "{now:?}");
+    assert!(app.find("No 0").is_none());
+    assert_eq!(app.semantics(field).active_item, None);
 }
 
 #[test]
