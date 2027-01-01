@@ -269,14 +269,11 @@ impl FaceData {
     fn has(&self, grapheme: &str) -> bool {
         grapheme.chars().all(|c| self.covers(c) || ignorable(c))
     }
-    /// Whether it shows a grapheme as a colour picture. What several characters make together only shaping knows, so for those any picture counts.
+    /// Whether it shows a grapheme as a colour picture. Flags and keycaps are made of letters, which need not be pictures themselves.
     fn paints(&self, grapheme: &str) -> bool {
         let (pictures, strikes) = (self.font.color_glyphs(), self.font.bitmap_strikes());
-        let mut shown = grapheme.chars().filter(|c| !ignorable(*c));
-        match (shown.next().and_then(|c| self.font.charmap().map_unicode(c)), shown.next()) {
-            (Some(g), None) => pictures.get(g).is_some() || strikes.select_bitmap(g, None).is_some(),
-            _ => !pictures.is_empty() || !strikes.is_empty(),
-        }
+        let painted = |c| self.font.charmap().map_unicode(c).is_some_and(|g| pictures.get(g).is_some() || strikes.select_bitmap(g, None).is_some());
+        (!pictures.is_empty() || !strikes.is_empty()) && grapheme.chars().filter(|c| super::unicode::props(*c).pictographic()).all(painted)
     }
     /// How badly it fits: lower is better.
     pub fn distance(&self, weight: f32, italic: bool) -> f32 {
@@ -513,13 +510,13 @@ impl Fonts {
     /// Forgets families that may be answered by newly loaded files, and the app's fallbacks if there are others now.
     pub fn recheck_loaded(&mut self) -> bool {
         let r = registry();
-        let changed = r.loaded.len() != self.loaded || self.listed.is_some_and(|l| l != r.fallback);
+        let listed = self.listed.take_if(|l| *l != r.fallback).is_some();
+        let changed = r.loaded.len() != self.loaded;
         if changed {
-            self.listed = None;
             self.loaded = r.loaded.len();
             self.named.retain(|k, _| r.loaded.iter().all(|l| l.0 != k.0));
         }
-        changed
+        changed || listed
     }
 
     pub fn primary(&mut self, k: &FontKey) -> (u32, bool) {
@@ -527,8 +524,8 @@ impl Fonts {
         (self.inst(face, k), waiting)
     }
 
-    /// The first of the app's fallbacks that has a grapheme, as `for_text` says it. `fits`: whether it will do as a colour picture, or as a plain sign.
-    fn listed(&mut self, g: &str, k: &FontKey, fits: impl Fn(bool) -> bool) -> Option<(Option<u32>, bool)> {
+    /// The first of the app's fallbacks that has a grapheme, as `for_text` says it. `fits`: whether a face will do that has it.
+    fn listed(&mut self, g: &str, k: &FontKey, fits: impl Fn(&FaceData) -> bool) -> Option<(Option<u32>, bool)> {
         let list = *self.listed.get_or_insert_with(|| registry().fallback);
         for &font in list {
             let (face, waiting) = self.family(&FontKey { font, ..*k });
@@ -537,7 +534,7 @@ impl Fonts {
             }
             // Inter also stands in for what was not found.
             let d = &self.faces[face as usize];
-            if (face != 0 || font == Font::UI) && d.has(g) && fits(d.paints(g)) {
+            if (face != 0 || font == Font::UI) && d.has(g) && fits(d) {
                 return Some((Some(self.inst(face, k)), false));
             }
         }
@@ -556,11 +553,11 @@ impl Fonts {
             if own.has(g) && own.paints(g) {
                 return (Some(primary), false);
             }
-            if let Some(f) = self.listed(g, k, |picture| picture) {
+            if let Some(f) = self.listed(g, k, |d| d.paints(g)) {
                 return f;
             }
             match self.emoji {
-                Some(Found::Face(f)) if self.faces[f as usize].covers(c) => return (Some(self.inst(f, k)), false),
+                Some(Found::Face(f)) if self.faces[f as usize].has(g) => return (Some(self.inst(f, k)), false),
                 // None, or too old for this one.
                 Some(Found::Face(_) | Found::Nothing) => {}
                 Some(Found::Waiting) => return (None, true),
@@ -576,7 +573,7 @@ impl Fonts {
             return (Some(primary), false);
         }
         // Not a colour picture where a plain sign is meant.
-        if let Some(f) = self.listed(g, k, |picture| !picture || !(p.emoji() || p.can_be_emoji())) {
+        if let Some(f) = self.listed(g, k, |d| !(p.emoji() || p.can_be_emoji()) || !d.paints(g)) {
             return f;
         }
         if own != 0 && self.faces[0].has(g) {
