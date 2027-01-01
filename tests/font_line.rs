@@ -38,6 +38,17 @@ fn letters_stand_where_the_rule_says() {
     }
 }
 
+#[test]
+fn backgrounds_go_by_the_rule() {
+    let f = Font::UI.placed(|l| l.with(0.6, 0.2).whole());
+    let o = WindowOptions { width: 60, height: 60, background: rgb(0), ..Default::default() };
+    let red = SpanStyle { background: Some(rgb(0xFF0000)), ..Default::default() };
+    let shot = TestApp::with(o, 1.0, || row().align(Align::Start).child(rich(Rich::new().span("H", red)).font(20.0, 400.0).family(f).line_height(2.0))).picture();
+    let rows: Vec<_> = (0..60).filter(|y| shot.rgba[y * 60 * 4..][..60 * 4].chunks(4).any(|p| p[0] > 200 && p[1] < 50)).collect();
+    // 12 up and 4 down in the middle of 40. By Inter's own it would be from 8 to 32.
+    assert_eq!((rows[0], rows[rows.len() - 1] + 1), (12, 28));
+}
+
 /// Chrome on Linux moves text up by a pixel on dense screens when it rounded the descent down. An app can do so too.
 #[test]
 fn a_rule_can_go_by_the_scale() {
