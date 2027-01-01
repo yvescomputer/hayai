@@ -378,10 +378,15 @@ fn a_tight_selection_is_as_high_as_the_letters_of_its_line() {
     // The same in a long text, where line feeds are added later.
     let mut d = Document::new("small\n\nlast", st);
     d.fit(&st, 1.0, 1e9);
-    assert!(d.selection_in(&mut t, 0..11, 0.0, 1e9, true).iter().all(|r| r.h == 24.0));
+    assert_eq!(d.selection_in(&mut t, 0..11, 0.0, 1e9, true).iter().map(|r| (r.y, r.h)).collect::<Vec<_>>(), [(8.0, 24.0), (48.0, 24.0), (88.0, 24.0)]);
     // Never higher than the line, or two lines would cover each other.
     let p = t.paragraph("a\nb", &TextStyle { line_height: 1.0, ..st }, 1.0, 1e9);
-    assert!(p.selection_in(0..3, true).iter().all(|r| r.h == 20.0));
+    assert_eq!(p.selection_in(0..3, true).iter().map(|r| (r.y, r.h)).collect::<Vec<_>>(), [(0.0, 20.0), (20.0, 20.0)]);
+    // The dots of text that was cut off are letters too.
+    let small = SpanRun { range: 0..23, style: SpanStyle { size: Some(10.0), ..Default::default() } };
+    let p = t.rich_paragraph("small words in a big one", &TextStyle { max_lines: 1, ellipsis: Ellipsis::End, ..st }, &[small], 1.0, 80.0);
+    assert!(p.is_cut());
+    assert_eq!(p.selection_in(0..24, true)[0].h, 24.0);
 }
 
 #[test]

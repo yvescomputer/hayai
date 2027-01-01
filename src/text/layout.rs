@@ -698,11 +698,13 @@ impl TextLayout {
 
     /// Top and height of a line's letters by the ascent and descent of its fonts, in whole pixels and never more than the line.
     pub(super) fn letters(&self, line: usize) -> (f32, f32) {
-        let s = &self.shaped;
         let l = &self.lines.lines[line];
         let reach = |st: &RunStyle| if st.object.is_some() { (st.above, st.below) } else { (st.ascent + st.rise, st.descent - st.rise) };
-        let all = self.segs(line).iter().filter(|g| g.src == 0).map(|g| reach(&s.styles[s.runs[g.run as usize].style as usize]));
-        let (up, down) = all.reduce(|a, b| (a.0.max(b.0), a.1.max(b.1))).unwrap_or_else(|| reach(&s.styles[0]));
+        let all = self.segs(line).iter().map(|g| {
+            let s = if g.src == 0 { &self.shaped } else { &self.lines.extras[g.src as usize - 1] };
+            reach(&s.styles[s.runs[g.run as usize].style as usize])
+        });
+        let (up, down) = all.reduce(|a, b| (a.0.max(b.0), a.1.max(b.1))).unwrap_or_else(|| reach(&self.shaped.styles[0]));
         let (top, bottom) = ((l.baseline - up).round().max(l.y), (l.baseline + down).round().min(l.y + l.h));
         (top, bottom - top)
     }

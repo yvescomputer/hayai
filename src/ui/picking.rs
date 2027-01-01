@@ -143,6 +143,7 @@ pub fn set_selection_color(c: Color) {
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct SelectionLook {
     /// Of the corners where no selected line goes on above or below. None: 3 in fields and editors, 0 in `.selectable()` text.
+    /// Every text element has its own corners.
     pub radius: Option<f32>,
     /// From the font's ascent to its descent, instead of the whole height of the line.
     pub tight: bool,
