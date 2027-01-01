@@ -395,9 +395,10 @@ impl TestApp {
             None => panic!("nothing here says \"{s}\"\n{}", self.tree()),
         }
     }
-    /// The first element with this role whose name contains `name`.
+    /// The first element with this role whose name contains `name`. A plain role also finds the more exact ones: `Dialog` an
+    /// `AlertDialog`, `MenuItem` one with a tick, `List` and `ListItem` a `ListBox` and what is in it.
     pub fn find_role(&self, role: Role, name: &str) -> Option<El> {
-        self.elements().into_iter().find(|f| f.role == role && f.name.contains(name)).map(|f| f.el)
+        self.elements().into_iter().find(|f| is_a(f.role, role) && f.name.contains(name)).map(|f| f.el)
     }
     /// Like `get`, but only finds elements of this kind.
     #[track_caller]
@@ -501,6 +502,10 @@ impl Drop for TestApp {
     }
 }
 
+fn is_a(r: Role, want: Role) -> bool {
+    use Role::*;
+    r == want || matches!((r, want), (ListBox, List) | (ListBoxOption, ListItem) | (MenuItemCheckbox | MenuItemRadio, MenuItem) | (AlertDialog, Dialog))
+}
 fn name(id: NodeId) -> String {
     ui(|u| u.name(id))
 }

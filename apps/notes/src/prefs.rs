@@ -46,10 +46,10 @@ impl Prefs {
     }
     /// Everything about it, for the menu of the window.
     pub fn menu(self) -> Vec<AppMenuItem> {
-        let look = |name: &'static str, words: &str| item(words, move || self.look.set(name.into())).checked(self.look.with(|l| l == name));
+        let look = |name: &'static str, words: &str| item(words, move || self.look.set(name.into())).chosen(self.look.with(|l| l == name));
         let looks = std::iter::once(look("", "As the desktop")).chain(Look::ALL.map(|l| look(l.name(), l.name())));
-        let dark = [(None, "As the desktop"), (Some(false), "Light"), (Some(true), "Dark")].map(|(d, n)| item(n, move || self.dark.set(d)).checked(self.dark.get() == d));
-        let fonts = FONTS.map(|(f, n)| item(n, move || self.font.set(f.into())).checked(self.font.with(|l| l == f)));
+        let dark = [(None, "As the desktop"), (Some(false), "Light"), (Some(true), "Dark")].map(|(d, n)| item(n, move || self.dark.set(d)).chosen(self.dark.get() == d));
+        let fonts = FONTS.map(|(f, n)| item(n, move || self.font.set(f.into())).chosen(self.font.with(|l| l == f)));
         vec![submenu("Look", looks), submenu("Brightness", dark), submenu("Letters", fonts), item("Larger", move || self.resize(1.0)).keys("ctrl+="), item("Smaller", move || self.resize(-1.0)).keys("ctrl+-")]
     }
 }

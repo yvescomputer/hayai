@@ -97,9 +97,10 @@ impl Ui {
             let y = ((r.y + st.pad[1]) * s).round();
             let (had, x) = (out.glyphs.len(), (r.x + st.pad[0]) * s);
             if let Some(range) = self.picked.as_ref().and_then(|p| p.ranges.get(&id)) {
-                for r in p.selection(range.clone()) {
-                    let (x0, x1) = ((x + r.x).round(), (x + r.x + r.w).round());
-                    out.shape(Shape { rect: [x0, y + r.y, x1 - x0, r.h], colors: [self.selection_color.0; 4], ..Default::default() });
+                let look = self.selection_look;
+                let rects = p.selection_in(range.clone(), look.tight);
+                for i in 0..rects.len() {
+                    out.shape(picking::behind(&rects, i, (x, y), look.radius.unwrap_or(0.0) * s, self.selection_color));
                 }
             }
             self.text.paint(&p, t.1.color, &t.2, x, y, 0..usize::MAX, out);
@@ -120,7 +121,7 @@ impl Ui {
             let (smoothing, color) = (n.curve(), n.ext.as_ref().and_then(|e| e.color).unwrap_or(rgb(0xFFFFFF)));
             let focused = self.windows.iter().any(|w| w.focus == id);
             let had = out.glyphs.len();
-            w.borrow_mut().paint(&mut PaintCx { text: &mut self.text, scale: s, rect, hovered, focused, radii, smoothing, border, selection: self.selection_color, color, out });
+            w.borrow_mut().paint(&mut PaintCx { text: &mut self.text, scale: s, rect, hovered, focused, radii, smoothing, border, selection: self.selection_color, selection_look: self.selection_look, color, out });
             if rest && varies && out.glyphs.len() > had + 3 && plain(&out.runs) {
                 let n = out.glyphs.len() - had;
                 for _ in n..(n + 3).next_multiple_of(4).max(want as usize) {

@@ -3,7 +3,7 @@
 
 use super::{
     Ellipsis, TextStyle, TextSystem, bidi,
-    shape::{Cluster, HARD, Kind, PAD_END, PAD_START, SOFT_HYPHEN, SPACE, Shaped, WIDE},
+    shape::{Cluster, HARD, Kind, PAD_END, PAD_START, RunStyle, SOFT_HYPHEN, SPACE, Shaped, WIDE},
     unicode,
 };
 use crate::ui::Rect;
@@ -676,14 +676,37 @@ impl TextLayout {
 
     /// Rectangles behind the selected bytes, from left to right within each line.
     pub fn selection(&self, range: Range<usize>) -> Vec<Rect> {
+        self.selection_in(range, false)
+    }
+
+    /// The same. `tight`: only as high as the letters of each line can be.
+    pub(crate) fn selection_in(&self, range: Range<usize>, tight: bool) -> Vec<Rect> {
         let mut out: Vec<Rect> = vec![];
         if range.is_empty() {
             return out;
         }
         for i in self.line_of(range.start)..=self.line_of(TextPos { byte: range.end, upstream: true }) {
+            let from = out.len();
             self.line_selection(i, &range, &mut out);
+            if tight && out.len() > from {
+                let (y, h) = self.letters(i);
+                out[from..].iter_mut().for_each(|r| (r.y, r.h) = (y, h));
+            }
         }
         out
+    }
+
+    /// Top and height of a line's letters by the ascent and descent of its fonts, in whole pixels and never more than the line.
+    pub(super) fn letters(&self, line: usize) -> (f32, f32) {
+        let l = &self.lines.lines[line];
+        let reach = |st: &RunStyle| if st.object.is_some() { (st.above, st.below) } else { (st.ascent + st.rise, st.descent - st.rise) };
+        let all = self.segs(line).iter().map(|g| {
+            let s = if g.src == 0 { &self.shaped } else { &self.lines.extras[g.src as usize - 1] };
+            reach(&s.styles[s.runs[g.run as usize].style as usize])
+        });
+        let (up, down) = all.reduce(|a, b| (a.0.max(b.0), a.1.max(b.1))).unwrap_or_else(|| reach(&self.shaped.styles[0]));
+        let (top, bottom) = ((l.baseline - up).round().max(l.y), (l.baseline + down).round().min(l.y + l.h));
+        (top, bottom - top)
     }
 
     pub(super) fn line_selection(&self, i: usize, range: &Range<usize>, out: &mut Vec<Rect>) {

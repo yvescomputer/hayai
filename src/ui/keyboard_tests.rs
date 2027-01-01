@@ -369,8 +369,11 @@ fn problems_are_found() {
         col().size(20.0, 20.0).role(Role::Image),
         button("ok").role(Role::Checkbox),
         text("x").role(Role::Button),
+        col().role(Role::Region),
+        button("tick").role(Role::MenuItemCheckbox),
+        button("one").role(Role::ListBoxOption),
     ]));
-    assert_eq!(accessibility_problems(W).len(), 4, "{:?}", accessibility_problems(W));
+    assert_eq!(accessibility_problems(W).len(), 7, "{:?}", accessibility_problems(W));
 }
 
 /// Collects updates the way an adapter does.
@@ -451,6 +454,44 @@ fn updates_are_small_and_add_up() {
 }
 
 #[test]
+fn a_field_says_which_row_the_arrow_keys_are_at() {
+    let (at, there) = (signal(None::<usize>), signal(true));
+    let rows = ["a", "b"].map(|n| text(n).role(Role::ListBoxOption));
+    let field = button("field").active_item(move || at.get().map(|i| rows[i]));
+    open(col().children([field, button("other"), col().role(Role::ListBox).visible(move || there.get()).children(rows)]));
+    let (items, log) = listen();
+    let lit = || (log.borrow().len(), log.borrow().last().unwrap().lit.map(|i| items.borrow().get(i).unwrap().name.clone()));
+    at.set(Some(0));
+    step();
+    assert_eq!(lit().1, None, "the field does not have the focus");
+    field.focus();
+    step();
+    assert_eq!(lit().1.as_deref(), Some("a"));
+    at.set(Some(1));
+    step();
+    let (n, now) = lit();
+    assert_eq!(now.as_deref(), Some("b"));
+    step();
+    assert_eq!(lit().0, n, "nothing new");
+    there.set(false);
+    step();
+    assert_eq!(lit().1, None, "it cannot be seen any more");
+    there.set(true);
+    step();
+    assert_eq!(lit().1.as_deref(), Some("b"));
+    key(Key::Tab);
+    assert_eq!(lit().1, None);
+}
+
+#[test]
+fn arrow_keys_stay_in_a_list_box_inside_a_row() {
+    open(list(3usize, 60.0, |i| col().role(Role::ListBox).children(["a", "b"].map(|n| button(&format!("{n}{i}")).role(Role::ListBoxOption)))).h(200.0));
+    find("a1").el.focus();
+    key(Key::Down);
+    assert_eq!(focus(), Some(find("b1").el));
+}
+
+#[test]
 fn live_regions_and_messages_are_read_out() {
     let (msg, warn) = (signal(String::new()), signal(false));
     open(col().children([
@@ -491,6 +532,16 @@ fn assistive_technology_can_act() {
     assert!(assist(more, Assist::Expand) && open_.peek());
     assert!(assist(s, Assist::Focus) && focus() == Some(s));
     assert_eq!(n.get(), 1);
+}
+
+#[test]
+fn a_screen_reader_chooses_the_option_it_clicks() {
+    let v = signal(0);
+    let mut app = crate::testing::TestApp::new(300.0, 300.0, move || col().child(crate::kit::combobox(v, [(0, "Kyoto"), (1, "Osaka"), (2, "Nagano")]).label("Town")));
+    app.click(app.get_role(Role::ComboBox, "Town"));
+    app.settle();
+    assert!(assist(app.get_role(Role::ListBoxOption, "Nagano"), Assist::Click));
+    assert_eq!(v.peek(), 2);
 }
 
 #[test]
@@ -590,6 +641,7 @@ fn any_order_of_changes_adds_up() {
     let (t, s) = (names.clone(), shown.clone());
     let boxes: Vec<El> = (0..12).map(|_| col()).collect();
     let inside = boxes.clone();
+    boxes[..3].iter().for_each(|b| _ = b.focusable());
     let list = list(move || many.get(), 20.0, |i| button(&format!("row {i}"))).h(60.0);
     open(col().children([
         col().children((0..12).map(|i| {
@@ -599,11 +651,11 @@ fn any_order_of_changes_adds_up() {
         col().role(Role::List).dynamic(move || rows.get().iter().map(|r| row().role(Role::ListItem).children([text(format!("{r}")), button(&format!("b{r}"))])).collect()),
         list,
     ]));
-    let (items, _) = listen();
+    let (items, log) = listen();
     for _ in 0..crate::testing::rounds(400) {
         for _ in 0..1 + roll(3) {
             let i = roll(12);
-            match roll(9) {
+            match roll(11) {
                 0 => names[i].set(["", "same", "other"][roll(3)].into()),
                 1 => shown[i].update(|s| *s = !*s),
                 2 => rows.set((0..roll(6)).map(|_| roll(9)).collect()),
@@ -611,12 +663,17 @@ fn any_order_of_changes_adds_up() {
                 4 => _ = boxes[i].label(["", "label"][roll(2)]),
                 5 => _ = boxes[i].semantics(move |s| s.hidden = i % 2 == 0 && !s.hidden),
                 6 => many.set(roll(60)),
+                9 => _ = boxes[i % 3].focus(),
+                8 => _ = boxes[i % 3].active_item((roll(2) == 0).then_some(boxes[roll(12)])),
                 7 => key([Key::Tab, Key::Down, Key::End, Key::Up][roll(4)]),
                 _ => _ = boxes[i].pad(roll(5) as f32, 0.0),
             }
         }
         step();
         same_as_fresh(&items.borrow());
+        let of = |e: El| items.borrow().0.values().find(|i| i.el == e).cloned();
+        let lit = focus().and_then(of).and_then(|i| i.is.active_item).and_then(of).map(|i| i.id);
+        assert_eq!(log.borrow().last().unwrap().lit, lit);
     }
 }
 

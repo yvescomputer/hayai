@@ -27,7 +27,7 @@ fn take(m: AppMenu) -> Bar {
         What::Separator => Entry::Separator,
         What::Note(_) => Entry::Run { title: i.title, keys: None, disabled: true, checked: false, run: Box::new(|()| ()) },
         What::Sub(m) => Entry::Sub(take(m)),
-        What::Run(f) => Entry::Run { title: i.title, keys: first_key(&i.keys), disabled: i.disabled, checked: i.checked, run: Box::new(on_app(move |()| f())) },
+        What::Run(f) => Entry::Run { title: i.title, keys: first_key(&i.keys), disabled: i.disabled, checked: i.checked == Some(true), run: Box::new(on_app(move |()| f())) },
     });
     Bar { title: m.title, entries: entries.collect() }
 }

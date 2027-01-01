@@ -64,6 +64,7 @@ fn an_alert_stays_until_it_is_answered() {
     app.click(app.get("Ask"));
     app.advance_ms(400);
     app.assert_accessible();
+    assert!(app.semantics(app.get_role(Role::AlertDialog, "Delete?")).modal);
     app.click_at(5.0, 550.0);
     app.advance_ms(400);
     assert!(app.find("Delete?").is_some());

@@ -77,7 +77,7 @@ pub use system::{Clicked, FileDialog, Notification, System, Theme, system};
 pub use task::{Mailbox, Timer, after, background, every, mailbox, on_frame, spawn};
 pub use text::{
     Caret, Dir, Document, Ellipsis, Font, FontLine, Lang, Setting, Rope, Settings, Smoothing, SpanRun, SpanStyle, Shown, SubpixelOrder, TextLayout, TextPos, TextStyle, TextSystem, Underline, font, load_font,
-    next_grapheme, next_word, prev_grapheme, prev_word, set_text_smoothing, set_ui_font, with_text, word_at,
+    next_grapheme, next_word, prev_grapheme, prev_word, set_fallback_fonts, set_text_smoothing, set_ui_font, with_text, word_at,
 };
 pub use ui::*;
 

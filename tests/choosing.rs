@@ -258,20 +258,23 @@ fn the_palette_finds_and_runs_commands() {
     // An element without a name for the command gives its own.
     app.keys("ctrl+k");
     app.advance_ms(400);
-    app.click(app.get_role(Role::ListItem, if cfg!(target_os = "macos") { "Save ⌘S" } else { "Save Ctrl+S" }));
+    app.click(app.get_role(Role::ListBoxOption, if cfg!(target_os = "macos") { "Save ⌘S" } else { "Save Ctrl+S" }));
     app.advance_ms(400);
     assert_eq!(done.peek(), "save");
     app.keys("ctrl+k");
     app.advance_ms(400);
+    let at = |app: &TestApp| app.semantics(app.focused().unwrap()).active_item;
+    assert_eq!(at(&app), Some(app.get_role(Role::ListBoxOption, "Open file")));
     app.key(Key::Down);
     app.key(Key::Down);
+    assert_eq!(at(&app), Some(app.get_role(Role::ListBoxOption, "Close all")));
     app.key(Key::Enter);
     assert_eq!(done.peek(), "close");
     app.advance_ms(400);
     app.keys("ctrl+k");
     app.advance_ms(400);
     app.type_text("zzz");
-    assert!(app.find("Nothing found").is_some());
+    assert!(app.find("Nothing found").is_some() && at(&app).is_none());
     app.key(Key::Enter);
     app.key(Key::Escape);
     app.advance_ms(400);

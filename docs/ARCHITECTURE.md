@@ -201,6 +201,8 @@ announce("Saved", Say::Polite);
   reported as a problem; `.semantics(|s| s.hidden = true)` leaves decoration out.
 * **States**: `.checked .selected .expanded .disabled .number .value .describe`, the rest through `.semantics(|s| ..)`
   (`level`, `place`, `busy`, `invalid`, `required`, `modal`, ...). A widget fills in the same `Semantics` in `Widget::semantics`.
+* **Lists to choose from** are a `ListBox` of `ListBoxOption`s. A field that keeps the focus while the arrow keys move through one says at which
+  row they are with `.active_item(..)`; screen readers follow that, so it need not be announced.
 * **Reading out**: `.live(Say::Polite)` for text that changes, `Role::Status` and `Role::Alert` do it by themselves.
 * **Requests** arrive as `Event::Assist` or in `.on_assist(..)`. Clicking, focus, scrolling into view and expanding work without it. Sliders
   that take the arrow keys can be stepped; to be set to a number they have to handle `SetNumber`.
@@ -336,11 +338,13 @@ let f = load_font(bytes).unwrap();                       // Vec<u8> or &'static 
 set_ui_font(f);                                         // text without a font uses it; what it lacks comes from Inter
 let g = f.placed(|l| l.whole());                         // the same font, its letters placed in their lines as in browsers
 let h = f.placed(|l| l.with(0.9, 0.25).whole());         // also with another ascent and descent, as fractions of the size
+set_fallback_fonts([symbols]);                          // loaded fonts to ask for what a font lacks, before Inter and the system's
 rich(Rich::new().text("Read ").link("the guide", url).text(" or press ").code("Ctrl+K").element(chip("New")))
 rich(Rich::new().element_for(formula, "x^2", Some(above))) // stands on the letters' line, and is copied and read as those words
 markdown(&source, &Markdown::new(ink))
 markdown(answer, &look)                                  // a signal, or a closure: text that is still arriving. Only its last block is made again
 col().children([..]).selectable()                        // also with Shift and arrows; .unselectable() inside; selected_text(), clear_selection()
+set_selection_look(SelectionLook { radius: Some(0.0), tight: true }) // square, and only as high as the letters. .selection_look(..) for one field
 set_text_smoothing(Some(Smoothing::Gray))                // None: what the desktop says
 ```
 

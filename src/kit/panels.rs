@@ -121,7 +121,7 @@ impl Modal {
         let close: Click = Rc::new(close);
         let t = theme();
         let upright = !matches!(self.side, Some(Side::Above | Side::Below));
-        let el = wear(col().role(Role::Dialog).focus_ring(false), move |t| t.face(Part::Dialog, State::default()));
+        let el = wear(col().role(if self.alert { Role::AlertDialog } else { Role::Dialog }).focus_ring(false), move |t| t.face(Part::Dialog, State::default()));
         match (upright, self.width) {
             (true, w) => el.w(w.unwrap_or(match (self.side, self.alert) { (Some(_), _) => 400.0, (_, true) => 360.0, _ => 440.0 })),
             (false, None) => el.w(720.0),

@@ -1,7 +1,7 @@
 //! Everything the app can do, found by typing a few letters of it.
 
 use super::*;
-use crate::{a11y::announce, app::this_window, input::*, motion::Motion, scene::Cursor, text::SpanStyle};
+use crate::{app::this_window, input::*, motion::Motion, scene::Cursor, text::SpanStyle};
 
 /// How well `want` fits `name`, and where its letters are. Letters may be left out; those at the start of words and those
 /// that follow each other count more.
@@ -96,7 +96,7 @@ pub fn open_palette_with(more: impl Fn(&str) -> Vec<Command> + 'static) {
 }
 
 fn panel(all: Vec<Command>, more: More, run: Rc<dyn Fn(Command)>) -> El {
-    let (want, lit) = (signal(String::new()), signal(0usize));
+    let (want, lit, at) = (signal(String::new()), signal(0usize), signal(None));
     let hits: Signal<Rc<Vec<Hit>>> = memo(move || want.with(|w| {
         let mut out: Vec<(i32, usize, Vec<usize>)> = all.iter().enumerate().filter_map(|(i, c)| fits(w, &c.name).map(|(s, at)| (s, i, at))).collect();
         if !w.trim().is_empty() {
@@ -115,9 +115,11 @@ fn panel(all: Vec<Command>, more: More, run: Rc<dyn Fn(Command)>) -> El {
 
     let (height, enter) = (theme().size.row.max(34.0), go.clone());
     let rows = list(count, height, move |i| {
-        let el = row().align(Align::Center).role(Role::ListItem).cursor(Cursor::Arrow).keep_focus();
+        let el = row().align(Align::Center).role(Role::ListBoxOption).cursor(Cursor::Arrow).keep_focus();
         fit(el, |t| Room { pad: [t.size.field_pad, 0.0, t.size.field_pad, 0.0], gap: t.size.gap, ..Default::default() });
-        let face = move |t: &Tokens| t.face(Part::Row, State { focus: lit.get() == i, ..Default::default() });
+        let here = memo(move || lit.get() == i);
+        select::points_at(at, here, el);
+        let face = move |t: &Tokens| t.face(Part::Row, State { focus: here.get(), ..Default::default() });
         wear(el, face);
         el.on_event(move |e| {
             if let Event::Move(_) = e {
@@ -139,14 +141,14 @@ fn panel(all: Vec<Command>, more: More, run: Rc<dyn Fn(Command)>) -> El {
         });
         let words = inked(typed(words.one_line(), |t| Words { weight: t.text.body.weight, ..t.text.control }), move |t| face(t).ink);
         let keys = inked(typed(text(move || hit.get().map_or(String::new(), |h| h.0.keys)).one_line(), |t| t.text.note), move |t| if face(t).ink == t.ink { t.dim } else { face(t).ink.a(0.75) });
-        el.selected(move || lit.get() == i).on_click(move || {
+        el.selected(here).on_click(move || {
             lit.set(i);
             go();
         }).children([words.grow(), keys])
     });
     effect(move || rows.show_row(lit.get()));
     let pad = theme().size.popup_pad;
-    let rows = rows.pad(pad, pad).role(Role::List).contain_scroll().label(|| theme().names.commands).h(move || (count() as f32 * height + 2.0 * pad).min(8.5 * height + pad)).visible(move || count() > 0);
+    let rows = rows.pad(pad, pad).role(Role::ListBox).contain_scroll().label(|| theme().names.commands).h(move || (count() as f32 * height + 2.0 * pad).min(8.5 * height + pad)).visible(move || count() > 0);
     let none = note(|| theme().names.nothing).pad(17.0, 13.0).visible(move || count() == 0);
 
     let field = inked(typed(input(want).hint(|| theme().names.commands).grow(), |t| Words { size: t.text.body.size + 2.0, ..t.text.body }), |t| t.ink).focus_ring(false).autofocus();
@@ -154,7 +156,7 @@ fn panel(all: Vec<Command>, more: More, run: Rc<dyn Fn(Command)>) -> El {
         let t = theme();
         field.hint_color(t.faint).caret(t.accent.fill, 1.5).selection_bg(t.selection);
     });
-    field.role(Role::ComboBox).label(|| theme().names.commands).expanded(true).on_change(move |_| lit.set(0)).on_event(move |e| {
+    field.role(Role::ComboBox).label(|| theme().names.commands).expanded(true).active_item(move || at.get().filter(|_| count() > 0)).on_change(move |_| lit.set(0)).on_event(move |e| {
         let Event::Key(k) = e else { return false };
         let n = untrack(count);
         let to = match k.key {
@@ -173,9 +175,6 @@ fn panel(all: Vec<Command>, more: More, run: Rc<dyn Fn(Command)>) -> El {
         };
         if k.down {
             lit.set(to);
-            if let Some(c) = hits.with(|h| h.get(to).map(|h| h.0.name.clone())) {
-                announce(c, Say::Now);
-            }
         }
         true
     });

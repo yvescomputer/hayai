@@ -1,6 +1,6 @@
 //! Elements that measure, draw and handle input themselves: text fields, images, canvases, charts.
 
-use super::{Color, El, Event, Rect, Semantics, new_node};
+use super::{Color, El, Event, Rect, SelectionLook, Semantics, new_node};
 use crate::{scene::Content, text::TextSystem};
 use std::{any::Any, cell::RefCell, rc::Rc};
 
@@ -32,6 +32,7 @@ pub struct PaintCx<'a> {
     pub(crate) border: Option<(f32, Color, Color)>,
     /// Behind selected text.
     pub(crate) selection: Color,
+    pub(crate) selection_look: SelectionLook,
     /// What `.color()` set, or white.
     pub color: Color,
     /// Instances go here, in physical pixels of the layer.
