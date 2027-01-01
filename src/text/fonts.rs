@@ -53,6 +53,13 @@ pub fn set_ui_font(f: Font) {
 }
 static UI_IS: AtomicU16 = AtomicU16::new(0);
 
+/// Fonts to ask, in this order, for characters that the font of a text lacks: before Inter and the system's, whatever the language.
+/// Only colour fonts are asked for emoji. Call it before the first window opens, with fonts from `load_font`.
+pub fn set_fallback_fonts(fonts: impl IntoIterator<Item = impl Into<Font>>) {
+    let fonts: Vec<Font> = fonts.into_iter().map(Into::into).collect();
+    registry().fallback = fonts.leak();
+}
+
 impl From<&str> for Font {
     fn from(name: &str) -> Font {
         font(name)
@@ -79,6 +86,7 @@ pub fn load_font(data: impl Into<Cow<'static, [u8]>>) -> Option<Font> {
 struct Registry {
     names: Vec<String>,
     loaded: Vec<(Font, FaceData)>,
+    fallback: &'static [Font],
     settings: HashSet<&'static [Setting]>,
 }
 static REGISTRY: Mutex<Option<Registry>> = Mutex::new(None);
@@ -100,6 +108,7 @@ fn registry() -> Guard {
     g.get_or_insert_with(|| Registry {
         names: ["Inter Variable", "monospace", "serif", "sans-serif"].map(String::from).into(),
         loaded: vec![],
+        fallback: &[],
         settings: HashSet::new(),
     });
     Guard(g)
@@ -256,6 +265,9 @@ impl FaceData {
     pub fn covers(&self, c: char) -> bool {
         self.font.charmap().map_unicode(c).is_some()
     }
+    fn has(&self, grapheme: &str) -> bool {
+        grapheme.chars().all(|c| self.covers(c) || ignorable(c))
+    }
     /// How badly it fits: lower is better.
     pub fn distance(&self, weight: f32, italic: bool) -> f32 {
         let w = self.weights.map_or(self.weight, |(a, b)| weight.clamp(a, b));
@@ -362,6 +374,8 @@ pub(super) struct Fonts {
     by_key: FxHashMap<(u16, FontKey), u32>,
     named: FxHashMap<(Font, u16, bool), Found>,
     emoji: Option<Found>,
+    /// The app's own fallbacks, read when a text first lacks something.
+    pub(super) listed: Option<&'static [Font]>,
     /// Which face to use for a character the text's own font lacks.
     fallback: FxHashMap<(char, Lang, u16, bool, bool), Found>,
     /// Faces found so far, by script and style: tried before asking again.
@@ -379,7 +393,7 @@ pub(super) struct Fonts {
 impl Fonts {
     pub fn new() -> Fonts {
         let mut f = Fonts {
-            faces: vec![], insts: vec![], by_key: Default::default(), named: Default::default(), emoji: None, fallback: Default::default(),
+            faces: vec![], insts: vec![], by_key: Default::default(), named: Default::default(), emoji: None, listed: None, fallback: Default::default(),
             helpers: Default::default(), loaded: 0, asked: Default::default(), ask: None, reply: mpsc::channel(), waiting: 0, news: false, look: None,
         };
         // Known values, so launching does not read the whole font.
@@ -502,6 +516,25 @@ impl Fonts {
         (self.inst(face, k), waiting)
     }
 
+    /// The first of the app's fallbacks that has a grapheme, as `for_text` says it. `fits`: whether a font with, or without, colour pictures will do.
+    fn listed(&mut self, g: &str, k: &FontKey, fits: impl Fn(bool) -> bool) -> Option<(Option<u32>, bool)> {
+        let list = *self.listed.get_or_insert_with(|| registry().fallback);
+        for &font in list {
+            let (face, waiting) = self.family(&FontKey { font, ..*k });
+            if waiting {
+                return Some((None, true));
+            }
+            // Inter also stands in for what was not found.
+            if (face != 0 || font == Font::UI) && self.faces[face as usize].has(g) {
+                let i = self.inst(face, k);
+                if fits(self.insts[i as usize].pictures) {
+                    return Some((Some(i), false));
+                }
+            }
+        }
+        None
+    }
+
     /// The font for one grapheme: `(instance, is only standing in)`. None: nobody has it (yet).
     pub fn for_text(&mut self, g: &str, primary: u32, k: &FontKey, lang: Lang) -> (Option<u32>, bool) {
         let mut chars = g.chars();
@@ -510,6 +543,9 @@ impl Fonts {
         let second = chars.next();
         let picture = second != Some('\u{FE0E}') && (p.emoji() || p.can_be_emoji() && g.contains('\u{FE0F}') || p.pictographic() && g.contains('\u{200D}'));
         if picture {
+            if let Some(f) = self.listed(g, k, |pictures| pictures) {
+                return f;
+            }
             match self.emoji {
                 Some(Found::Face(f)) => return (Some(self.inst(f, k)), false),
                 Some(Found::Nothing) => {}
@@ -521,19 +557,22 @@ impl Fonts {
                 }
             }
         }
-        let has = |d: &FaceData| g.chars().all(|c| d.covers(c) || ignorable(c));
         let own = self.insts[primary as usize].face;
-        if has(&self.faces[own as usize]) || c.is_control() {
+        if self.faces[own as usize].has(g) || c.is_control() {
             return (Some(primary), false);
         }
-        if own != 0 && has(&self.faces[0]) {
+        // Not a colour picture where a plain sign is meant.
+        if let Some(f) = self.listed(g, k, |pictures| !pictures || !(p.emoji() || p.can_be_emoji())) {
+            return f;
+        }
+        if own != 0 && self.faces[0].has(g) {
             return (Some(self.inst(0, k)), false);
         }
         let weight = k.weight.next_multiple_of(100).min(900);
         let mono = k.font == Font::MONO;
         let lang = if ucd::SCRIPTS[p.script as usize] == *b"Hani" { lang } else { Lang::NONE };
         let style = (p.script, lang, weight, k.italic, mono);
-        if let Some(f) = self.helpers.get(&style).and_then(|l| l.iter().copied().find(|f| has(&self.faces[*f as usize]))) {
+        if let Some(f) = self.helpers.get(&style).and_then(|l| l.iter().copied().find(|f| self.faces[*f as usize].has(g))) {
             return (Some(self.inst(f, k)), false);
         }
         // The mark may be what is missing, so ask for the first character the font does not have.
