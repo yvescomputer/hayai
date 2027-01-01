@@ -364,6 +364,27 @@ fn a_selection_has_no_holes_around_spans() {
 }
 
 #[test]
+fn a_tight_selection_is_as_high_as_the_letters_of_its_line() {
+    let (mut t, st) = sys();
+    let st = TextStyle { size: 20.0, line_height: 2.0, ..st };
+    let big = SpanStyle { size: Some(40.0), ..Default::default() };
+    let text = "small\nsmall big\n\nlast";
+    let p = t.rich_paragraph(text, &st, &[SpanRun { range: 12..15, style: big }], 1.0, 1e9);
+    let (wide, tight) = (p.selection(0..text.len()), p.selection_in(0..text.len(), true));
+    assert_eq!(tight.iter().map(|r| r.h).collect::<Vec<_>>(), [24.0, 49.0, 24.0, 24.0]);
+    for (w, t) in wide.iter().zip(&tight) {
+        assert!((w.x, w.w) == (t.x, t.w) && t.y > w.y && t.y + t.h < w.y + w.h, "{w:?} {t:?}");
+    }
+    // The same in a long text, where line feeds are added later.
+    let mut d = Document::new("small\n\nlast", st);
+    d.fit(&st, 1.0, 1e9);
+    assert!(d.selection_in(&mut t, 0..11, 0.0, 1e9, true).iter().all(|r| r.h == 24.0));
+    // Never higher than the line, or two lines would cover each other.
+    let p = t.paragraph("a\nb", &TextStyle { line_height: 1.0, ..st }, 1.0, 1e9);
+    assert!(p.selection_in(0..3, true).iter().all(|r| r.h == 20.0));
+}
+
+#[test]
 fn places_inside_of_letters_are_moved_out_of_them() {
     let s = "a\u{e4}\u{1F468}\u{200D}\u{1F469}b";
     for i in 0..s.len() + 3 {

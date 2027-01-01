@@ -481,3 +481,58 @@ fn markdown_that_grows_keeps_its_elements() {
     t.click(there);
     assert_eq!(t.requests.iter().filter(|r| matches!(r, Request::OpenUrl(_))).count(), 1);
 }
+
+#[test]
+fn the_box_behind_selected_text_has_the_shape_the_app_wants() {
+    let pink = rgb(0xFF00FF);
+    // Spaces at the ends, so that no letter covers an edge.
+    let words = "  ab  ";
+    for kind in 0..3 {
+        set_selection_look(SelectionLook::default());
+        let slot = Rc::new(Cell::new(None));
+        let s = slot.clone();
+        let mut t = TestApp::new(300.0, 100.0, move || {
+            let el = match kind {
+                0 => text(words).selectable(),
+                1 => input(words.to_string()).focus_ring(false).w(200.0),
+                _ => editor(words.to_string()).focus_ring(false).w(200.0).h(60.0),
+            };
+            s.set(Some(el.font(20.0, 400.0).line_height(2.0)));
+            col().align(Align::Start).pad(10.0, 10.0).child(el)
+        });
+        set_selection_color(pink);
+        let el = slot.get().unwrap();
+        el.focus();
+        t.update();
+        t.key_with(Key::Char('a'), Mods { ctrl: !cfg!(target_os = "macos"), meta: cfg!(target_os = "macos"), ..Mods::default() });
+        // How high the box is, and whether its corner is filled.
+        let mut seen = || {
+            let p = t.picture();
+            let of = |x: u32, y: u32| p.pixel(x, y) == [255, 0, 255, 255];
+            let all: Vec<(u32, u32)> = (0..p.h).flat_map(|y| (0..p.w).map(move |x| (x, y))).filter(|a| of(a.0, a.1)).collect();
+            let (x, y) = (all.iter().map(|a| a.0).min().unwrap(), all.iter().map(|a| a.1).min().unwrap());
+            (all.iter().map(|a| a.1).max().unwrap() + 1 - y, of(x, y))
+        };
+        assert_eq!(seen(), (40, kind == 0), "the usual look of {kind}");
+        set_selection_look(SelectionLook { radius: Some(0.0), tight: true });
+        assert_eq!(seen(), (24, true), "{kind}");
+        set_selection_look(SelectionLook { radius: Some(6.0), tight: false });
+        assert_eq!(seen(), (40, false), "{kind}");
+        set_selection_look(SelectionLook { radius: Some(f32::NAN), tight: false });
+        assert_eq!(seen(), (40, true), "{kind}");
+        if kind > 0 {
+            el.selection_look(SelectionLook { radius: Some(4.0), tight: true });
+            assert_eq!(seen(), (24, false), "{kind} has its own");
+        }
+    }
+}
+
+#[test]
+fn corners_behind_selected_lines_are_round_where_nothing_goes_on() {
+    let line = |x, y, w| Rect { x, y, w, h: 20.0 };
+    let round = |rects: &[Rect]| (0..rects.len()).map(|i| picking::behind(rects, i, 4.0, rgb(0)).radii.map(|r| r > 0.0)).collect::<Vec<_>>();
+    // From the upper left corner clockwise.
+    assert_eq!(round(&[line(30.0, 0.0, 70.0), line(0.0, 20.0, 50.0)]), [[true, true, true, false], [true, false, true, true]]);
+    // Two pieces in one line, as with both directions, and a line with a gap above it.
+    assert_eq!(round(&[line(0.0, 0.0, 20.0), line(40.0, 0.0, 20.0), line(0.0, 24.0, 60.0)]), [[true; 4]; 3]);
+}

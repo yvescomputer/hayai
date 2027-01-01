@@ -431,6 +431,10 @@ impl Document {
     }
     /// Rectangles behind the selected bytes, of what is between two heights.
     pub fn selection(&mut self, t: &mut TextSystem, range: Range<usize>, top: f64, bottom: f64) -> Vec<Rect> {
+        self.selection_in(t, range, top, bottom, false)
+    }
+    /// The same. `tight`: only as high as the letters of each line can be.
+    pub(crate) fn selection_in(&mut self, t: &mut TextSystem, range: Range<usize>, top: f64, bottom: f64, tight: bool) -> Vec<Rect> {
         let mut out = vec![];
         for s in self.prepare(t, top, bottom).0 {
             let line = self.rope.line_range(s.paragraph);
@@ -441,13 +445,15 @@ impl Document {
                 continue;
             }
             let new = out.len();
-            out.extend(s.layout.selection(a.min(n)..b.min(n)));
+            out.extend(s.layout.selection_in(a.min(n)..b.min(n), tight));
             if feed > 0 && b > n {
                 // The line feed shows as a little room after the text.
                 let w = s.layout.space() * 1.4;
                 let c = s.layout.caret(n).main;
-                let rtl = s.layout.is_rtl(s.layout.line_count() - 1);
-                let c = Rect { x: if rtl { c.x - w } else { c.x }, w, ..c };
+                let last = s.layout.line_count() - 1;
+                let rtl = s.layout.is_rtl(last);
+                let (y, h) = if tight { s.layout.letters(last) } else { (c.y, c.h) };
+                let c = Rect { x: if rtl { c.x - w } else { c.x }, y, w, h };
                 match out[new..].last_mut() {
                     Some(r) if r.y == c.y && !rtl && (r.x + r.w - c.x).abs() < 0.5 => r.w += w,
                     _ => out.push(c),

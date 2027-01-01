@@ -139,6 +139,42 @@ pub fn set_selection_color(c: Color) {
     });
 }
 
+/// The shape of the box behind selected text.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct SelectionLook {
+    /// Of the corners where no selected line goes on above or below. None: 3 in fields and editors, 0 in `.selectable()` text.
+    pub radius: Option<f32>,
+    /// From the font's ascent to its descent, instead of the whole height of the line.
+    pub tight: bool,
+}
+impl SelectionLook {
+    pub(super) fn sane(self) -> SelectionLook {
+        SelectionLook { radius: self.radius.map(|r| sane(r, 1e4).max(0.0)), ..self }
+    }
+}
+
+/// The box behind one of the pieces of a selection, which come from top to bottom. Rounded where nothing goes on above or below.
+pub(super) fn behind(rects: &[Rect], i: usize, radius: f32, c: Color) -> Shape {
+    let b = rects[i];
+    let r = radius.min(b.w / 2.0).min(b.h / 2.0);
+    let (l, e) = (b.x, b.x + b.w);
+    let over = |o: &Rect, x: f32| x > o.x - 0.5 && x < o.x + o.w + 0.5;
+    let above = |x| rects[..i].iter().rev().take_while(|o| o.y + o.h > b.y - 1.0).any(|o| over(o, x) && o.y + o.h < b.y + 1.0);
+    let below = |x| rects[i + 1..].iter().take_while(|o| o.y < b.y + b.h + 1.0).any(|o| over(o, x) && o.y > b.y + b.h - 1.0);
+    let k = |joined: bool| if joined { 0.0 } else { r };
+    let radii = if r > 0.0 { [k(above(l)), k(above(e)), k(below(e)), k(below(l))] } else { [0.0; 4] };
+    let (x0, x1) = (l.round(), e.round());
+    Shape { rect: [x0, b.y, x1 - x0, b.h], radii, colors: [c.0; 4], ..Default::default() }
+}
+
+/// How the box behind selected text looks from now on, in fields as well. Its colour is `set_selection_color`.
+pub fn set_selection_look(l: SelectionLook) {
+    ui(|u| {
+        u.selection_look = l.sane();
+        u.repaint_all();
+    });
+}
+
 impl Ui {
     /// Text elements that can be selected, in the order they are read.
     fn texts_in(&self, id: NodeId, out: &mut Vec<NodeId>) {
