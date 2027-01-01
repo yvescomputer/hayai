@@ -237,7 +237,7 @@ impl Weigh for Rc<Shaped> {
 pub(super) struct Words {
     /// The last few texts that were new, the latest first.
     pub recent: Vec<Rc<Shaped>>,
-    cache: Aging<Rc<Word>, 16000>,
+    pub cache: Aging<Rc<Word>, 16000>,
     buffer: Buffer,
     /// What `Word::style` stands for.
     styles: Vec<(WordStyle, Rc<[Feature]>)>,

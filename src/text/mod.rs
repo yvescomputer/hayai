@@ -31,7 +31,7 @@ mod ucd;
 mod unicode;
 
 pub use doc::{Document, Shown};
-pub use fonts::{Font, Lang, Setting, Settings, font, load_font, set_ui_font};
+pub use fonts::{Font, Lang, Setting, Settings, font, load_font, set_fallback_fonts, set_ui_font};
 pub use layout::{Caret, TextLayout, TextPos};
 pub use rope::Rope;
 use shape::Shaped;
@@ -322,6 +322,7 @@ impl TextSystem {
         if loaded {
             self.shaped = Default::default();
             self.words.recent.clear();
+            self.words.cache = Default::default();
         }
         (found || loaded, self.smooth_changed())
     }
