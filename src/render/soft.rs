@@ -208,6 +208,8 @@ impl Work {
             self.chains.push(g.chain);
             self.pixels.push(g.px);
         }
+        // Most groups have no blur. Theirs would hide the ones with memory, which is taken from the end.
+        self.chains.retain(|c| !c.is_empty());
         self.layers.extend(&f.layers);
         let screen = [0, 0, size[0], size[1]];
         let mut phase = 0;
@@ -819,7 +821,10 @@ impl Renderer for Soft {
             self.work.draw(&self.pool, &self.atlas, &self.textures, t.size, to);
             hashes.clone_from(&self.work.hashes);
             #[cfg(test)]
-            started.done();
+            {
+                started.done();
+                tests::SPARE.set(self.work.chains.len());
+            }
         }
         let px = px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, (p >> 24) as u8]).collect();
         Some((w as u32, h as u32, px))

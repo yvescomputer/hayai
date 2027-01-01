@@ -241,6 +241,10 @@ pub struct Chain {
 }
 
 impl Chain {
+    /// Nothing was blurred with it.
+    pub fn is_empty(&self) -> bool {
+        self.levels.is_empty()
+    }
     pub fn result(&self) -> &Level {
         &self.levels[self.result]
     }
