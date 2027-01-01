@@ -6,12 +6,9 @@ use hayai::{testing::TestApp, *};
 const ASCENT: f32 = 0.96875;
 const DESCENT: f32 = 0.24121094;
 
-/// The row an H stands on, counted from the top of its line.
-fn foot(f: Font, size: f32, scale: f32) -> f32 {
-    let o = WindowOptions { width: 60, height: 60, background: rgb(0), ..Default::default() };
-    let shot = TestApp::with(o, scale, || row().align(Align::Start).child(text("H").font(size, 400.0).family(f).line_height(1.5))).picture();
-    let lit = |y: &usize| shot.rgba[y * shot.w as usize * 4..][..shot.w as usize * 4].chunks(4).any(|p| p[0] > 100);
-    (0..shot.h as usize).rev().find(lit).unwrap() as f32 + 1.0
+/// Where letters stand, counted from the top of their line. Not read from a picture, as Macs draw letters a little over it.
+fn foot(font: Font, size: f32, scale: f32) -> f32 {
+    with_text(|t| t.paragraph("H", &TextStyle { font, size, line_height: 1.5, ..Default::default() }, scale, f32::INFINITY).line_baseline(0))
 }
 fn browser(size: f32, scale: f32, ascent: f32, descent: f32) -> f32 {
     let (a, d) = ((ascent * size * scale).round(), (descent * size * scale).round());
@@ -28,6 +25,7 @@ fn cases() -> impl Iterator<Item = (f32, f32)> {
 
 #[test]
 fn letters_stand_where_the_rule_says() {
+    let _app = TestApp::new(100.0, 100.0, col);
     assert!(cases().any(|(s, k)| exact(s, k) != browser(s, k, ASCENT, DESCENT)), "nothing to tell the two apart");
     let (browsers, higher) = (Font::UI.placed(|l| l.whole()), Font::UI.placed(|l| l.with(0.8, 0.4).whole()));
     for (s, k) in cases() {
@@ -52,6 +50,7 @@ fn backgrounds_go_by_the_rule() {
 /// Chrome on Linux moves text up by a pixel on dense screens when it rounded the descent down. An app can do so too.
 #[test]
 fn a_rule_can_go_by_the_scale() {
+    let _app = TestApp::new(100.0, 100.0, col);
     let linux = Font::UI.placed(|l| {
         let w = l.whole();
         let up = if l.scale > 1.0 && w.descent < l.descent { 1.0 } else { 0.0 };
