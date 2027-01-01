@@ -10,7 +10,7 @@ use std::{
     collections::HashSet,
     sync::{
         Mutex,
-        atomic::{AtomicU16, Ordering},
+        atomic::{AtomicU32, Ordering},
         mpsc,
     },
 };
@@ -22,7 +22,7 @@ static INTER: &[u8] = include_bytes!("../../assets/InterVariable.ttf");
 
 /// A font family. Copy it freely.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct Font(u16);
+pub struct Font(u32);
 
 impl Font {
     /// The bundled Inter: there from the first frame.
@@ -35,17 +35,15 @@ impl Font {
     pub const SANS: Font = Font(3);
 
     /// The same font with its letters placed in their lines by `rule`, which is called for every size and scale and should only
-    /// work something out. It takes the place of a rule the font already has. Best made once and kept:
-    /// an app can have 32,768 of them.
+    /// work something out. It takes the place of a rule the font already has. Best made once and kept.
     pub fn placed(self, rule: Rule) -> Font {
         let (f, mut r) = (self.named(), registry());
         let base = if f.0 & PLACED == 0 { f } else { r.placed[(f.0 & !PLACED) as usize].0 };
         let i = r.placed.iter().position(|p| p.0 == base && std::ptr::fn_addr_eq(p.1, rule)).unwrap_or_else(|| {
-            let i = free(r.placed.len());
             r.placed.push((base, rule));
-            i
+            r.placed.len() - 1
         });
-        Font(PLACED | i as u16)
+        Font(PLACED | i as u32)
     }
     /// What `Font::UI` stands for, and every other font itself.
     fn named(self) -> Font {
@@ -54,11 +52,7 @@ impl Font {
 }
 type Rule = fn(FontLine) -> FontLine;
 /// Set in the numbers of fonts with a rule of their own. As such a font is another `Font`, no cache takes one for the other.
-const PLACED: u16 = 1 << 15;
-fn free(i: usize) -> usize {
-    assert!(i < PLACED as usize, "an app can name {PLACED} fonts and place as many");
-    i
-}
+const PLACED: u32 = 1 << 31;
 
 /// Where letters stand in their line, in physical pixels. What a rule for `Font::placed` gets and returns.
 ///
@@ -103,11 +97,10 @@ impl FontLine {
 pub fn font(name: &str) -> Font {
     let mut r = registry();
     let i = r.names.iter().position(|n| n.eq_ignore_ascii_case(name.trim())).unwrap_or_else(|| {
-        let i = free(r.names.len());
         r.names.push(name.trim().into());
-        i
+        r.names.len() - 1
     });
-    Font(i as u16)
+    Font(i as u32)
 }
 
 /// The family of everything that does not name one, in place of the bundled Inter: what `Font::UI` means from now on.
@@ -115,7 +108,7 @@ pub fn font(name: &str) -> Font {
 pub fn set_ui_font(f: Font) {
     UI_IS.store(f.0, Ordering::Relaxed);
 }
-static UI_IS: AtomicU16 = AtomicU16::new(0);
+static UI_IS: AtomicU32 = AtomicU32::new(0);
 
 impl From<&str> for Font {
     fn from(name: &str) -> Font {
@@ -161,7 +154,7 @@ impl std::ops::DerefMut for Guard {
     }
 }
 fn registry() -> Guard {
-    let mut g = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+    let mut g = REGISTRY.lock().unwrap();
     g.get_or_insert_with(|| Registry {
         names: ["Inter Variable", "monospace", "serif", "sans-serif"].map(String::from).into(),
         loaded: vec![],
