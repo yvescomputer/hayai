@@ -154,18 +154,20 @@ impl SelectionLook {
     }
 }
 
-/// The box behind one of the pieces of a selection, which come from top to bottom. Rounded where nothing goes on above or below.
-pub(super) fn behind(rects: &[Rect], i: usize, radius: f32, c: Color) -> Shape {
+/// The box behind one of the pieces of a selection, which come from top to bottom, moved by `at`. Rounded where nothing goes on.
+pub(super) fn behind(rects: &[Rect], i: usize, at: (f32, f32), radius: f32, c: Color) -> Shape {
     let b = rects[i];
-    let r = radius.min(b.w / 2.0).min(b.h / 2.0);
+    let (end, r) = (b.y + b.h, radius.min(b.w / 2.0).min(b.h / 2.0));
+    // Only lines next to this one, and what touches it in its own.
+    let joined = |x: f32, up: bool| {
+        let mut near = rects[..i].iter().rev().take_while(|o| o.y + o.h > b.y - 1.0).chain(rects[i + 1..].iter().take_while(|o| o.y < end + 1.0));
+        near.any(|o| x > o.x - 0.5 && x < o.x + o.w + 0.5 && (o.y == b.y || if up { (o.y + o.h - b.y).abs() < 1.0 } else { (end - o.y).abs() < 1.0 }))
+    };
+    let k = |x, up| if joined(x, up) { 0.0 } else { r };
     let (l, e) = (b.x, b.x + b.w);
-    let over = |o: &Rect, x: f32| x > o.x - 0.5 && x < o.x + o.w + 0.5;
-    let above = |x| rects[..i].iter().rev().take_while(|o| o.y + o.h > b.y - 1.0).any(|o| over(o, x) && o.y + o.h < b.y + 1.0);
-    let below = |x| rects[i + 1..].iter().take_while(|o| o.y < b.y + b.h + 1.0).any(|o| over(o, x) && o.y > b.y + b.h - 1.0);
-    let k = |joined: bool| if joined { 0.0 } else { r };
-    let radii = if r > 0.0 { [k(above(l)), k(above(e)), k(below(e)), k(below(l))] } else { [0.0; 4] };
-    let (x0, x1) = (l.round(), e.round());
-    Shape { rect: [x0, b.y, x1 - x0, b.h], radii, colors: [c.0; 4], ..Default::default() }
+    let radii = if r > 0.0 { [k(l, true), k(e, true), k(e, false), k(l, false)] } else { [0.0; 4] };
+    let (x0, x1) = ((at.0 + b.x).round(), (at.0 + b.x + b.w).round());
+    Shape { rect: [x0, at.1 + b.y, x1 - x0, b.h], radii, colors: [c.0; 4], ..Default::default() }
 }
 
 /// How the box behind selected text looks from now on, in fields as well. Its colour is `set_selection_color`.

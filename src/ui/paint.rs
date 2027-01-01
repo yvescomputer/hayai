@@ -98,10 +98,9 @@ impl Ui {
             let (had, x) = (out.glyphs.len(), (r.x + st.pad[0]) * s);
             if let Some(range) = self.picked.as_ref().and_then(|p| p.ranges.get(&id)) {
                 let look = self.selection_look;
-                let mut rects = p.selection_in(range.clone(), look.tight);
-                rects.iter_mut().for_each(|r| (r.x, r.y) = (r.x + x, r.y + y));
+                let rects = p.selection_in(range.clone(), look.tight);
                 for i in 0..rects.len() {
-                    out.shape(picking::behind(&rects, i, look.radius.unwrap_or(0.0) * s, self.selection_color));
+                    out.shape(picking::behind(&rects, i, (x, y), look.radius.unwrap_or(0.0) * s, self.selection_color));
                 }
             }
             self.text.paint(&p, t.1.color, &t.2, x, y, 0..usize::MAX, out);

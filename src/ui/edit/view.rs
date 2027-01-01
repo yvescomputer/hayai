@@ -618,7 +618,6 @@ impl State {
         let left = self.inset()[0];
         let look = self.colors.selection_look.unwrap_or(cx.selection_look);
         let r = look.radius.map_or((3.0 * self.scale).round(), |r| r * self.scale);
-        let down = |r: Rect| Rect { x: r.x + left, y: r.y - top as f32, ..r };
         if let Some(c) = self.colors.line.filter(|_| self.focused) {
             let s = self.sels[self.main];
             let p = self.doc.paragraph_of(self.out(s.head.byte));
@@ -644,16 +643,15 @@ impl State {
             behind.extend(self.sels.iter().filter(|s| !s.is_empty() && found != Some(&s.range())).map(|s| (self.out(s.start())..self.out(s.end()), pick, true)).filter(|b| b.0.end >= bytes.start && b.0.start <= bytes.end));
         }
         for (range, c, feeds) in behind {
-            let mut rects = self.doc.selection_in(cx.text, range, from - line, to + line, look.tight);
+            let mut rects = self.doc.selection_in(cx.text, range, from - line..to + line, top, look.tight);
             if !feeds {
                 rects.retain(|r| r.w > 0.0);
             }
-            let rects: Vec<Rect> = rects.into_iter().map(down).collect();
             for (i, b) in rects.iter().enumerate() {
                 if b.y < y0.max(0.0) - 0.5 && b.y + b.h <= y0.max(0.0) + 0.5 || b.y as f64 >= to - top - 0.5 || b.y < -0.5 {
                     continue;
                 }
-                cx.out.shape(picking::behind(&rects, i, r, c));
+                cx.out.shape(picking::behind(&rects, i, (left, 0.0), r, c));
             }
         }
         if self.doc.is_empty() {
