@@ -322,6 +322,7 @@ impl TextSystem {
         if loaded {
             self.shaped = Default::default();
             self.words.recent.clear();
+            self.words.cache = Default::default();
         }
         (found || loaded, self.smooth_changed())
     }

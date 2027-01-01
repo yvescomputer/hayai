@@ -571,8 +571,15 @@ fn what_a_font_lacks_comes_from_the_apps_own() {
     use crate::{Align, testing::TestApp, ui::{row, text}};
     let w = |t: &mut TestApp, name| { let e = t.get(name); t.on_screen(e).w };
     let signs = load_font(made_font("Signs of the app", "\u{F00A0}", false, false)).unwrap();
+    let (mut early, st) = sys();
+    early.paragraph("\u{F00A0}", &st, 1.0, f32::INFINITY);
+    early.settle_fonts();
+    early.collect_fonts();
+    early.paragraph("\u{F00A0}", &st, 1.0, f32::INFINITY);
     // For the whole process: no other text has this character.
     set_fallback_fonts([signs]);
+    early.collect_fonts();
+    assert_eq!(early.paragraph("\u{F00A0}", &st, 1.0, f32::INFINITY).width, 2.0 * st.size, "also when it was looked for before");
     let view = || row().align(Align::Start).children([text("\u{F00A0}").label("sign"), text("\u{F00A0}").family(Font::MONO).label("mono"), text("a").label("a")].map(|e| e.font(20.0, 400.0)));
     let mut t = TestApp::new(300.0, 60.0, view);
     assert_eq!(w(&mut t, "sign"), 40.0, "there from the first frame");
@@ -587,6 +594,7 @@ fn the_apps_fallbacks_are_asked_in_order_and_before_the_systems() {
     let plain = load("Plain signs", "a\u{26A1}\u{2764}\u{F00A1}\u{4E00}", false, false);
     load("Plain signs", "a\u{26A1}\u{2764}\u{F00A1}\u{4E00}", true, false);
     let color = load("Colour signs", "\u{26A1}\u{2764}\u{F00A1}\u{F00A2}", false, true);
+    let other = load("Other signs", "\u{26A1}", false, true);
     t.fonts.listed = Some([font("Missing signs of the app"), color, plain].to_vec().leak());
     let mut face = |s: &str, st: &TextStyle| {
         t.paragraph(s, st, 1.0, f32::INFINITY);
@@ -602,5 +610,16 @@ fn the_apps_fallbacks_are_asked_in_order_and_before_the_systems() {
     // Emoji are pictures, their text forms are not.
     assert_eq!((face("\u{26A1}", &st).0, face("\u{2764}\u{FE0F}", &st).0), (b.clone(), b));
     assert_eq!((face("\u{26A1}\u{FE0E}", &st), face("\u{26A1}\u{FE0E}", &bold)), ((a.clone(), 400.0), (a.clone(), 700.0)));
+    assert_eq!(face("a", &TextStyle { font: color, ..st }).0, a, "before Inter");
+    assert_eq!(face("\u{26A1}", &TextStyle { font: other, ..st }).0, "Other signs", "the text's own font comes first");
     assert_eq!(face("\u{4E00}", &TextStyle { lang: "ja".into(), ..st }).0, a);
+}
+
+#[test]
+fn without_any_colour_font_emoji_are_plain_signs() {
+    let (mut t, st) = sys();
+    let plain = load_font(made_font("Plain emoji", "\u{1F600}", false, false)).unwrap();
+    t.fonts.listed = Some([plain].to_vec().leak());
+    t.fonts.emoji = Some(fonts::Found::Nothing);
+    assert_eq!(t.paragraph("\u{1F600}", &st, 1.0, f32::INFINITY).width, 2.0 * st.size);
 }

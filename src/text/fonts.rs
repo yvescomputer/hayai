@@ -54,10 +54,11 @@ pub fn set_ui_font(f: Font) {
 static UI_IS: AtomicU16 = AtomicU16::new(0);
 
 /// Fonts to ask, in this order, for characters that the font of a text lacks: before Inter and the system's, whatever the language.
-/// Only colour fonts are asked for emoji. Call it before the first window opens, with fonts from `load_font`.
+/// Emoji come from a colour font as long as there is one. Call it before the first window opens, with fonts from `load_font`.
 pub fn set_fallback_fonts(fonts: impl IntoIterator<Item = impl Into<Font>>) {
     let fonts: Vec<Font> = fonts.into_iter().map(Into::into).collect();
     registry().fallback = fonts.leak();
+    crate::app::post(crate::ui::fonts_changed);
 }
 
 impl From<&str> for Font {
@@ -345,7 +346,7 @@ impl FontKey {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Found {
+pub(super) enum Found {
     /// Asked for; until it is here something else is shown.
     Waiting,
     Face(u16),
@@ -373,7 +374,7 @@ pub(super) struct Fonts {
     pub insts: Vec<Inst>,
     by_key: FxHashMap<(u16, FontKey), u32>,
     named: FxHashMap<(Font, u16, bool), Found>,
-    emoji: Option<Found>,
+    pub(super) emoji: Option<Found>,
     /// The app's own fallbacks, read when a text first lacks something.
     pub(super) listed: Option<&'static [Font]>,
     /// Which face to use for a character the text's own font lacks.
@@ -500,11 +501,12 @@ impl Fonts {
         (0, true)
     }
 
-    /// Forgets families that may be answered by newly loaded files.
+    /// Forgets families that may be answered by newly loaded files, and the app's fallbacks if there are others now.
     pub fn recheck_loaded(&mut self) -> bool {
         let r = registry();
-        let changed = r.loaded.len() != self.loaded;
+        let changed = r.loaded.len() != self.loaded || self.listed.is_some_and(|l| l != r.fallback);
         if changed {
+            self.listed = None;
             self.loaded = r.loaded.len();
             self.named.retain(|k, _| r.loaded.iter().all(|l| l.0 != k.0));
         }
@@ -543,6 +545,10 @@ impl Fonts {
         let second = chars.next();
         let picture = second != Some('\u{FE0E}') && (p.emoji() || p.can_be_emoji() && g.contains('\u{FE0F}') || p.pictographic() && g.contains('\u{200D}'));
         if picture {
+            let own = &self.insts[primary as usize];
+            if own.pictures && self.faces[own.face as usize].has(g) {
+                return (Some(primary), false);
+            }
             if let Some(f) = self.listed(g, k, |pictures| pictures) {
                 return f;
             }
