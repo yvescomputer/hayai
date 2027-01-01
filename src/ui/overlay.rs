@@ -701,7 +701,7 @@ impl El {
 /// A dialog in the middle of the window. Everything behind it rests and is dimmed; focus stays inside
 /// and goes back afterwards.
 pub fn dialog(build: impl FnOnce() -> El) -> Overlay {
-    overlay(Anchor::Window).modal(rgb(0x05060A).a(0.55)).motion(Motion::FADE.up(10.0).scale(0.97).spring(Spring { response: 0.3, damping: 0.86 })).open(|| build().role(Role::Dialog))
+    overlay(Anchor::Window).modal(rgb(0x05060A).a(0.55)).motion(Motion::FADE.up(10.0).scale(0.97).spring(Spring { response: 0.3, damping: 0.86 })).open(|| build().semantics(|s| if s.role != Role::AlertDialog { s.role = Role::Dialog }))
 }
 
 #[path = "menus.rs"]

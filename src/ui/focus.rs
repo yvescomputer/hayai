@@ -312,7 +312,7 @@ impl Ui {
         let e = self.n(id).ext.as_ref()?;
         e.keys.group.or(match e.semantics.role {
             Role::Toolbar | Role::TabList | Role::MenuBar => Some(Arrows::Row),
-            Role::Menu | Role::Tree => Some(Arrows::Column),
+            Role::Menu | Role::Tree | Role::ListBox => Some(Arrows::Column),
             Role::RadioGroup => Some(Arrows::Any),
             _ => e.list.map(|_| Arrows::Column),
         })
@@ -392,7 +392,8 @@ impl Ui {
     fn entry(&self, group: NodeId, members: &[NodeId]) -> Option<NodeId> {
         let last = self.n(group).ext.as_ref().and_then(|e| e.keys.last).filter(|l| members.contains(l));
         let chosen = || members.iter().copied().find(|m| {
-            self.n(*m).ext.as_ref().is_some_and(|e| e.semantics.checked == Some(true) || e.semantics.selected == Some(true))
+            // Menus begin at the top, whatever has a tick.
+            self.n(*m).ext.as_ref().map(|e| &e.semantics).is_some_and(|s| (s.checked == Some(true) || s.selected == Some(true)) && !matches!(s.role, Role::MenuItemCheckbox | Role::MenuItemRadio))
         });
         // In a list, the first row that can be seen.
         let seen = || {

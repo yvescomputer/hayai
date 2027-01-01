@@ -137,6 +137,7 @@ struct App {
     /// Window items, in the order they opened.
     windows: Vec<u32>,
     active: Option<(u32, u32)>,
+    lit: Option<u32>,
     started: bool,
 }
 
@@ -167,7 +168,8 @@ fn role(i: &Item) -> u32 {
         },
         ComboBox => 11,
         List => 31,
-        ListItem => 32,
+        ListItem | ListBoxOption => 32,
+        ListBox => 98,
         Tree => 65,
         TreeItem => 91,
         Tab => 37,
@@ -176,8 +178,10 @@ fn role(i: &Item) -> u32 {
         MenuBar => 34,
         Menu => 33,
         MenuItem => 35,
+        MenuItemCheckbox => 8,
+        MenuItemRadio => 45,
         Dialog => 16,
-        Alert => 2,
+        Alert | AlertDialog => 2,
         Status => 54,
         Tooltip => 64,
         Image => 27,
@@ -187,6 +191,7 @@ fn role(i: &Item) -> u32 {
         ColumnHeader => 57,
         Separator => 50,
         ScrollArea => 49,
+        Region => 110,
     }
 }
 
@@ -296,7 +301,7 @@ fn interfaces(i: Option<&Item>) -> Vec<&'static str> {
     v
 }
 fn chooses(r: Role) -> bool {
-    matches!(r, Role::List | Role::Tree | Role::TabList | Role::Menu | Role::Table | Role::ComboBox)
+    matches!(r, Role::List | Role::ListBox | Role::Tree | Role::TabList | Role::Menu | Role::Table | Role::ComboBox)
 }
 
 // ---- Positions in text: characters outside, bytes inside ----
@@ -568,6 +573,10 @@ impl App {
                     if let Some(v) = &s.value {
                         a.push(("valuetext", v.clone()));
                     }
+                    if s.role == Role::Region {
+                        // Landmarks are of many kinds, and this says which.
+                        a.push(("xml-roles", "region".into()));
+                    }
                     if s.live != Say::Nothing {
                         a.push(("live", if s.live == Say::Now { "assertive" } else { "polite" }.into()));
                     }
@@ -830,8 +839,8 @@ impl App {
     /// Takes over what changed and returns what to tell the others.
     fn update(&mut self, u: Update) -> Vec<Msg> {
         let mut out = vec![];
-        let before = self.active;
-        self.active = u.active;
+        let (before, lit) = (self.active, self.lit);
+        (self.active, self.lit) = (u.active, u.lit);
         // Lost children are announced by what had them, so that comes before they are forgotten.
         let mut touched: BTreeSet<u32> = u.items.iter().map(|i| i.id).collect();
         let mut old: FxHashMap<u32, Item> = Default::default();
@@ -874,13 +883,21 @@ impl App {
                 }
             }
         }
+        if let Some((_, f)) = self.active.filter(|_| (before, lit) != (self.active, self.lit)) {
+            match self.lit {
+                Some(l) => out.push(Self::event(Some(f), "Object", "ActiveDescendantChanged", "", self.index(self.items.get(l)), 0, self.at(Some(l)))),
+                // Back to the field itself, which never lost the focus.
+                None if lit.is_some() && before == self.active => out.push(Self::event(Some(f), "Object", "StateChanged", "focused", 1, 0, V::I32(0))),
+                None => {}
+            }
+        }
         for (text, how) in u.say {
             let to = self.active.map(|a| a.0).or(self.windows.first().copied());
             out.push(Self::event(to, "Object", "Announcement", "", if how == Say::Now { 2 } else { 1 }, 0, text.as_str().into()));
         }
         if !std::mem::replace(&mut self.started, true) {
             // Nobody knows anything yet, so only where we are is news.
-            out.retain(|m| m.member == "Activate" || m.member == "StateChanged" || m.path == ROOT);
+            out.retain(|m| matches!(m.member.as_str(), "Activate" | "StateChanged" | "ActiveDescendantChanged") || m.path == ROOT);
         }
         out
     }
@@ -1010,11 +1027,40 @@ mod tests {
         assert_eq!(extent("abcdef", &l, 6, 6), Some(Rect { x: 30.0, y: 10.0, w: 0.0, h: 10.0 }));
     }
 
+    #[test]
+    fn the_row_the_arrows_are_at_is_told_by_the_field() {
+        let item = |id: u32, parent: Option<u32>, children: &[u32], role: Role| Item {
+            id, el: El(id), window: WindowId(0), parent, children: children.to_vec(), name: format!("n{id}"), is: Semantics { role, ..Default::default() },
+            rect: Rect::default(), scroll: [0.0; 2], clips: false, can: Can::default(), keys: String::new(),
+        };
+        let mut a = App::default();
+        let mut tell = |lit: Option<u32>, active: u32, items: Vec<Item>| -> Vec<(String, String, String, V)> {
+            a.update(Update { items, active: Some((1, active)), lit, ..Default::default() }).into_iter().filter(|m| m.path == App::path(2))
+                .map(|m| (m.member, m.body[0].str().unwrap().into(), format!("{:?}", m.body[1]), m.body[3].inner().clone())).collect()
+        };
+        let tree = vec![item(1, None, &[2, 3], Role::Window), item(2, Some(1), &[], Role::ComboBox), item(3, Some(1), &[4, 5], Role::ListBox), item(4, Some(3), &[], Role::ListBoxOption), item(5, Some(3), &[], Role::ListBoxOption)];
+        let at = |id: u32| V::Struct(vec!["".into(), V::Path(App::path(id))]);
+        let row = |n: i32, id: u32| ("ActiveDescendantChanged".to_string(), String::new(), format!("{:?}", V::I32(n)), at(id));
+        assert_eq!(tell(Some(4), 2, tree).last(), Some(&row(0, 4)), "also to those who come later");
+        assert_eq!(tell(Some(5), 2, vec![]), [row(1, 5)]);
+        assert_eq!(tell(Some(5), 2, vec![]), []);
+        assert_eq!(tell(None, 2, vec![]), [("StateChanged".into(), "focused".into(), format!("{:?}", V::I32(1)), V::I32(0))], "back to the field");
+    }
+
+    #[test]
+    fn roles_have_the_numbers_of_atspi() {
+        let of = |r: Role| role(&Item {
+            id: 1, el: El(1), window: WindowId(0), parent: None, children: vec![], name: String::new(), is: Semantics { role: r, ..Default::default() },
+            rect: Rect::default(), scroll: [0.0; 2], clips: false, can: Can::default(), keys: String::new(),
+        });
+        assert_eq!([Role::ListBox, Role::ListBoxOption, Role::MenuItemCheckbox, Role::MenuItemRadio, Role::AlertDialog, Role::Region].map(of), [98, 32, 8, 45, 2, 110]);
+    }
+
     /// Others may ask anything at any time, also about things that are changing or gone.
     #[test]
     fn odd_questions_get_an_answer() {
         const WORDS: [&str; 8] = ["", "a", "Größe", "日本語 text", "\u{2022}\u{2022}\u{2022}", "one\ntwo\n", "e\u{301}.  Ja!\n\n", "\u{1F468}\u{200D}\u{1F469}"];
-        const ROLES: [Role; 10] = [Role::Window, Role::Label, Role::TextInput, Role::Table, Role::Row, Role::Cell, Role::ColumnHeader, Role::List, Role::ListItem, Role::Slider];
+        const ROLES: [Role; 12] = [Role::ListBox, Role::Region, Role::Window, Role::Label, Role::TextInput, Role::Table, Role::Row, Role::Cell, Role::ColumnHeader, Role::List, Role::ListItem, Role::Slider];
         const ASK: [(&str, &str); 38] = [
             ("Accessible", "GetChildAtIndex"), ("Accessible", "GetChildren"), ("Accessible", "GetIndexInParent"), ("Accessible", "GetRole"), ("Accessible", "GetState"),
             ("Accessible", "GetAttributes"), ("Accessible", "GetRelationSet"), ("Accessible", "GetInterfaces"), ("Component", "GetExtents"), ("Component", "Contains"),
@@ -1043,7 +1089,7 @@ mod tests {
                         lines: vec![line(0, cut, 0.0, roll(2) == 0), line(cut, words.len(), 10.0, roll(2) == 0)], text: words.clone(),
                     };
                     let is = Semantics {
-                        role: ROLES[roll(10)], text: (roll(2) == 0).then(|| Box::new(field)), number: (roll(3) == 0).then_some((0.5, 0.0, 1.0)),
+                        role: ROLES[roll(12)], text: (roll(2) == 0).then(|| Box::new(field)), number: (roll(3) == 0).then_some((0.5, 0.0, 1.0)),
                         selected: [None, Some(true), Some(false)][roll(3)], place: (roll(3) == 0).then(|| (roll(4) as u32, roll(4) as u32)), ..Default::default()
                     };
                     Item {
@@ -1053,7 +1099,7 @@ mod tests {
                 }).collect();
                 let gone = (0..roll(3)).map(|_| roll(12) as u32 + 1).collect();
                 let active = (roll(3) > 0).then(|| (1, roll(12) as u32 + 1));
-                for m in app.lock().unwrap().update(Update { items, gone, active, say: vec![] }) {
+                for m in app.lock().unwrap().update(Update { items, gone, active, lit: (roll(2) == 0).then(|| roll(12) as u32 + 1), say: vec![] }) {
                     assert_eq!(m.sent().as_ref().map(|d| &d.body), Some(&m.body), "{} {}", m.interface, m.member);
                 }
                 for _ in 0..40 {

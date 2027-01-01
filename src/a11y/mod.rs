@@ -86,6 +86,8 @@ pub struct Update {
     pub gone: Vec<u32>,
     /// The window in use and the item in it that has focus.
     pub active: Option<(u32, u32)>,
+    /// The item the arrow keys are at, when the one with focus says so.
+    pub lit: Option<u32>,
     /// Messages to read out.
     pub say: Vec<(String, Say)>,
 }
@@ -150,6 +152,7 @@ pub(crate) struct Tree {
     round: FxHashSet<NodeId>,
     fresh: FxHashSet<NodeId>,
     active: Option<(u32, u32)>,
+    lit: Option<u32>,
     changed: Vec<NodeId>,
     out: Update,
     /// The first update is about what is there already, not about news.
@@ -179,14 +182,14 @@ impl Tree {
 /// The name comes from the text inside.
 fn named_by_content(r: Role) -> bool {
     use Role::*;
-    matches!(r, Label | Row | Paragraph | Heading | Button | Toggle | Link | Checkbox | Radio | Switch | ListItem | TreeItem | Tab | MenuItem
-        | Tooltip | Cell | ColumnHeader | Alert | Status)
+    matches!(r, Label | Row | Paragraph | Heading | Button | Toggle | Link | Checkbox | Radio | Switch | ListItem | ListBoxOption | TreeItem | Tab | MenuItem
+        | MenuItemCheckbox | MenuItemRadio | Tooltip | Cell | ColumnHeader | Alert | Status)
 }
 /// Text inside is only the name, not worth visiting by itself.
 fn swallows_text(r: Role) -> bool {
     use Role::*;
-    matches!(r, Button | Toggle | Link | Checkbox | Radio | Switch | Tab | MenuItem | Slider | SpinButton | Progress | Image | Heading | Paragraph
-        | Label | Tooltip | Alert | Status | TextInput)
+    matches!(r, Button | Toggle | Link | Checkbox | Radio | Switch | ListBoxOption | Tab | MenuItem | MenuItemCheckbox | MenuItemRadio | Slider | SpinButton | Progress
+        | Image | Heading | Paragraph | Label | Tooltip | Alert | Status | TextInput)
 }
 
 impl Ui {
@@ -252,15 +255,13 @@ impl Ui {
         {
             let t = self.a11y.as_mut()?;
             if t.started && t.dirty.is_empty() && t.scrolled.is_empty() && t.out.gone.is_empty() && t.out.say.is_empty() {
-                let active = self.windows.iter().find(|w| w.focused).and_then(|w| {
-                    let root = t.known.get(&w.root)?.id;
-                    Some((root, t.known.get(&w.focus).map_or(root, |i| i.id)))
-                });
-                if active == t.active {
+                let (active, lit) = self.in_use(self.a11y.as_ref()?);
+                let t = self.a11y.as_mut()?;
+                if (active, lit) == (t.active, t.lit) {
                     return None;
                 }
-                t.active = active;
-                return Some(Update { active, ..Default::default() });
+                (t.active, t.lit) = (active, lit);
+                return Some(Update { active, lit, ..Default::default() });
             }
         }
         let mut t = self.a11y.take()?;
@@ -325,17 +326,22 @@ impl Ui {
                 }
             }
         }
-        u.active = self.windows.iter().find(|w| w.focused).and_then(|w| {
-            let root = t.known.get(&w.root)?.id;
-            Some((root, t.known.get(&w.focus).map_or(root, |i| i.id)))
-        });
+        (u.active, u.lit) = self.in_use(&t);
         if !started {
             u.say.clear();
         }
-        let news = u.active != t.active || !u.items.is_empty() || !u.gone.is_empty() || !u.say.is_empty();
-        t.active = u.active;
+        let news = (u.active, u.lit) != (t.active, t.lit) || !u.items.is_empty() || !u.gone.is_empty() || !u.say.is_empty();
+        (t.active, t.lit) = (u.active, u.lit);
         self.a11y = Some(t);
         news.then_some(u)
+    }
+
+    /// The window in use with its focused item, and the item that one says the arrow keys are at.
+    fn in_use(&self, t: &Tree) -> (Option<(u32, u32)>, Option<u32>) {
+        let Some((w, root)) = self.windows.iter().find(|w| w.focused).and_then(|w| Some((w, t.known.get(&w.root)?))) else { return (None, None) };
+        let focus = t.known.get(&w.focus);
+        let lit = focus.and_then(|i| i.is.active_item).and_then(|e| t.known.get(&e.0));
+        (Some((root.id, focus.map_or(root.id, |i| i.id))), lit.map(|i| i.id))
     }
 
     fn depth(&self, mut id: NodeId) -> usize {
@@ -469,7 +475,7 @@ impl Ui {
         let mut out = String::new();
         if named_by_content(s.role) {
             self.words(id, &mut out);
-        } else if s.role == Role::Dialog {
+        } else if matches!(s.role, Role::Dialog | Role::AlertDialog) {
             if let Some(h) = self.first(id, Role::Heading) {
                 self.words(h, &mut out);
             }
@@ -681,11 +687,12 @@ pub fn accessibility_problems(win: WindowId) -> Vec<String> {
     for i in &all {
         let r = by.place(i.id).0;
         let mut bad = |what: &str| out.push(format!("{:?} \"{}\" at {:.0},{:.0} {:.0}x{:.0}: {what}", i.is.role, i.name, r.x, r.y, r.w, r.h));
-        let control = i.can.click || i.can.focus && !matches!(i.is.role, ScrollArea | List | Menu) || i.can.step || i.can.edit;
+        let control = i.can.click || i.can.focus && !matches!(i.is.role, ScrollArea | List | ListBox | Menu) || i.can.step || i.can.edit;
         if i.name.trim().is_empty() {
             match i.is.role {
                 Image => bad("needs .label(..), or .semantics(|s| s.hidden = true) if it is decoration"),
-                Dialog => bad("needs .label(..) or a heading inside"),
+                Dialog | AlertDialog => bad("needs .label(..) or a heading inside"),
+                Region => bad("needs .label(..) or .labelled_by(..)"),
                 Heading => bad("is empty"),
                 Slider | SpinButton | Progress | TextInput | ComboBox | Checkbox | Radio | Switch => bad("has no name: use .label(..) or .labelled_by(..)"),
                 _ if control => bad("has no name: put text inside or use .label(..)"),
@@ -693,9 +700,10 @@ pub fn accessibility_problems(win: WindowId) -> Vec<String> {
             }
         }
         match i.is.role {
-            Checkbox | Radio | Switch | Toggle if i.is.checked.is_none() && !i.is.mixed => bad("does not say whether it is on: use .checked(..)"),
+            Checkbox | Radio | Switch | Toggle | MenuItemCheckbox | MenuItemRadio if i.is.checked.is_none() && !i.is.mixed => bad("does not say whether it is on: use .checked(..)"),
             Slider | SpinButton if i.is.number.is_none() => bad("does not say its value: use .number(..)"),
-            Button | Toggle | Link | Checkbox | Radio | Switch | Tab | MenuItem | Slider | SpinButton | TextInput | ComboBox if !i.can.focus && !i.is.disabled => {
+            Button | Toggle | Link | Checkbox | Radio | Switch | Tab | MenuItem | MenuItemCheckbox | MenuItemRadio | Slider | SpinButton | TextInput
+            | ComboBox if !i.can.focus && !i.is.disabled => {
                 bad("cannot be reached with the keyboard: use .focusable()")
             }
             _ => {}

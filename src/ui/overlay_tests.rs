@@ -322,6 +322,31 @@ fn menus_are_as_wide_as_what_they_belong_to() {
 }
 
 #[test]
+fn menus_say_what_has_a_tick() {
+    let (mut app, button) = app_with(|el| col().child(el.menu(|| vec![item("New", || ()), item("Wrap", || ()).checked(false), item("Small", || ()).chosen(false), item("Large", || ()).chosen(true)])));
+    button.focus();
+    app.key(Key::Enter);
+    app.settle();
+    app.assert_accessible();
+    let now = ["New", "Wrap", "Small", "Large"].map(|n| {
+        let s = app.semantics(app.get_role(Role::MenuItem, n));
+        (s.role, s.checked)
+    });
+    assert_eq!(now, [(Role::MenuItem, None), (Role::MenuItemCheckbox, Some(false)), (Role::MenuItemRadio, Some(false)), (Role::MenuItemRadio, Some(true))]);
+    assert_eq!(app.focused(), Some(app.get("New")), "menus begin at the top");
+}
+
+#[test]
+fn a_dialog_can_be_an_alert() {
+    let (mut app, _) = app_with(|el| col().child(el));
+    dialog(|| col().role(Role::AlertDialog).label("Sure?"));
+    dialog(|| col().label("Plain"));
+    app.settle();
+    let role = |n| app.semantics(app.get_role(Role::Dialog, n)).role;
+    assert_eq!((role("Sure?"), role("Plain")), (Role::AlertDialog, Role::Dialog));
+}
+
+#[test]
 fn menus_work_with_the_keyboard() {
     let log = Rc::new(RefCell::new(vec![]));
     let (mut app, button) = menu_app(log.clone());

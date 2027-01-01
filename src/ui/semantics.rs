@@ -32,6 +32,10 @@ pub enum Role {
     ComboBox,
     List,
     ListItem,
+    /// A list to choose from: its rows are `ListBoxOption`s.
+    ListBox,
+    /// Set `selected`.
+    ListBoxOption,
     Tree,
     TreeItem,
     Tab,
@@ -41,7 +45,13 @@ pub enum Role {
     MenuBar,
     Menu,
     MenuItem,
+    /// An item that is on or off: set `checked`.
+    MenuItemCheckbox,
+    /// An item that is one of several to choose from: set `checked`.
+    MenuItemRadio,
     Dialog,
+    /// A dialog with a question that has to be answered.
+    AlertDialog,
     /// A message that needs attention now.
     Alert,
     /// A message that can wait, such as "Saved".
@@ -54,6 +64,8 @@ pub enum Role {
     ColumnHeader,
     Separator,
     ScrollArea,
+    /// A part of the window worth finding quickly: give it a name.
+    Region,
     Window,
 }
 
@@ -114,6 +126,8 @@ pub struct Semantics {
     pub live: Say,
     /// The element whose text names this one.
     pub labelled_by: Option<El>,
+    /// The row the arrow keys are at, for a field that keeps the focus while they move through a list.
+    pub active_item: Option<El>,
     /// What a text field holds.
     pub text: Option<Box<TextContent>>,
 }
@@ -218,6 +232,11 @@ impl El {
     /// For tabs, list items, options and rows.
     pub fn selected<M>(self, v: impl Prop<bool, M>) -> El {
         v.bind(move |v| _ = self.semantics(|s| s.selected = Some(v)));
+        self
+    }
+    /// The row the arrow keys are at, for a field that keeps the focus while they move through a list.
+    pub fn active_item<M>(self, v: impl Prop<Option<El>, M>) -> El {
+        v.bind(move |v| _ = self.semantics(|s| s.active_item = v));
         self
     }
     /// For what opens and closes something: menus, tree items, sections.

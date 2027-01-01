@@ -1,7 +1,7 @@
 //! One of many: a list that opens, with or without typing to find something in it.
 
 use super::*;
-use crate::{input::*, scene::Cursor, task::after, app::Side, a11y::announce};
+use crate::{input::*, scene::Cursor, task::after, app::Side};
 use std::time::Duration;
 
 /// What can be chosen: values with their names. Made from arrays and lists of pairs, or a closure or signal of them.
@@ -56,31 +56,32 @@ impl<T: PartialEq + Clone> Options<T> {
         self.shown.with(|s| s.get(row).copied())
     }
 
-    /// The list. `lit` is the row that Enter takes, for lists that do not have the focus themselves.
-    fn panel(self, lit: Option<Signal<usize>>, done: Rc<dyn Fn()>) -> El {
+    /// The list. `lit` is the row that Enter takes and where its element goes, for lists that do not have the focus themselves.
+    fn panel(self, lit: Option<(Signal<usize>, Signal<Option<El>>)>, done: Rc<dyn Fn()>) -> El {
         let t = theme();
         let (size, pad) = (t.size.row, t.size.popup_pad);
         let count = move || self.shown.with(|s| s.len());
         let rows = list(count, size, move |i| {
-            let el = row().align(Align::Center).role(Role::ListItem).cursor(Cursor::Arrow).focus_ring(false);
+            let el = row().align(Align::Center).role(Role::ListBoxOption).cursor(Cursor::Arrow).focus_ring(false);
             let now = control(el, |t, _| t.ink);
             let on = move || self.at(i).is_some() && self.at(i) == self.chosen();
-            let state = move || State { on: on(), focus: lit.map_or(now.get().state.focus, |l| l.get() == i), hover: false, ..now.get().state };
+            let state = move || State { on: on(), focus: lit.map_or(now.get().state.focus, |l| l.0.get() == i), hover: false, ..now.get().state };
             fit(el, |t| Room { pad: [t.size.field_pad - 2.0, 0.0, t.size.field_pad - 2.0, 0.0], gap: t.size.gap, ..Default::default() });
             wear(el, move |t| t.face(Part::Row, state()));
             // The pointer chooses when it moves, not when the list opens below it.
             el.on_event(move |e| {
                 if let Event::Move(_) = e {
                     match lit {
-                        Some(l) => l.set(i),
+                        Some(l) => l.0.set(i),
                         None if !now.peek().state.focus => _ = el.focus(),
                         None => {}
                     }
                 }
                 false
             });
-            if lit.is_some() {
+            if let Some((lit, at)) = lit {
                 el.keep_focus();
+                effect(move || if lit.get() == i { at.set(Some(el)) });
             }
             let done = done.clone();
             let words = inked(typed(text(move || self.name(self.at(i))).one_line(), |t| Words { weight: t.text.body.weight, ..t.text.control }), move |t| t.face(Part::Row, state()).ink);
@@ -96,7 +97,7 @@ impl<T: PartialEq + Clone> Options<T> {
                 done()
             }).children([bar, before, words.grow(), behind])
         });
-        let rows = rows.pad(pad, pad).h(move || (count() as f32 * size + 2.0 * pad).min(9.5 * size + pad)).role(Role::List).contain_scroll();
+        let rows = rows.pad(pad, pad).h(move || (count() as f32 * size + 2.0 * pad).min(9.5 * size + pad)).role(Role::ListBox).contain_scroll();
         let none = inked(typed(text(|| theme().names.nothing), |t| t.text.note), |t| t.dim).pad(t.size.field_pad + 3.0, 9.0).visible(move || count() == 0);
         wear(col().min_w(140.0).max_w(420.0), |t| t.face(Part::Popup, State::default())).children([rows.visible(move || count() > 0), none])
     }
@@ -161,8 +162,8 @@ fn quick() -> crate::motion::Motion {
 #[cfg_attr(feature = "dev", track_caller)]
 pub fn combobox<T: PartialEq + Clone + 'static, M>(value: Signal<T>, options: impl Prop<Choices<T>, M>) -> El {
     let o = Options::new(value, options);
-    let (typed, open, lit) = (signal(o.name(o.chosen())), signal(false), signal(0usize));
-    let el = field::text_field(typed).role(Role::ComboBox).expanded(open);
+    let (typed, open, lit, at) = (signal(o.name(o.chosen())), signal(false), signal(0usize), signal(None));
+    let el = field::text_field(typed).role(Role::ComboBox).expanded(open).active_item(move || at.get().filter(|_| open.get() && o.shown.with(|s| !s.is_empty())));
     let now = el.control("combobox").now;
     let reset = move || typed.set(o.name(o.chosen()));
     // Someone else chose something.
@@ -210,7 +211,6 @@ pub fn combobox<T: PartialEq + Clone + 'static, M>(value: Signal<T>, options: im
                 Key::Down | Key::Up => {
                     let n = o.shown.with(|s| s.len()).max(1);
                     lit.update(|l| *l = (*l + if k.key == Key::Down { 1 } else { n - 1 }) % n);
-                    announce(o.name(o.at(lit.peek())), Say::Now);
                 }
                 Key::Enter if open.peek() => take(),
                 Key::Escape if open.peek() => {
@@ -225,7 +225,7 @@ pub fn combobox<T: PartialEq + Clone + 'static, M>(value: Signal<T>, options: im
     });
     let chevron = chevron(1).click_through();
     el.trailing(chevron).popover(open, |p| place(p).no_focus().stays().motion(quick()), move || {
-        let panel = o.panel(Some(lit), Rc::new(take)).labelled_by(el);
+        let panel = o.panel(Some((lit, at)), Rc::new(take)).labelled_by(el);
         let rows = El(ui(|u| u.n(panel.0).children[0]));
         effect(move || {
             let i = lit.get();

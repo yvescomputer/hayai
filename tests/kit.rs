@@ -262,17 +262,23 @@ fn combobox_finds_while_typing() {
     app.settle();
     assert!(app.find("Nagano").is_none(), "{}", app.tree());
     // Those that begin with it come first.
-    let y = |s| app.get_role(Role::ListItem, s).bounds().y;
+    let y = |s| app.get_role(Role::ListBoxOption, s).bounds().y;
     assert!(y("Tokyo") < y("Toyama") && y("Toyama") < y("Kyoto"));
+    // The field keeps the focus and says which row the arrow keys are at.
+    let field = app.get_role(Role::ComboBox, "Town");
+    let at = |app: &TestApp| app.semantics(field).active_item;
+    assert!(at(&app).is_some() && at(&app) == app.find_role(Role::ListBoxOption, "Tokyo"));
     app.key(Key::Down);
+    assert_eq!((app.focused(), at(&app)), (Some(field), app.find_role(Role::ListBoxOption, "Toyama")));
     app.key(Key::Enter);
     app.settle();
-    assert_eq!(v.peek(), 4);
+    assert_eq!((v.peek(), at(&app)), (4, None));
     // What is typed and not found changes nothing.
     app.key_with(Key::Char('a'), ctrl());
     app.type_text("xyz");
     app.settle();
     app.get("Nothing found");
+    assert_eq!(at(&app), None);
     app.key(Key::Escape);
     app.settle();
     assert!(v.peek() == 4 && app.find("Nothing found").is_none());
@@ -380,7 +386,7 @@ fn part_of_the_app_has_its_own_look_also_what_is_built_later() {
     // Rows of a Mac list are 24 high, those of Hayai 32.
     app.click(app.get_role(Role::ComboBox, "Pick"));
     app.settle();
-    assert_eq!(app.get_role(Role::ListItem, "Two").bounds().h, 24.0);
+    assert_eq!(app.get_role(Role::ListBoxOption, "Two").bounds().h, 24.0);
 }
 
 #[test]

@@ -27,7 +27,10 @@ pub struct AppMenuItem {
     pub(crate) title: String,
     pub(crate) keys: String,
     pub(crate) disabled: bool,
-    pub(crate) checked: bool,
+    pub(crate) checked: Option<bool>,
+    /// One of several instead of on or off.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub(crate) radio: bool,
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub(crate) danger: bool,
     #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -45,7 +48,7 @@ impl AppMenu {
 
 impl AppMenuItem {
     fn make(title: String, what: What) -> AppMenuItem {
-        AppMenuItem { what, title, keys: String::new(), disabled: false, checked: false, danger: false, icon: String::new(), icon_color: None }
+        AppMenuItem { what, title, keys: String::new(), disabled: false, checked: None, radio: false, danger: false, icon: String::new(), icon_color: None }
     }
     /// A line that does something.
     pub fn new(title: impl Into<String>, on_click: impl Fn() + 'static) -> AppMenuItem {
@@ -92,9 +95,14 @@ impl AppMenuItem {
         self.icon_color = Some(c);
         self
     }
-    /// Shows a tick.
+    /// On or off: shows a tick when it is on.
     pub fn checked(mut self, c: bool) -> AppMenuItem {
-        self.checked = c;
+        (self.checked, self.radio) = (Some(c), false);
+        self
+    }
+    /// One of several that exclude each other: shows a tick at the one that is chosen.
+    pub fn chosen(mut self, c: bool) -> AppMenuItem {
+        (self.checked, self.radio) = (Some(c), true);
         self
     }
 }

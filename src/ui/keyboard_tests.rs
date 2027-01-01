@@ -369,8 +369,10 @@ fn problems_are_found() {
         col().size(20.0, 20.0).role(Role::Image),
         button("ok").role(Role::Checkbox),
         text("x").role(Role::Button),
+        col().role(Role::Region),
+        button("tick").role(Role::MenuItemCheckbox),
     ]));
-    assert_eq!(accessibility_problems(W).len(), 4, "{:?}", accessibility_problems(W));
+    assert_eq!(accessibility_problems(W).len(), 6, "{:?}", accessibility_problems(W));
 }
 
 /// Collects updates the way an adapter does.
@@ -448,6 +450,36 @@ fn updates_are_small_and_add_up() {
     key(Key::Tab);
     let active = log.borrow().last().unwrap().active.unwrap();
     assert_eq!(items.borrow().get(active.1).unwrap().name, "x");
+}
+
+#[test]
+fn a_field_says_which_row_the_arrow_keys_are_at() {
+    let (at, there) = (signal(None::<usize>), signal(true));
+    let rows = ["a", "b"].map(|n| text(n).role(Role::ListBoxOption));
+    let field = button("field").active_item(move || at.get().map(|i| rows[i]));
+    open(col().children([field, button("other"), col().role(Role::ListBox).visible(move || there.get()).children(rows)]));
+    let (items, log) = listen();
+    let lit = || (log.borrow().len(), log.borrow().last().unwrap().lit.map(|i| items.borrow().get(i).unwrap().name.clone()));
+    at.set(Some(0));
+    step();
+    assert_eq!(lit().1, None, "the field does not have the focus");
+    field.focus();
+    step();
+    assert_eq!(lit().1.as_deref(), Some("a"));
+    at.set(Some(1));
+    step();
+    let (n, now) = lit();
+    assert_eq!(now.as_deref(), Some("b"));
+    step();
+    assert_eq!(lit().0, n, "nothing new");
+    there.set(false);
+    step();
+    assert_eq!(lit().1, None, "it cannot be seen any more");
+    there.set(true);
+    step();
+    assert_eq!(lit().1.as_deref(), Some("b"));
+    key(Key::Tab);
+    assert_eq!(lit().1, None);
 }
 
 #[test]
@@ -603,7 +635,7 @@ fn any_order_of_changes_adds_up() {
     for _ in 0..crate::testing::rounds(400) {
         for _ in 0..1 + roll(3) {
             let i = roll(12);
-            match roll(9) {
+            match roll(10) {
                 0 => names[i].set(["", "same", "other"][roll(3)].into()),
                 1 => shown[i].update(|s| *s = !*s),
                 2 => rows.set((0..roll(6)).map(|_| roll(9)).collect()),
@@ -611,6 +643,7 @@ fn any_order_of_changes_adds_up() {
                 4 => _ = boxes[i].label(["", "label"][roll(2)]),
                 5 => _ = boxes[i].semantics(move |s| s.hidden = i % 2 == 0 && !s.hidden),
                 6 => many.set(roll(60)),
+                8 => _ = boxes[i].active_item((roll(2) == 0).then_some(boxes[roll(12)])),
                 7 => key([Key::Tab, Key::Down, Key::End, Key::Up][roll(4)]),
                 _ => _ = boxes[i].pad(roll(5) as f32, 0.0),
             }
