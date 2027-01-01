@@ -203,13 +203,14 @@ impl Work {
         self.quads.clear();
         self.layers.clear();
         self.steps.clear();
-        self.chains.extend(self.glasses.drain(..).map(|g| g.chain));
+        self.chains.extend(self.glasses.drain(..).map(|g| g.chain).filter(|c| !c.is_empty()));
         for g in self.groups.drain(..) {
-            self.chains.push(g.chain);
+            // Most groups have no blur. Theirs would hide the ones with memory, as they are taken from the end.
+            if !g.chain.is_empty() {
+                self.chains.push(g.chain);
+            }
             self.pixels.push(g.px);
         }
-        // Most groups have no blur. Theirs would hide the ones with memory, which is taken from the end.
-        self.chains.retain(|c| !c.is_empty());
         self.layers.extend(&f.layers);
         let screen = [0, 0, size[0], size[1]];
         let mut phase = 0;
