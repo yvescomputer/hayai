@@ -14,6 +14,8 @@ thread_local! {
     pub static AGAIN: Cell<bool> = const { Cell::new(false) };
     /// Milliseconds the last picture took, and of all threads together.
     static TOOK: Cell<(f64, f64)> = const { Cell::new((0.0, 0.0)) };
+    /// How many blurs have their memory kept for the next picture.
+    pub static SPARE: Cell<usize> = const { Cell::new(0) };
 }
 
 pub struct Started(Instant, f64);
@@ -121,6 +123,25 @@ fn blurs_are_kept_only_while_nothing_behind_them_changes() {
     x.set(0.0);
     app.settle();
     same_drawn_again(&mut app, "back again");
+}
+
+/// A faded group has no blur, and once left an empty one behind for each picture. The next glass took that and got new memory.
+#[test]
+fn memory_of_blurs_does_not_pile_up() {
+    let x = signal(0.0f32);
+    let mut app = TestApp::new(400.0, 300.0, move || {
+        col().bg(rgb(0x101218)).children([
+            col().size(80.0, 80.0).bg(rgb(0xE9546B)).offset(move || (x.get(), 0.0)),
+            col().size(80.0, 80.0).fade_edges(20.0, 0.0, 0.0, 0.0).child(text("Ag")),
+            row().pin(Some(20.0), Some(20.0), None, None).size(300.0, 160.0).material(Material { blur: 14.0, tint: rgb(0x1B1D23).a(0.4), saturation: 1.5, refraction: 14.0, rim: 0.16 }),
+        ])
+    });
+    for step in 0..30 {
+        x.set(step as f32);
+        app.settle();
+        app.picture();
+    }
+    assert!(SPARE.get() <= 2, "{} are kept", SPARE.get());
 }
 
 #[test]

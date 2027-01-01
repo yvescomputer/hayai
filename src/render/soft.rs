@@ -203,9 +203,12 @@ impl Work {
         self.quads.clear();
         self.layers.clear();
         self.steps.clear();
-        self.chains.extend(self.glasses.drain(..).map(|g| g.chain));
+        self.chains.extend(self.glasses.drain(..).map(|g| g.chain).filter(|c| !c.is_empty()));
         for g in self.groups.drain(..) {
-            self.chains.push(g.chain);
+            // Most groups have no blur. Theirs would hide the ones with memory, as they are taken from the end.
+            if !g.chain.is_empty() {
+                self.chains.push(g.chain);
+            }
             self.pixels.push(g.px);
         }
         self.layers.extend(&f.layers);
@@ -819,7 +822,10 @@ impl Renderer for Soft {
             self.work.draw(&self.pool, &self.atlas, &self.textures, t.size, to);
             hashes.clone_from(&self.work.hashes);
             #[cfg(test)]
-            started.done();
+            {
+                started.done();
+                tests::SPARE.set(self.work.chains.len());
+            }
         }
         let px = px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, (p >> 24) as u8]).collect();
         Some((w as u32, h as u32, px))
