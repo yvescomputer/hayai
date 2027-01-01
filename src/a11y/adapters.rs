@@ -22,6 +22,7 @@ struct Shared {
     items: Items,
     windows: FxHashMap<WindowId, u32>,
     active: Option<(u32, u32)>,
+    lit: Option<u32>,
     changed: FxHashSet<u32>,
     /// The latest messages, the window that shows them, and whether that window has them already.
     said: Vec<(u64, String, Say)>,
@@ -65,8 +66,13 @@ fn ask() {
 }
 
 impl Shared {
-    fn apply(&mut self, u: Update) {
+    fn apply(&mut self, mut u: Update) {
+        let same = u.lit == self.lit && !u.items.iter().any(|i| Some(i.id) == u.lit && self.items.get(i.id).is_none_or(|o| o.name != i.name));
         self.items.apply(&u);
+        // A list in a window of its own is in another tree, where the field cannot point at its rows.
+        if let (false, Some(a), Some(l)) = (same, u.active, u.lit.and_then(|l| self.items.get(l))) && self.items.get(a.0).is_some_and(|w| w.window != l.window) {
+            u.say.push((l.name.clone(), Say::Now));
+        }
         for g in &u.gone {
             self.changed.remove(g);
             self.windows.retain(|_, w| w != g);
@@ -77,7 +83,11 @@ impl Shared {
                 self.windows.insert(i.window, i.id);
             }
         }
-        self.active = u.active;
+        if (self.active, self.lit) != (u.active, u.lit) && (self.lit.is_some() || u.lit.is_some()) {
+            // The row the arrow keys are at is told by what has the focus.
+            self.changed.extend([self.active, u.active].into_iter().flatten().map(|a| a.1));
+        }
+        (self.active, self.lit) = (u.active, u.lit);
         if !u.say.is_empty() {
             let shown = u.active.map(|a| a.0).or(self.windows.values().next().copied()).unwrap_or(0);
             let next = self.said.last().map_or(SAID, |s| s.0 + 1);
@@ -130,6 +140,10 @@ impl Shared {
             }
         }
         let focus = self.active.filter(|a| a.0 == root).and_then(|a| items.get(a.1)).filter(|i| i.window == win && items.linked(i));
+        if let (Some(f), Some(l)) = (focus, self.lit.and_then(|l| items.get(l))) && let Some(n) = nodes.iter_mut().find(|n| n.0 == Id(f.id as u64))
+            && l.window == win && items.linked(l) {
+            n.1.set_active_descendant(Id(l.id as u64));
+        }
         let mut tree = accesskit::Tree::new(Id(root as u64));
         tree.toolkit_name = Some("Hayai".into());
         Some(TreeUpdate { nodes, tree: Some(tree), tree_id: TreeId::ROOT, focus: Id(focus.map_or(root, |i| i.id) as u64) })
@@ -236,6 +250,8 @@ fn role(items: &Items, i: &Item) -> R {
         Role::List => R::List,
         Role::ListItem if s.selected.is_some() => R::ListBoxOption,
         Role::ListItem => R::ListItem,
+        Role::ListBox => R::ListBox,
+        Role::ListBoxOption => R::ListBoxOption,
         Role::Tree => R::Tree,
         Role::TreeItem => R::TreeItem,
         Role::Tab => R::Tab,
@@ -245,7 +261,10 @@ fn role(items: &Items, i: &Item) -> R {
         Role::MenuBar => R::MenuBar,
         Role::Menu => R::Menu,
         Role::MenuItem => R::MenuItem,
+        Role::MenuItemCheckbox => R::MenuItemCheckBox,
+        Role::MenuItemRadio => R::MenuItemRadio,
         Role::Dialog => R::Dialog,
+        Role::AlertDialog => R::AlertDialog,
         Role::Alert => R::Alert,
         Role::Status => R::Status,
         Role::Tooltip => R::Tooltip,
@@ -256,6 +275,7 @@ fn role(items: &Items, i: &Item) -> R {
         Role::ColumnHeader => R::ColumnHeader,
         Role::Separator => R::Splitter,
         Role::ScrollArea => R::ScrollView,
+        Role::Region => R::Region,
         Role::Window => R::Window,
     }
 }
@@ -580,7 +600,7 @@ mod tests {
         }
         // One row goes, another comes, and something is said twice.
         list.children = vec![4];
-        s.apply(Update { items: vec![list, item(4, Some(2), &[], Role::ListItem, "two")], gone: vec![3], active: Some((1, 4)), say: vec![("saved".into(), Say::Polite)] });
+        s.apply(Update { items: vec![list, item(4, Some(2), &[], Role::ListItem, "two")], gone: vec![3], active: Some((1, 4)), say: vec![("saved".into(), Say::Polite)], ..Default::default() });
         let u = s.update(WindowId(0), 2.0, false).unwrap();
         assert_eq!(u.nodes.len(), 4, "window for the message, list, row, message");
         t.update_and_process_changes(u, &mut Quiet);
@@ -594,6 +614,46 @@ mod tests {
         s.apply(Update { items: vec![item(9, Some(3), &[], Role::Label, "lost")], active: Some((1, 9)), ..Default::default() });
         let u = s.update(WindowId(0), 2.0, false).unwrap();
         assert!(u.nodes.is_empty() && u.focus == Id(1));
+    }
+
+    #[test]
+    fn the_row_the_arrows_are_at_counts_as_focused() {
+        let mut s = Shared::default();
+        let at = |lit| Update { active: Some((1, 2)), lit, ..Default::default() };
+        let items = vec![
+            item(1, None, &[2, 3], Role::Window, "win"), item(2, Some(1), &[], Role::ComboBox, "field"), item(3, Some(1), &[4, 5], Role::ListBox, "rows"),
+            item(4, Some(3), &[], Role::ListBoxOption, "one"), item(5, Some(3), &[], Role::ListBoxOption, "two"),
+        ];
+        s.apply(Update { items, ..at(Some(4)) });
+        let mut t = Tree::new(s.update(WindowId(0), 1.0, true).unwrap(), true);
+        assert_eq!(t.state().focus().unwrap().label().unwrap(), "one");
+        for (lit, name) in [(Some(5), "two"), (None, "field"), (Some(4), "one"), (Some(9), "field")] {
+            s.apply(at(lit));
+            let u = s.update(WindowId(0), 1.0, false).unwrap();
+            assert_eq!((u.nodes.len(), u.focus), (1, Id(2)), "only the field is sent again");
+            t.update_and_process_changes(u, &mut Quiet);
+            assert_eq!(t.state().focus().unwrap().label().unwrap(), name);
+        }
+    }
+
+    #[test]
+    fn a_row_in_another_window_is_read_out() {
+        let mut s = Shared::default();
+        let (mut list, mut row) = (item(3, None, &[4], Role::Window, "popup"), item(4, Some(3), &[], Role::ListBoxOption, "one"));
+        (list.window, row.window) = (WindowId(1), WindowId(1));
+        let at = |items: Vec<Item>, lit| Update { items, active: Some((1, 2)), lit, ..Default::default() };
+        s.apply(at(vec![item(1, None, &[2], Role::Window, "win"), item(2, Some(1), &[], Role::ComboBox, "field")], None));
+        let mut t = Tree::new(s.update(WindowId(0), 1.0, true).unwrap(), true);
+        // It opens, and then typing puts something else into the same row.
+        for (name, items) in [("one", vec![list, row.clone()]), ("two", vec![Item { name: "two".into(), ..row }])] {
+            s.apply(at(items, Some(4)));
+            t.update_and_process_changes(s.update(WindowId(0), 1.0, false).unwrap(), &mut Quiet);
+            assert_eq!(t.state().focus().unwrap().label().unwrap(), "field");
+            assert_eq!(find(t.state().root(), name).unwrap().live(), Live::Assertive);
+            let said = s.said[0].0;
+            s.apply(at(vec![], Some(4)));
+            assert_eq!((s.said.len(), s.said[0].0), (1, said), "once only");
+        }
     }
 
     #[test]

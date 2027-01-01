@@ -201,6 +201,8 @@ announce("Saved", Say::Polite);
   reported as a problem; `.semantics(|s| s.hidden = true)` leaves decoration out.
 * **States**: `.checked .selected .expanded .disabled .number .value .describe`, the rest through `.semantics(|s| ..)`
   (`level`, `place`, `busy`, `invalid`, `required`, `modal`, ...). A widget fills in the same `Semantics` in `Widget::semantics`.
+* **Lists to choose from** are a `ListBox` of `ListBoxOption`s. A field that keeps the focus while the arrow keys move through one says at which
+  row they are with `.active_item(..)`; screen readers follow that, so it need not be announced.
 * **Reading out**: `.live(Say::Polite)` for text that changes, `Role::Status` and `Role::Alert` do it by themselves.
 * **Requests** arrive as `Event::Assist` or in `.on_assist(..)`. Clicking, focus, scrolling into view and expanding work without it. Sliders
   that take the arrow keys can be stepped; to be set to a number they have to handle `SetNumber`.

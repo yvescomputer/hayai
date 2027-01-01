@@ -131,7 +131,7 @@ move with them use `list_of`; [the guide](GUIDE.md#4-what-is-there-and-what-is-n
 | `sheet(Side::Right, "Filter")` | the same from an edge of the window |
 | `toast("Moved").action("Undo", undo).show()` | a message in the corner. They pile up, and wait while the pointer is there |
 | `button(..).popup(open, Side::Below, \|\| ..)` | something next to what it belongs to |
-| `el.context_menu(\|\| vec![item("Copy", copy).keys("ctrl+c"), separator(), ..])` | menus, also `el.menu(..)` |
+| `el.context_menu(\|\| vec![item("Copy", copy).keys("ctrl+c"), separator(), ..])` | menus, also `el.menu(..)`. `.checked(..)` is for what is on or off, `.chosen(..)` for one of several |
 | `el.tooltip("..")`, `tour([stop(el, "Start here", "..")], done)` | help |
 
 ## Progress

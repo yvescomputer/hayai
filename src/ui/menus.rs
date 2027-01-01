@@ -129,7 +129,7 @@ fn show(place: OverlayPlace, items: Vec<AppMenuItem>, tree: Rc<Tree>) -> Overlay
 
 fn panel(p: Rc<Panel>, items: Vec<AppMenuItem>) -> El {
     let l = p.tree.look;
-    let marks = (items.iter().any(|i| i.checked), items.iter().any(|i| !i.icon.is_empty()), items.iter().any(|i| matches!(i.what, What::Sub(_))));
+    let marks = (items.iter().any(|i| i.checked == Some(true)), items.iter().any(|i| !i.icon.is_empty()), items.iter().any(|i| matches!(i.what, What::Sub(_))));
     let list = col().pad(l.pad, l.pad).min_w(NARROWEST).max_w(WIDEST).radius(l.radius).smooth(0.6).material(l.material).shadow(l.shadow, 12.0, 36.0).role(Role::Menu).scroll().rubber(false);
     if l.native {
         list.native();
@@ -222,8 +222,15 @@ fn entry(p: &Rc<Panel>, i: AppMenuItem, (marks, icons, has_sub): (bool, bool, bo
         };
     }
     let (danger, disabled) = (i.danger, i.disabled);
-    let row = row().h(l.row).align(Align::Center).gap(8.0).pad(l.item_pad, 0.0).radius(l.item_radius).smooth(0.6).role(Role::MenuItem).label(i.title.clone()).disabled(disabled)
-        .focus_ring(false).cursor(Cursor::Arrow);
+    let row = row().h(l.row).align(Align::Center).gap(8.0).pad(l.item_pad, 0.0).radius(l.item_radius).smooth(0.6).label(i.title.clone()).disabled(disabled)
+        .focus_ring(false).cursor(Cursor::Arrow).semantics(|s| {
+            s.checked = i.checked;
+            s.role = match i.checked {
+                None => Role::MenuItem,
+                Some(_) if i.radio => Role::MenuItemRadio,
+                Some(_) => Role::MenuItemCheckbox,
+            }
+        });
     let ink_of = move |lit: bool| match () {
         _ if disabled => l.dim.a(0.6),
         _ if danger => l.danger,
@@ -235,7 +242,7 @@ fn entry(p: &Rc<Panel>, i: AppMenuItem, (marks, icons, has_sub): (bool, bool, bo
     let mut parts = Vec::with_capacity(2 + marks as usize + icons as usize + (!i.keys.is_empty()) as usize * 2 + matches!(i.what, What::Sub(_)) as usize);
     let mut mark_el = None;
     if marks {
-        if i.checked {
+        if i.checked == Some(true) {
             let m = text("\u{2713}").w(12.0).font(l.font, 620.0).color(base_ink);
             mark_el = Some(m);
             parts.push(m);
@@ -426,6 +433,7 @@ pub(crate) fn again(i: &AppMenuItem) -> AppMenuItem {
         keys: i.keys.clone(),
         disabled: i.disabled,
         checked: i.checked,
+        radio: i.radio,
         danger: i.danger,
         icon: i.icon.clone(),
         icon_color: i.icon_color,

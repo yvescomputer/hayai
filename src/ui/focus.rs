@@ -312,7 +312,7 @@ impl Ui {
         let e = self.n(id).ext.as_ref()?;
         e.keys.group.or(match e.semantics.role {
             Role::Toolbar | Role::TabList | Role::MenuBar => Some(Arrows::Row),
-            Role::Menu | Role::Tree => Some(Arrows::Column),
+            Role::Menu | Role::Tree | Role::ListBox => Some(Arrows::Column),
             Role::RadioGroup => Some(Arrows::Any),
             _ => e.list.map(|_| Arrows::Column),
         })
@@ -573,6 +573,8 @@ impl Ui {
         let row = self.row_around(now)?;
         let (at, count) = self.row_of(row)?;
         let (at, count) = (at as usize - 1, count as usize);
+        // The group may also be something inside of a row.
+        self.row_node(group, at).filter(|r| *r == row)?;
         let page = ((self.n(group).rect.h - self.n(group).st.pad[1] - self.n(group).st.pad[3]) / self.n(row).rect.h.max(1.0)).max(1.0) as usize;
         let to = match key {
             Key::Up => at.saturating_sub(1),
