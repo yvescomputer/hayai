@@ -117,8 +117,9 @@ fn panel(all: Vec<Command>, more: More, run: Rc<dyn Fn(Command)>) -> El {
     let rows = list(count, height, move |i| {
         let el = row().align(Align::Center).role(Role::ListBoxOption).cursor(Cursor::Arrow).keep_focus();
         fit(el, |t| Room { pad: [t.size.field_pad, 0.0, t.size.field_pad, 0.0], gap: t.size.gap, ..Default::default() });
-        effect(move || if lit.get() == i { at.set(Some(el)) });
-        let face = move |t: &Tokens| t.face(Part::Row, State { focus: lit.get() == i, ..Default::default() });
+        let here = memo(move || lit.get() == i);
+        select::points_at(at, here, el);
+        let face = move |t: &Tokens| t.face(Part::Row, State { focus: here.get(), ..Default::default() });
         wear(el, face);
         el.on_event(move |e| {
             if let Event::Move(_) = e {
@@ -140,7 +141,7 @@ fn panel(all: Vec<Command>, more: More, run: Rc<dyn Fn(Command)>) -> El {
         });
         let words = inked(typed(words.one_line(), |t| Words { weight: t.text.body.weight, ..t.text.control }), move |t| face(t).ink);
         let keys = inked(typed(text(move || hit.get().map_or(String::new(), |h| h.0.keys)).one_line(), |t| t.text.note), move |t| if face(t).ink == t.ink { t.dim } else { face(t).ink.a(0.75) });
-        el.selected(move || lit.get() == i).on_click(move || {
+        el.selected(here).on_click(move || {
             lit.set(i);
             go();
         }).children([words.grow(), keys])

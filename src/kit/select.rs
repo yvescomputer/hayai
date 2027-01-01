@@ -65,7 +65,8 @@ impl<T: PartialEq + Clone> Options<T> {
             let el = row().align(Align::Center).role(Role::ListBoxOption).cursor(Cursor::Arrow).focus_ring(false);
             let now = control(el, |t, _| t.ink);
             let on = move || self.at(i).is_some() && self.at(i) == self.chosen();
-            let state = move || State { on: on(), focus: lit.map_or(now.get().state.focus, |l| l.0.get() == i), hover: false, ..now.get().state };
+            let here = lit.map(|(lit, _)| memo(move || lit.get() == i));
+            let state = move || State { on: on(), focus: here.map_or_else(|| now.get().state.focus, |h| h.get()), hover: false, ..now.get().state };
             fit(el, |t| Room { pad: [t.size.field_pad - 2.0, 0.0, t.size.field_pad - 2.0, 0.0], gap: t.size.gap, ..Default::default() });
             wear(el, move |t| t.face(Part::Row, state()));
             // The pointer chooses when it moves, not when the list opens below it.
@@ -79,9 +80,9 @@ impl<T: PartialEq + Clone> Options<T> {
                 }
                 false
             });
-            if let Some((lit, at)) = lit {
+            if let (Some(here), Some((_, at))) = (here, lit) {
                 el.keep_focus();
-                effect(move || if lit.get() == i { at.set(Some(el)) });
+                points_at(at, here, el);
             }
             let done = done.clone();
             let words = inked(typed(text(move || self.name(self.at(i))).one_line(), |t| Words { weight: t.text.body.weight, ..t.text.control }), move |t| t.face(Part::Row, state()).ink);
@@ -101,6 +102,14 @@ impl<T: PartialEq + Clone> Options<T> {
         let none = inked(typed(text(|| theme().names.nothing), |t| t.text.note), |t| t.dim).pad(t.size.field_pad + 3.0, 9.0).visible(move || count() == 0);
         wear(col().min_w(140.0).max_w(420.0), |t| t.face(Part::Popup, State::default())).children([rows.visible(move || count() > 0), none])
     }
+}
+
+/// Keeps in `at` the row that is lit, as long as it is there.
+pub(super) fn points_at(at: Signal<Option<El>>, here: Signal<bool>, row: El) {
+    effect(move || if here.get() {
+        at.set(Some(row));
+        crate::reactive::on_cleanup(move || if at.alive() && at.peek() == Some(row) { at.set(None) });
+    });
 }
 
 fn place(p: OverlayPlace) -> OverlayPlace {

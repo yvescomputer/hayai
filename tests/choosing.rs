@@ -264,10 +264,10 @@ fn the_palette_finds_and_runs_commands() {
     app.keys("ctrl+k");
     app.advance_ms(400);
     let at = |app: &TestApp| app.semantics(app.focused().unwrap()).active_item;
-    assert_eq!(at(&app), app.find_role(Role::ListBoxOption, "Open file"));
+    assert_eq!(at(&app), Some(app.get_role(Role::ListBoxOption, "Open file")));
     app.key(Key::Down);
     app.key(Key::Down);
-    assert_eq!(at(&app), app.find_role(Role::ListBoxOption, "Close all"));
+    assert_eq!(at(&app), Some(app.get_role(Role::ListBoxOption, "Close all")));
     app.key(Key::Enter);
     assert_eq!(done.peek(), "close");
     app.advance_ms(400);

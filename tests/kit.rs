@@ -267,9 +267,9 @@ fn combobox_finds_while_typing() {
     // The field keeps the focus and says which row the arrow keys are at.
     let field = app.get_role(Role::ComboBox, "Town");
     let at = |app: &TestApp| app.semantics(field).active_item;
-    assert!(at(&app).is_some() && at(&app) == app.find_role(Role::ListBoxOption, "Tokyo"));
+    assert_eq!(at(&app), Some(app.get_role(Role::ListBoxOption, "Tokyo")));
     app.key(Key::Down);
-    assert_eq!((app.focused(), at(&app)), (Some(field), app.find_role(Role::ListBoxOption, "Toyama")));
+    assert_eq!((app.focused(), at(&app)), (Some(field), Some(app.get_role(Role::ListBoxOption, "Toyama"))));
     app.key(Key::Enter);
     app.settle();
     assert_eq!((v.peek(), at(&app)), (4, None));
@@ -283,6 +283,24 @@ fn combobox_finds_while_typing() {
     app.settle();
     assert!(v.peek() == 4 && app.find("Nothing found").is_none());
     assert_eq!(app.semantics(app.get_role(Role::ComboBox, "Town")).text.unwrap().text, "Toyama");
+}
+
+#[test]
+fn a_combobox_forgets_a_row_that_is_scrolled_away() {
+    let v = signal(0usize);
+    let mut app = show(|| vec![combobox(v, (0..500).map(|i| (i, format!("No {i}"))).collect::<Vec<_>>()).label("Number").w(200.0)]);
+    let field = app.get_role(Role::ComboBox, "Number");
+    app.click(field);
+    app.settle();
+    let first = app.get_role(Role::ListBoxOption, "No 0");
+    app.key(Key::Down);
+    app.key(Key::Up);
+    assert_eq!(app.semantics(field).active_item, Some(first));
+    app.hover(first);
+    app.wheel(0.0, 9000.0);
+    app.settle();
+    let now = app.semantics(field).active_item;
+    assert!(app.find_role(Role::ListBoxOption, "No 0").is_none() && now.is_none_or(|e| app.elements().iter().any(|f| f.el == e)), "{now:?}");
 }
 
 #[test]

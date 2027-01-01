@@ -483,6 +483,14 @@ fn a_field_says_which_row_the_arrow_keys_are_at() {
 }
 
 #[test]
+fn arrow_keys_stay_in_a_list_box_inside_a_row() {
+    open(list(3usize, 60.0, |i| col().role(Role::ListBox).children(["a", "b"].map(|n| button(&format!("{n}{i}")).role(Role::ListBoxOption)))).h(200.0));
+    find("a1").el.focus();
+    key(Key::Down);
+    assert_eq!(focus(), Some(find("b1").el));
+}
+
+#[test]
 fn live_regions_and_messages_are_read_out() {
     let (msg, warn) = (signal(String::new()), signal(false));
     open(col().children([
@@ -622,6 +630,7 @@ fn any_order_of_changes_adds_up() {
     let (t, s) = (names.clone(), shown.clone());
     let boxes: Vec<El> = (0..12).map(|_| col()).collect();
     let inside = boxes.clone();
+    boxes[..3].iter().for_each(|b| _ = b.focusable());
     let list = list(move || many.get(), 20.0, |i| button(&format!("row {i}"))).h(60.0);
     open(col().children([
         col().children((0..12).map(|i| {
@@ -631,11 +640,11 @@ fn any_order_of_changes_adds_up() {
         col().role(Role::List).dynamic(move || rows.get().iter().map(|r| row().role(Role::ListItem).children([text(format!("{r}")), button(&format!("b{r}"))])).collect()),
         list,
     ]));
-    let (items, _) = listen();
+    let (items, log) = listen();
     for _ in 0..crate::testing::rounds(400) {
         for _ in 0..1 + roll(3) {
             let i = roll(12);
-            match roll(10) {
+            match roll(11) {
                 0 => names[i].set(["", "same", "other"][roll(3)].into()),
                 1 => shown[i].update(|s| *s = !*s),
                 2 => rows.set((0..roll(6)).map(|_| roll(9)).collect()),
@@ -643,13 +652,17 @@ fn any_order_of_changes_adds_up() {
                 4 => _ = boxes[i].label(["", "label"][roll(2)]),
                 5 => _ = boxes[i].semantics(move |s| s.hidden = i % 2 == 0 && !s.hidden),
                 6 => many.set(roll(60)),
-                8 => _ = boxes[i].active_item((roll(2) == 0).then_some(boxes[roll(12)])),
+                9 => _ = boxes[i % 3].focus(),
+                8 => _ = boxes[i % 3].active_item((roll(2) == 0).then_some(boxes[roll(12)])),
                 7 => key([Key::Tab, Key::Down, Key::End, Key::Up][roll(4)]),
                 _ => _ = boxes[i].pad(roll(5) as f32, 0.0),
             }
         }
         step();
         same_as_fresh(&items.borrow());
+        let of = |e: El| items.borrow().0.values().find(|i| i.el == e).cloned();
+        let lit = focus().and_then(of).and_then(|i| i.is.active_item).and_then(of).map(|i| i.id);
+        assert_eq!(log.borrow().last().unwrap().lit, lit);
     }
 }
 
