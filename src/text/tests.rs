@@ -530,8 +530,8 @@ fn texts_that_grow_or_change_are_made_as_if_new() {
     assert!(kept > 1000, "only {kept} went on from an earlier one");
 }
 
-/// A font of blank glyphs, each twice as wide as the text is high. `pictures`: they count as colour pictures.
-fn made_font(family: &str, chars: &str, bold: bool, pictures: bool) -> Vec<u8> {
+/// A font of blank glyphs, each twice as wide as the text is high. `pictures`: those of them that are colour pictures.
+fn made_font(family: &str, chars: &str, bold: bool, pictures: &str) -> Vec<u8> {
     let be = |v: &[u16]| v.iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<u8>>();
     let mut chars: Vec<char> = chars.chars().collect();
     chars.sort();
@@ -548,8 +548,10 @@ fn made_font(family: &str, chars: &str, bold: bool, pictures: bool) -> Vec<u8> {
         (b"maxp", be(&[1, 0, n + 1]).into_iter().chain([0; 26]).collect()),
         (b"name", be(&[0, 1, 18, 3, 1, 0x409, 1, 2 * family.len() as u16, 0]).into_iter().chain(family.encode_utf16().flat_map(u16::to_be_bytes)).collect()),
     ];
-    if pictures {
-        tables.insert(0, (b"COLR", be(&[0, 1, 0, 14, 0, 20, 1, 1, 0, 1, 1, 0])));
+    if !pictures.is_empty() {
+        let base: Vec<u16> = chars.iter().zip(1..).filter(|(c, _)| pictures.contains(**c)).flat_map(|(_, g)| [g, 0, 1]).collect();
+        let n = base.len() as u16 / 3;
+        tables.insert(0, (b"COLR", be(&[&[0, n, 0, 14, 0, 14 + 6 * n, 1], &base[..], &[1, 0]].concat())));
         tables.insert(1, (b"CPAL", be(&[0, 1, 1, 1, 0, 14, 0, 0xFF, 0xFFFF])));
     }
     let mut file = be(&[1, 0, tables.len() as u16, 0, 0, 0]);
@@ -570,7 +572,7 @@ fn made_font(family: &str, chars: &str, bold: bool, pictures: bool) -> Vec<u8> {
 fn what_a_font_lacks_comes_from_the_apps_own() {
     use crate::{Align, testing::TestApp, ui::{row, text}};
     let w = |t: &mut TestApp, name| { let e = t.get(name); t.on_screen(e).w };
-    let signs = load_font(made_font("Signs of the app", "\u{F00A0}", false, false)).unwrap();
+    let signs = load_font(made_font("Signs of the app", "\u{F00A0}", false, "")).unwrap();
     let (mut early, st) = sys();
     early.paragraph("\u{F00A0}", &st, 1.0, f32::INFINITY);
     early.settle_fonts();
@@ -590,12 +592,13 @@ fn what_a_font_lacks_comes_from_the_apps_own() {
 #[test]
 fn the_apps_fallbacks_are_asked_in_order_and_before_the_systems() {
     let (mut t, st) = sys();
-    let load = |name, chars, bold, pictures| load_font(made_font(name, chars, bold, pictures)).unwrap();
-    let plain = load("Plain signs", "a\u{26A1}\u{2764}\u{F00A1}\u{4E00}", false, false);
-    load("Plain signs", "a\u{26A1}\u{2764}\u{F00A1}\u{4E00}", true, false);
-    let color = load("Colour signs", "\u{26A1}\u{2764}\u{F00A1}\u{F00A2}", false, true);
-    let other = load("Other signs", "\u{26A1}", false, true);
-    t.fonts.listed = Some([font("Missing signs of the app"), color, plain].to_vec().leak());
+    let load = |name, chars, bold, pictures: &str| load_font(made_font(name, chars, bold, pictures)).unwrap();
+    let plain = load("Plain signs", "a\u{26A1}\u{26C4}\u{F00A1}\u{4E00}", false, "");
+    load("Plain signs", "a\u{26A1}\u{26C4}\u{F00A1}\u{4E00}", true, "");
+    let color = load("Colour signs", "\u{26A1}\u{26C4}\u{F00A1}\u{F00A2}", false, "\u{26A1}\u{26C4}\u{F00A1}");
+    let other = load("Other signs", "\u{26A1}", false, "\u{26A1}");
+    let mixed = load("Mixed signs", "\u{26A1}\u{F00A3}", false, "\u{F00A3}");
+    t.fonts.listed = Some([font("Missing signs of the app"), mixed, color, plain].to_vec().leak());
     let mut face = |s: &str, st: &TextStyle| {
         t.paragraph(s, st, 1.0, f32::INFINITY);
         t.settle_fonts();
@@ -608,18 +611,24 @@ fn the_apps_fallbacks_are_asked_in_order_and_before_the_systems() {
     assert_eq!(face("a", &st).0, "Inter Variable", "only for what is missing");
     assert_eq!((face("\u{F00A1}", &st).0, face("\u{F00A2}", &st).0), (b.clone(), b.clone()));
     // Emoji are pictures, their text forms are not.
-    assert_eq!((face("\u{26A1}", &st).0, face("\u{2764}\u{FE0F}", &st).0), (b.clone(), b));
-    assert_eq!((face("\u{26A1}\u{FE0E}", &st), face("\u{26A1}\u{FE0E}", &bold)), ((a.clone(), 400.0), (a.clone(), 700.0)));
+    assert_eq!((face("\u{26A1}", &st).0, face("\u{26C4}\u{FE0F}", &st).0), (b.clone(), b));
+    assert_eq!(face("\u{26A1}\u{FE0E}", &st).0, "Mixed signs", "this one has no colours");
+    assert_eq!((face("\u{26C4}\u{FE0E}", &st), face("\u{26C4}\u{FE0E}", &bold)), ((a.clone(), 400.0), (a.clone(), 700.0)));
     assert_eq!(face("a", &TextStyle { font: color, ..st }).0, a, "before Inter");
     assert_eq!(face("\u{26A1}", &TextStyle { font: other, ..st }).0, "Other signs", "the text's own font comes first");
     assert_eq!(face("\u{4E00}", &TextStyle { lang: "ja".into(), ..st }).0, a);
 }
 
 #[test]
-fn without_any_colour_font_emoji_are_plain_signs() {
+fn emoji_no_colour_font_has_are_plain_signs() {
     let (mut t, st) = sys();
-    let plain = load_font(made_font("Plain emoji", "\u{1F600}", false, false)).unwrap();
+    let plain = load_font(made_font("Plain emoji", "\u{1F600}", false, "")).unwrap();
     t.fonts.listed = Some([plain].to_vec().leak());
-    t.fonts.emoji = Some(fonts::Found::Nothing);
-    assert_eq!(t.paragraph("\u{1F600}", &st, 1.0, f32::INFINITY).width, 2.0 * st.size);
+    // There is none, or one that lacks it.
+    for emoji in [fonts::Found::Nothing, fonts::Found::Face(0)] {
+        t.fonts.emoji = Some(emoji);
+        t.words.cache = Default::default();
+        t.shaped = Default::default();
+        assert_eq!(t.paragraph("\u{1F600}", &st, 1.0, f32::INFINITY).width, 2.0 * st.size);
+    }
 }

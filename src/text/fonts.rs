@@ -269,6 +269,15 @@ impl FaceData {
     fn has(&self, grapheme: &str) -> bool {
         grapheme.chars().all(|c| self.covers(c) || ignorable(c))
     }
+    /// Whether it shows a grapheme as a colour picture. What several characters make together only shaping knows, so for those any picture counts.
+    fn paints(&self, grapheme: &str) -> bool {
+        let (pictures, strikes) = (self.font.color_glyphs(), self.font.bitmap_strikes());
+        let mut shown = grapheme.chars().filter(|c| !ignorable(*c));
+        match (shown.next().and_then(|c| self.font.charmap().map_unicode(c)), shown.next()) {
+            (Some(g), None) => pictures.get(g).is_some() || strikes.select_bitmap(g, None).is_some(),
+            _ => !pictures.is_empty() || !strikes.is_empty(),
+        }
+    }
     /// How badly it fits: lower is better.
     pub fn distance(&self, weight: f32, italic: bool) -> f32 {
         let w = self.weights.map_or(self.weight, |(a, b)| weight.clamp(a, b));
@@ -518,7 +527,7 @@ impl Fonts {
         (self.inst(face, k), waiting)
     }
 
-    /// The first of the app's fallbacks that has a grapheme, as `for_text` says it. `fits`: whether a font with, or without, colour pictures will do.
+    /// The first of the app's fallbacks that has a grapheme, as `for_text` says it. `fits`: whether it will do as a colour picture, or as a plain sign.
     fn listed(&mut self, g: &str, k: &FontKey, fits: impl Fn(bool) -> bool) -> Option<(Option<u32>, bool)> {
         let list = *self.listed.get_or_insert_with(|| registry().fallback);
         for &font in list {
@@ -527,11 +536,9 @@ impl Fonts {
                 return Some((None, true));
             }
             // Inter also stands in for what was not found.
-            if (face != 0 || font == Font::UI) && self.faces[face as usize].has(g) {
-                let i = self.inst(face, k);
-                if fits(self.insts[i as usize].pictures) {
-                    return Some((Some(i), false));
-                }
+            let d = &self.faces[face as usize];
+            if (face != 0 || font == Font::UI) && d.has(g) && fits(d.paints(g)) {
+                return Some((Some(self.inst(face, k)), false));
             }
         }
         None
@@ -545,16 +552,17 @@ impl Fonts {
         let second = chars.next();
         let picture = second != Some('\u{FE0E}') && (p.emoji() || p.can_be_emoji() && g.contains('\u{FE0F}') || p.pictographic() && g.contains('\u{200D}'));
         if picture {
-            let own = &self.insts[primary as usize];
-            if own.pictures && self.faces[own.face as usize].has(g) {
+            let own = &self.faces[self.insts[primary as usize].face as usize];
+            if own.has(g) && own.paints(g) {
                 return (Some(primary), false);
             }
-            if let Some(f) = self.listed(g, k, |pictures| pictures) {
+            if let Some(f) = self.listed(g, k, |picture| picture) {
                 return f;
             }
             match self.emoji {
-                Some(Found::Face(f)) => return (Some(self.inst(f, k)), false),
-                Some(Found::Nothing) => {}
+                Some(Found::Face(f)) if self.faces[f as usize].covers(c) => return (Some(self.inst(f, k)), false),
+                // None, or too old for this one.
+                Some(Found::Face(_) | Found::Nothing) => {}
                 Some(Found::Waiting) => return (None, true),
                 None => {
                     self.emoji = Some(Found::Waiting);
@@ -568,7 +576,7 @@ impl Fonts {
             return (Some(primary), false);
         }
         // Not a colour picture where a plain sign is meant.
-        if let Some(f) = self.listed(g, k, |pictures| !pictures || !(p.emoji() || p.can_be_emoji())) {
+        if let Some(f) = self.listed(g, k, |picture| !picture || !(p.emoji() || p.can_be_emoji())) {
             return f;
         }
         if own != 0 && self.faces[0].has(g) {
