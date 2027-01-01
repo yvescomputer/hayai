@@ -593,7 +593,9 @@ impl State {
             let (a, b) = (self.out(s.start()), self.out(s.end()));
             // With one line more on both sides, for the rounding of corners.
             if a < b && a <= bytes.end + 1 && b + 1 >= bytes.start {
-                (a.max(bytes.start) - bytes.start, b.min(bytes.end) as isize - bytes.start as isize, a + 1 < bytes.start, b > bytes.end).hash(&mut h);
+                let from = if a < bytes.start { a.max(self.doc.start_of(t.lines.start.saturating_sub(1))) } else { a };
+                let to = if b > bytes.end { b.min(self.doc.start_of(t.lines.end + 1)) } else { b };
+                (from.wrapping_sub(bytes.start), to.wrapping_sub(bytes.start)).hash(&mut h);
             } else if k == self.main && self.colors.line.is_some() && self.focused && a >= bytes.start && (a < bytes.end || last) {
                 self.doc.paragraph_of(a).wrapping_sub(t.lines.start).hash(&mut h);
             }

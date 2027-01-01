@@ -1067,3 +1067,20 @@ fn what_is_around_a_field_sees_first_what_is_pasted() {
     assert_eq!(got.peek(), [Pasted::Image(png), Pasted::Files(vec!["/tmp/a".into()]), Pasted::Text("link".into()), Pasted::Text("words".into())]);
     assert_eq!(t.e.buffer().peek().to_string(), "words");
 }
+
+#[test]
+fn corners_follow_a_selection_into_the_next_tile() {
+    let mut t = Test::code(&"some words\n".repeat(20));
+    let n = t.text().len();
+    for line in (0..n).step_by(11).skip(1) {
+        // From touching the line to all of it, downwards and upwards.
+        for (few, all) in [(0..line + 1, 0..line + 10), (line + 9..n, line..n)] {
+            t.e.select(few);
+            t.app.update();
+            t.e.select(all);
+            let now = t.app.picture();
+            ui(|u| u.repaint_all());
+            assert_eq!(now.difference(&t.app.picture()).max, 0, "{line}");
+        }
+    }
+}

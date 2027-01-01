@@ -384,7 +384,7 @@ fn a_tight_selection_is_as_high_as_the_letters_of_its_line() {
     let mut d = Document::new("a\n".repeat(n).as_str(), st);
     d.fit(&st, 1.0, 1e9);
     let top = d.y_of(n - 1);
-    assert_eq!(d.selection_in(&mut t, 2 * n - 2..2 * n - 1, top..top + 1.0, top, true).iter().map(|r| (r.y, r.h)).collect::<Vec<_>>(), [(8.0, 24.0)]);
+    assert_eq!(d.selection_in(&mut t, 2 * n - 2..2 * n - 1, top..top + 1.0, top - 1.0, true).iter().map(|r| (r.y, r.h)).collect::<Vec<_>>(), [(9.0, 24.0)]);
     // Never higher than the line, or two lines would cover each other.
     let p = t.paragraph("a\nb", &TextStyle { line_height: 1.0, ..st }, 1.0, 1e9);
     assert_eq!(p.selection_in(0..3, true).iter().map(|r| (r.y, r.h)).collect::<Vec<_>>(), [(0.0, 20.0), (20.0, 20.0)]);
