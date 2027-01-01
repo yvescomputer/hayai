@@ -86,7 +86,7 @@ pub(super) struct RunStyle {
     primary: u32,
     word_style: u32,
     pub pad: f32,
-    object: Option<(f32, f32)>,
+    pub object: Option<(f32, f32)>,
 }
 
 pub(super) struct Para {

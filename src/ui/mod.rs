@@ -59,7 +59,7 @@ pub use list::{RowSize, about, list, list_of, sections, tiles};
 pub use overlay::*;
 pub(crate) use rich::fonts_changed;
 pub use markdown::{Markdown, markdown};
-pub use picking::{clear_selection, selected_text, set_selection_color};
+pub use picking::{SelectionLook, clear_selection, selected_text, set_selection_color, set_selection_look};
 pub use rich::{Rich, rich};
 pub(crate) use list::update_lists;
 pub(crate) use path::Mask;
@@ -625,6 +625,7 @@ pub(crate) struct Ui {
     refit: bool,
     pub picked: Option<Box<picking::Picked>>,
     pub selection_color: Color,
+    pub selection_look: SelectionLook,
     pub windows: Vec<Win>,
     reserved: Vec<WindowId>,
     /// Layers to paint from scratch.
@@ -695,7 +696,7 @@ thread_local!(static UI: RefCell<Ui> = RefCell::new(empty()));
 fn empty() -> Ui {
     Ui {
         nodes: Default::default(), next_layer: 1, free_layers: vec![], next_id: 0, text: TextSystem::new(), waiting: Default::default(), refit: false, windows: vec![], reserved: vec![],
-        picked: None, selection_color: rgb(0x3B82F6).a(0.35),
+        picked: None, selection_color: rgb(0x3B82F6).a(0.35), selection_look: SelectionLook::default(),
         dirty_content: Default::default(), dirty_paint: vec![], relayout: vec![], epoch: 0, spill: 0.0, scratch: Content::default(), passed: vec![], batcher: Default::default(), dirty_props: Default::default(),
         lists: vec![], scroll_to: vec![], prepends: vec![], ready: vec![], layer_nodes: vec![], chunks: vec![], cutting: false, calm: false, zoom: 1.0, floats: vec![], active: None, drifting: None, moved: false, zooming: 0, ops: vec![], requests: vec![], resized: vec![], placed: vec![], items: vec![], has_baseline: false,
         a11y: None, a11y_next: 0, ring: Default::default(), hands_on_links: false, scopes: vec![], autofocus: vec![], shortcuts: vec![], want_row: None,

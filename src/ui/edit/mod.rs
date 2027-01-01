@@ -83,6 +83,7 @@ struct Colors {
     caret: Option<Color>,
     caret_width: f32,
     selection: Option<Color>,
+    selection_look: Option<SelectionLook>,
     placeholder: Option<Color>,
     /// Behind the line the cursor is in.
     line: Option<Color>,
@@ -291,7 +292,7 @@ fn field(buffer: TextBuffer, one_line: bool) -> El {
         st: RefCell::new(State {
             doc: Document::new(rope, style), sels: vec![Sel::at(0)], main: 0, preedit: None, plain: String::new(), shown: String::new(), typing: false, one_line, secret: false, bare: false, read_only: false,
             numbers: false, code: None, let_out: false, max_len: None, rows: (1, 200), placeholder: String::new(), style,
-            colors: Colors { caret: None, caret_width: 1.5, selection: None, placeholder: None, line: None, numbers: None, find: rgb(0xEAB308).a(0.28), found: rgb(0xF97316).a(0.6) },
+            colors: Colors { caret: None, caret_width: 1.5, selection: None, selection_look: None, placeholder: None, line: None, numbers: None, find: rgb(0xEAB308).a(0.28), found: rgb(0xF97316).a(0.6) },
             back: Fill::default(), glides: true, focused: false, in_menu: false, active: true, pressed: None, pad: [0.0; 4], width: 0.0, wished: 0.0, scale: 1.0, view: [0.0; 2], at: [0.0; 2], gutter: 0.0,
             drop: 0.0, widest: 0.0, reach: 0.0, anchor: None, reveal: None, follow: false, awake: false, written: false, tiles: vec![], carets: vec![], seen: 0..0, ready: (0.0, f64::INFINITY), ime: None, around: None, digits: None,
             finds: vec![], found: None, finds_look: 0, find_here: false, finding: None, light: None, signs: Default::default(),
@@ -469,6 +470,11 @@ impl El {
     #[track_caller]
     pub fn selection_bg(self, c: Color) -> El {
         self.edits(|st| st.colors.selection = Some(c))
+    }
+    /// Shape of the box behind selected and found text, for this field only. See `set_selection_look`.
+    #[track_caller]
+    pub fn selection_look(self, l: SelectionLook) -> El {
+        self.edits(|st| st.colors.selection_look = Some(l.sane()))
     }
     /// Colour of the hint in an empty field.
     #[track_caller]

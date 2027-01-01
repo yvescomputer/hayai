@@ -570,6 +570,7 @@ impl State {
         let c = &self.colors;
         (s.to_bits(), self.style.color.0, self.style.size.to_bits(), self.style.weight.to_bits(), self.active, self.focused, self.picks_show(), self.view[0].to_bits()).hash(&mut h);
         (self.gutter.to_bits(), self.pad.map(f32::to_bits), c.selection.map(|c| c.0), c.line.map(|c| c.0), c.placeholder.map(|c| c.0), c.numbers.map(|c| (c.0.0, c.1.0))).hash(&mut h);
+        c.selection_look.map(|l| (l.radius.map(f32::to_bits), l.tight)).hash(&mut h);
         h.finish()
     }
     /// Changes when a tile has to be painted again.
@@ -592,7 +593,9 @@ impl State {
             let (a, b) = (self.out(s.start()), self.out(s.end()));
             // With one line more on both sides, for the rounding of corners.
             if a < b && a <= bytes.end + 1 && b + 1 >= bytes.start {
-                (a.max(bytes.start) - bytes.start, b.min(bytes.end) as isize - bytes.start as isize, a + 1 < bytes.start, b > bytes.end).hash(&mut h);
+                let from = if a < bytes.start { a.max(self.doc.start_of(t.lines.start.saturating_sub(1))) } else { a };
+                let to = if b > bytes.end { b.min(self.doc.start_of(t.lines.end + 1)) } else { b };
+                (from.wrapping_sub(bytes.start), to.wrapping_sub(bytes.start)).hash(&mut h);
             } else if k == self.main && self.colors.line.is_some() && self.focused && a >= bytes.start && (a < bytes.end || last) {
                 self.doc.paragraph_of(a).wrapping_sub(t.lines.start).hash(&mut h);
             }
@@ -615,8 +618,8 @@ impl State {
         let top = self.doc.y_of(lines.start);
         let bottom = self.doc.y_of(lines.end);
         let left = self.inset()[0];
-        let r = (3.0 * self.scale).round();
-        let down = |r: Rect| Rect { x: r.x + left, y: r.y - top as f32, ..r };
+        let look = self.colors.selection_look.unwrap_or(cx.selection_look);
+        let r = look.radius.map_or((3.0 * self.scale).round(), |r| r * self.scale);
         if let Some(c) = self.colors.line.filter(|_| self.focused) {
             let s = self.sels[self.main];
             let p = self.doc.paragraph_of(self.out(s.head.byte));
@@ -642,23 +645,15 @@ impl State {
             behind.extend(self.sels.iter().filter(|s| !s.is_empty() && found != Some(&s.range())).map(|s| (self.out(s.start())..self.out(s.end()), pick, true)).filter(|b| b.0.end >= bytes.start && b.0.start <= bytes.end));
         }
         for (range, c, feeds) in behind {
-            let mut rects = self.doc.selection(cx.text, range, from - line, to + line);
+            let mut rects = self.doc.selection_in(cx.text, range, from - line..to + line, top, look.tight);
             if !feeds {
                 rects.retain(|r| r.w > 0.0);
             }
-            let rects: Vec<Rect> = rects.into_iter().map(down).collect();
             for (i, b) in rects.iter().enumerate() {
                 if b.y < y0.max(0.0) - 0.5 && b.y + b.h <= y0.max(0.0) + 0.5 || b.y as f64 >= to - top - 0.5 || b.y < -0.5 {
                     continue;
                 }
-                // Rounded where nothing goes on above or below.
-                let free = |x: f32, up: bool| !rects.iter().enumerate().any(|(j, o)| {
-                    j != i && x > o.x - 0.5 && x < o.x + o.w + 0.5 && if up { (o.y + o.h - b.y).abs() < 1.0 } else { (b.y + b.h - o.y).abs() < 1.0 }
-                });
-                let (l, e) = (b.x, b.x + b.w);
-                let k = |x, up| if free(x, up) { r.min(b.w / 2.0) } else { 0.0 };
-                let (l0, e0) = (l.round(), e.round());
-                cx.out.shape(Shape { rect: [l0, b.y, e0 - l0, b.h], radii: [k(l, true), k(e, true), k(e, false), k(l, false)], colors: [c.0; 4], ..Default::default() });
+                cx.out.shape(picking::behind(&rects, i, (left, 0.0), r, c));
             }
         }
         if self.doc.is_empty() {

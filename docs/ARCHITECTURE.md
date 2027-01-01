@@ -339,6 +339,7 @@ rich(Rich::new().element_for(formula, "x^2", Some(above))) // stands on the lett
 markdown(&source, &Markdown::new(ink))
 markdown(answer, &look)                                  // a signal, or a closure: text that is still arriving. Only its last block is made again
 col().children([..]).selectable()                        // also with Shift and arrows; .unselectable() inside; selected_text(), clear_selection()
+set_selection_look(SelectionLook { radius: Some(0.0), tight: true }) // square, and only as high as the letters. .selection_look(..) for one field
 set_text_smoothing(Some(Smoothing::Gray))                // None: what the desktop says
 ```
 

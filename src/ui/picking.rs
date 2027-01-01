@@ -139,6 +139,45 @@ pub fn set_selection_color(c: Color) {
     });
 }
 
+/// The shape of the box behind selected text.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct SelectionLook {
+    /// Of the corners where no selected line goes on above or below. None: 3 in fields and editors, 0 in `.selectable()` text.
+    /// Every text element has its own corners.
+    pub radius: Option<f32>,
+    /// From the font's ascent to its descent, instead of the whole height of the line.
+    pub tight: bool,
+}
+impl SelectionLook {
+    pub(super) fn sane(self) -> SelectionLook {
+        SelectionLook { radius: self.radius.map(|r| sane(r, 1e4).max(0.0)), ..self }
+    }
+}
+
+/// The box behind one of the pieces of a selection, which come from top to bottom, moved by `at`. Rounded where nothing goes on.
+pub(super) fn behind(rects: &[Rect], i: usize, at: (f32, f32), radius: f32, c: Color) -> Shape {
+    let b = rects[i];
+    let (end, r) = (b.y + b.h, radius.min(b.w / 2.0).min(b.h / 2.0));
+    // Only lines next to this one, and what touches it in its own.
+    let joined = |x: f32, up: bool| {
+        let mut near = rects[..i].iter().rev().take_while(|o| o.y + o.h > b.y - 1.0).chain(rects[i + 1..].iter().take_while(|o| o.y < end + 1.0));
+        near.any(|o| x > o.x - 0.5 && x < o.x + o.w + 0.5 && (o.y == b.y || if up { (o.y + o.h - b.y).abs() < 1.0 } else { (end - o.y).abs() < 1.0 }))
+    };
+    let k = |x, up| if joined(x, up) { 0.0 } else { r };
+    let (l, e) = (b.x, b.x + b.w);
+    let radii = if r > 0.0 { [k(l, true), k(e, true), k(e, false), k(l, false)] } else { [0.0; 4] };
+    let (x0, x1) = ((at.0 + b.x).round(), (at.0 + b.x + b.w).round());
+    Shape { rect: [x0, at.1 + b.y, x1 - x0, b.h], radii, colors: [c.0; 4], ..Default::default() }
+}
+
+/// How the box behind selected text looks from now on, in fields as well. Its colour is `set_selection_color`.
+pub fn set_selection_look(l: SelectionLook) {
+    ui(|u| {
+        u.selection_look = l.sane();
+        u.repaint_all();
+    });
+}
+
 impl Ui {
     /// Text elements that can be selected, in the order they are read.
     fn texts_in(&self, id: NodeId, out: &mut Vec<NodeId>) {
